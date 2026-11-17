@@ -9,7 +9,7 @@ Rows are ordered by ``(created_at, id)``. The cursor is the url-safe base64 of
 
 import base64
 import binascii
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -41,8 +41,9 @@ def decode_cursor(cursor: str) -> tuple[datetime, UUID]:
         created_at = datetime.fromisoformat(stamp)
         if created_at.tzinfo is None:
             raise ValueError("naive timestamp")
-        return created_at, UUID(ident)
-    except (ValueError, binascii.Error):  # UnicodeError is a ValueError
+        # Normalise here: an offset can push the instant outside datetime's range.
+        return created_at.astimezone(UTC), UUID(ident)
+    except (ValueError, OverflowError, binascii.Error):  # UnicodeError is a ValueError
         raise _invalid() from None
 
 

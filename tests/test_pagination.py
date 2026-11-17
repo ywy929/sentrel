@@ -66,7 +66,10 @@ async def test_garbage_cursor_is_400_invalid_cursor(client: httpx.AsyncClient) -
     naive = base64.urlsafe_b64encode(
         b"2026-01-01T00:00:00|00000000-0000-0000-0000-000000000000"
     ).decode()
-    for cursor in ("!!!", nonsense, bad_date, bad_uuid, naive, "é"):
+    zero = "00000000-0000-0000-0000-000000000000"
+    too_early = base64.urlsafe_b64encode(f"0001-01-01T00:00:00+14:00|{zero}".encode()).decode()
+    too_late = base64.urlsafe_b64encode(f"9999-12-31T23:59:59-14:00|{zero}".encode()).decode()
+    for cursor in ("!!!", nonsense, bad_date, bad_uuid, naive, "é", too_early, too_late):
         resp = await client.get(URL, params={"cursor": cursor})
         assert resp.status_code == 400, cursor
         assert resp.json()["error"]["code"] == "invalid_cursor"

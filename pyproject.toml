@@ -17,6 +17,9 @@ dependencies = [
     "typer>=0.29.1",
 ]
 
+[project.scripts]
+sentrel = "sentrel.cli:app"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
