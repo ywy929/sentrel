@@ -130,12 +130,15 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
     ]
     for path in paths:  # reachable before
         assert (await client.get(path, headers=headers_b)).status_code == 200, path
+    key_headers = {"Authorization": f"Bearer {key}"}
+    for path in paths[:3]:  # the key's hierarchy:read scope reaches these while the tenant is live
+        assert (await client.get(path, headers=key_headers)).status_code == 200, path
 
     deleted = await client.delete(f"{API}/tenants/{tenant_b.id}", headers=auth_headers(root))
     assert deleted.status_code == 204
 
     for path in paths:
-        for headers in (headers_b, {"Authorization": f"Bearer {key}"}):
+        for headers in (headers_b, key_headers):
             response = await client.get(path, headers=headers)
             assert response.status_code == 401, f"{path} -> {response.status_code}"
             assert response.json()["error"]["code"] == "unauthenticated"
