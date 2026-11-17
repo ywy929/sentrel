@@ -1,0 +1,88 @@
+import os
+import subprocess
+import sys
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from sentrel.main import create_asgi_app
+from sentrel.settings import DEV_JWT_SECRET, Settings
+
+
+async def test_healthz(client: httpx.AsyncClient) -> None:
+    r = await client.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_unknown_route_uses_error_envelope(client: httpx.AsyncClient) -> None:
+    r = await client.get("/api/v1/nope")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+
+
+async def test_validation_error_uses_error_envelope(app: object, client: httpx.AsyncClient) -> None:
+    r = await client.get("/_test/int?n=abc")
+    assert r.status_code == 422
+    body = r.json()
+    assert body["error"]["code"] == "validation_error"
+    assert body["error"]["details"] is not None
+
+
+async def test_unhandled_exception_is_500_envelope_without_detail(
+    app: object, client: httpx.AsyncClient
+) -> None:
+    r = await client.get("/_test/boom")
+    assert r.status_code == 500
+    assert r.json() == {
+        "error": {"code": "internal_error", "message": "Internal error", "details": None}
+    }
+
+
+async def test_wrong_method_uses_error_envelope(client: httpx.AsyncClient) -> None:
+    r = await client.post("/healthz")
+    assert r.status_code == 405
+    assert r.json()["error"]["code"] == "method_not_allowed"
+
+
+async def test_every_response_carries_a_request_id_even_a_500(
+    app: object, client: httpx.AsyncClient
+) -> None:
+    for path in ("/healthz", "/api/v1/nope", "/_test/boom"):
+        assert (await client.get(path)).headers["x-request-id"]
+
+
+async def test_incoming_request_id_is_echoed(client: httpx.AsyncClient) -> None:
+    r = await client.get("/healthz", headers={"X-Request-ID": "abc-123"})
+    assert r.headers["x-request-id"] == "abc-123"
+
+
+async def test_create_asgi_app_serves_healthz() -> None:
+    transport = httpx.ASGITransport(app=create_asgi_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/healthz")
+    assert r.json() == {"status": "ok"} and r.headers["x-request-id"]
+
+
+def test_importing_app_needs_no_environment() -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SENTREL_")}
+    result = subprocess.run(
+        [sys.executable, "-c", "import sentrel.main"],
+        env=env,
+        cwd=os.path.dirname(__file__),  # no .env file in tests/
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("secret", ["", "short", DEV_JWT_SECRET])
+def test_settings_refuse_weak_secret_outside_local(secret: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(env="prod", jwt_secret=secret)
+    assert Settings(env="local", jwt_secret=secret).env == "local"
+
+
+def test_settings_refuse_default_secret_outside_local() -> None:
+    with pytest.raises(ValidationError):
+        Settings(env="prod")
