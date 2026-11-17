@@ -1,0 +1,219 @@
+"""Whole-API isolation checks: every route is guarded, every tenant table is forced, no leaks."""
+
+import uuid
+from collections.abc import Iterator
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import RouteContext, iter_route_contexts
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.types import ASGIApp
+
+from sentrel.db.session import tenant_session
+from tests.conftest import auth_headers
+from tests.factories import make_service_key, make_site, make_tenant, make_user, make_zone
+
+API = "/api/v1"
+LOGIN = f"{API}/auth/login"
+ME = f"{API}/auth/me"
+
+
+def _api_routes(app: ASGIApp) -> list[RouteContext]:
+    """Every /api/v1 operation except login. Routers are included lazily, so flatten them."""
+    inner = app.app  # type: ignore[attr-defined]
+    assert isinstance(inner, FastAPI)
+    return [
+        r
+        for r in iter_route_contexts(inner.routes)
+        if r.path is not None
+        and r.path.startswith(API)
+        and r.path != LOGIN
+        and r.methods
+        and hasattr(r, "dependant")
+    ]
+
+
+def _walk(dependant: Dependant) -> Iterator[Dependant]:
+    for dep in dependant.dependencies:
+        yield dep
+        yield from _walk(dep)
+
+
+def _url(path: str) -> str:
+    out = path
+    while "{" in out:
+        start, end = out.index("{"), out.index("}")
+        out = out[:start] + str(uuid.uuid4()) + out[end + 1 :]
+    return out
+
+
+async def test_every_route_requires_authentication(app: ASGIApp, client: httpx.AsyncClient) -> None:
+    routes = _api_routes(app)
+    assert len(routes) >= 15
+    for route in routes:
+        for method in sorted(route.methods or ()):
+            response = await client.request(method, _url(route.path or ""))
+            assert response.status_code == 401, f"{method} {route.path} -> {response.status_code}"
+            assert response.json()["error"]["code"] == "unauthenticated"
+
+
+async def test_every_api_route_declares_a_scope(app: ASGIApp) -> None:
+    for route in _api_routes(app):
+        if route.path == ME:
+            continue
+        scopes = [getattr(dep.call, "__sentrel_scope__", None) for dep in _walk(route.dependant)]
+        assert any(scopes), f"{sorted(route.methods or ())} {route.path} declares no scope"
+
+
+async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnection) -> None:
+    tables = set(
+        (
+            await owner_conn.scalars(
+                text(
+                    "select distinct table_name from information_schema.columns "
+                    "where table_schema = 'public' and column_name = 'tenant_id'"
+                )
+            )
+        ).all()
+    ) | {"tenants"}
+    assert {"sites", "zones", "memberships", "service_principals"} <= tables
+    for table in sorted(tables):
+        row = (
+            await owner_conn.execute(
+                text(
+                    "select c.relrowsecurity, c.relforcerowsecurity, "
+                    "(select count(*) from pg_policy p where p.polrelid = c.oid) "
+                    "from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+                    "where n.nspname = 'public' and c.relname = :t"
+                ),
+                {"t": table},
+            )
+        ).one()
+        assert row[0], f"{table}: row level security not enabled"
+        assert row[1], f"{table}: row level security not forced"
+        assert row[2] >= 1, f"{table}: no policy"
+
+
+@pytest.mark.parametrize("table", ["service_principals", "sites", "zones", "memberships"])
+async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
+    a = await make_tenant("acme")
+    b = await make_tenant("borealis")
+    for tenant in (a, b):
+        site = await make_site(tenant)
+        await make_zone(site)
+        await make_service_key(tenant)
+        await make_user(f"admin@{tenant.slug}.example", tenant=tenant)
+    async with tenant_session(a.id) as s:
+        rows = (await s.execute(text(f"select tenant_id from {table}"))).scalars().all()  # noqa: S608
+    assert rows, f"{table}: expected tenant A's own row"
+    assert set(rows) == {a.id}
+
+
+async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncClient) -> None:
+    root = await make_user("root@platform.example", platform_admin=True)
+    tenant_b = await make_tenant("borealis")
+    admin_b = await make_user("admin@borealis.example", tenant=tenant_b)
+    site = await make_site(tenant_b)
+    zone = await make_zone(site)
+    _, key = await make_service_key(tenant_b, scopes=("hierarchy:read",))
+    headers_b = auth_headers(admin_b, tenant_b)
+
+    paths = [
+        f"{API}/sites",
+        f"{API}/sites/{site.id}/zones",
+        f"{API}/zones/{zone.id}",
+        f"{API}/members",
+        f"{API}/service-principals",
+    ]
+    for path in paths:  # reachable before
+        assert (await client.get(path, headers=headers_b)).status_code == 200, path
+
+    deleted = await client.delete(f"{API}/tenants/{tenant_b.id}", headers=auth_headers(root))
+    assert deleted.status_code == 204
+
+    for path in paths:
+        for headers in (headers_b, {"Authorization": f"Bearer {key}"}):
+            response = await client.get(path, headers=headers)
+            assert response.status_code == 401, f"{path} -> {response.status_code}"
+            assert response.json()["error"]["code"] == "unauthenticated"
+
+
+async def test_zones_of_a_deleted_site_are_not_found(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    tenant = await make_tenant("acme")
+    admin = await make_user("admin@acme.example", tenant=tenant)
+    site = await make_site(tenant)
+    zone = await make_zone(site)
+    headers = auth_headers(admin, tenant)
+    url = f"{API}/zones/{zone.id}"
+    assert (await client.get(url, headers=headers)).status_code == 200
+
+    await owner_conn.execute(
+        text("update sites set deleted_at = now() where id = :id"), {"id": site.id}
+    )
+    zone_deleted = (
+        await owner_conn.execute(
+            text("select deleted_at from zones where id = :id"), {"id": zone.id}
+        )
+    ).scalar_one()
+    assert zone_deleted is None  # only the site is deleted
+
+    assert (await client.get(url, headers=headers)).status_code == 404
+    assert (await client.patch(url, json={"name": "Renamed"}, headers=headers)).status_code == 404
+    assert (await client.delete(url, headers=headers)).status_code == 404
+
+
+async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClient) -> None:
+    a = await make_tenant("acme-cold", "Acme Cold")
+    b = await make_tenant("borealis-frozen", "Borealis Frozen")
+    admin_a = await make_user("admin@acme-cold.example", tenant=a)
+    await make_user("viewer@acme-cold.example", tenant=a, role="viewer")
+    admin_b = await make_user("admin@borealis-frozen.example", tenant=b)
+    await make_user("viewer@borealis-frozen.example", tenant=b, role="viewer")
+    site_a = await make_site(a, "depot-north", "Depot North")
+    site_b = await make_site(b, "depot-harbour", "Depot Harbour")
+    await make_zone(site_a, "Freezer Alpha")
+    zone_b = await make_zone(site_b, "Freezer Omega")
+    principal_b, _ = await make_service_key(b, name="borealis-gateway")
+    await make_service_key(a, name="acme-gateway")
+
+    headers = auth_headers(admin_a, a)
+    bodies = []
+    for path in (
+        f"{API}/sites",
+        f"{API}/sites/{site_a.id}/zones",
+        f"{API}/members",
+        f"{API}/service-principals",
+    ):
+        response = await client.get(path, headers=headers)
+        assert response.status_code == 200, path
+        bodies.append(response.text)
+    assert "Freezer Alpha" in bodies[1]
+    assert "admin@acme-cold.example" in bodies[2]
+
+    forbidden = [
+        str(b.id),
+        str(site_b.id),
+        str(zone_b.id),
+        str(admin_b.id),
+        str(principal_b.id),
+        "borealis",
+        "Borealis",
+        "depot-harbour",
+        "Depot Harbour",
+        "Freezer Omega",
+    ]
+    for body in bodies:
+        for needle in forbidden:
+            assert needle not in body, needle
+
+    for path in (
+        f"{API}/sites/{site_b.id}",
+        f"{API}/sites/{site_b.id}/zones",
+        f"{API}/zones/{zone_b.id}",
+    ):
+        assert (await client.get(path, headers=headers)).status_code == 404, path

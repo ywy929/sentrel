@@ -1,8 +1,64 @@
 # sentrel
 
-Multi-tenant cold-chain facilities monitoring API. Tenants own sites; sites contain zones.
-Built with FastAPI and Postgres row-level security.
+A multi-tenant API for monitoring cold-chain facilities: each tenant owns sites, and each site
+holds zones such as freezers and chiller rooms. Tenant isolation is enforced by Postgres
+row-level security, not just by application filters.
 
-Development: `docker compose up -d db`, `uv run alembic upgrade head` (runs as the owner role
-from `SENTREL_MIGRATION_DATABASE_URL`), then `uv run pytest` (tests start their own Postgres
-container).
+## Prerequisites
+
+Docker, [uv](https://docs.astral.sh/uv/) and Python 3.12.
+
+## Start
+
+```bash
+docker compose up -d db
+uv run sentrel db upgrade
+SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed
+uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-log
+```
+
+`seed` is safe to re-run and prints the demo sign-in emails (for example
+`admin@northwind-cold.example`); every seeded user gets the password you chose (10+ characters).
+The app writes its own access log line, so uvicorn's is switched off.
+
+If port 5432 is already taken, start the database with `SENTREL_DB_PORT=55432 docker compose up -d db`
+and point `SENTREL_DATABASE_URL` and `SENTREL_MIGRATION_DATABASE_URL` at that port (see
+`.env.example`).
+
+Try it:
+
+```bash
+curl localhost:8000/healthz
+curl -s localhost:8000/api/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"admin@northwind-cold.example","password":"<your password>"}'
+curl -s localhost:8000/api/v1/sites -H 'authorization: Bearer <accessToken>'
+```
+
+Interactive docs are at `/api/v1/docs`.
+
+## Tests and checks
+
+Tests run against a real Postgres started by testcontainers, so Docker must be running.
+
+```bash
+uv run pytest
+uv run ruff check . && uv run ruff format --check . && uv run mypy src
+```
+
+## Phase 1 endpoints
+
+All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON is camelCase.
+`/tenants` routes need platform administration; the rest act inside the caller's tenant.
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| POST | `/auth/login` | none (unauthenticated) |
+| GET | `/auth/me` | any credential |
+| POST, GET | `/tenants` | `tenants:manage` |
+| GET, PATCH, DELETE | `/tenants/{id}` | `tenants:manage` |
+| POST, GET | `/members` | `members:manage` |
+| PATCH, DELETE | `/members/{id}` | `members:manage` |
+| POST, GET | `/service-principals` | `principals:manage` |
+| DELETE | `/service-principals/{id}` | `principals:manage` |
+| GET | `/sites`, `/sites/{id}`, `/sites/{siteId}/zones`, `/zones/{id}` | `hierarchy:read` |
+| POST, PATCH, DELETE | `/sites`, `/sites/{id}`, `/sites/{siteId}/zones`, `/zones/{id}` | `hierarchy:write` |

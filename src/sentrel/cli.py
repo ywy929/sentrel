@@ -1,9 +1,10 @@
-"""Admin command line: ``sentrel admin create-user`` and ``sentrel db upgrade``.
+"""Command line: ``sentrel admin create-user``, ``sentrel db upgrade`` and ``sentrel seed``.
 
 Settings come from the environment (``SENTREL_*``), read when a command runs, never at import.
 """
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -18,6 +19,7 @@ from sentrel.db.session import system_session
 from sentrel.errors import AppError
 from sentrel.identity.models import User
 from sentrel.identity.passwords import hash_password, normalize_email, validate_new_password
+from sentrel.seed import seed_demo
 from sentrel.settings import Settings
 
 app = typer.Typer(no_args_is_help=True, help="sentrel administration.")
@@ -97,3 +99,33 @@ def upgrade() -> None:
     """Apply every migration (Alembic head), as the owner role."""
     command.upgrade(_alembic_config(), "head")
     typer.echo("Database is at head")
+
+
+async def _seed(password: str) -> tuple[dict[str, int], list[str]]:
+    db_engine.configure(Settings().database_url)
+    try:
+        async with system_session() as session:
+            summary = await seed_demo(session, password)
+    finally:
+        await db_engine.dispose_engines()
+    return summary.created, summary.sign_ins
+
+
+@app.command("seed")
+def seed() -> None:
+    """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
+
+    Every seeded user gets the password in SENTREL_SEED_PASSWORD. Existing rows are left alone.
+    """
+    password = os.environ.get("SENTREL_SEED_PASSWORD")
+    if not password:
+        raise _fail("SENTREL_SEED_PASSWORD is required")
+    try:
+        validate_new_password(password)
+    except AppError as exc:
+        raise _fail(exc.message) from None
+    created, sign_ins = asyncio.run(_seed(password))
+    typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
+    typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
+    for email in sign_ins:
+        typer.echo(f"  {email}")
