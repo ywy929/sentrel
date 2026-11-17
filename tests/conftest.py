@@ -5,6 +5,7 @@ One Postgres 16 container per test session. Its roles come from docker/postgres-
 code connects as ``sentrel_app`` (NOSUPERUSER NOBYPASSRLS), so row-level security is real.
 """
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -19,7 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool
 from starlette.types import ASGIApp
 from testcontainers.community.postgres import PostgresContainer
+from typer.testing import CliRunner as TyperRunner
+from typer.testing import Result
 
+from sentrel.cli import app as cli_app
 from sentrel.db import engine as db_engine
 from sentrel.db.deps import SystemDb
 from sentrel.identity.models import User
@@ -209,3 +213,31 @@ async def client_b(app: ASGIApp, tenant_b: Tenant) -> AsyncIterator[httpx.AsyncC
         transport=transport, base_url="http://test", headers=auth_headers(admin, tenant_b)
     ) as c:
         yield c
+
+
+class CliRunner:
+    """Runs the admin CLI against the test database, off the event loop.
+
+    The CLI calls ``asyncio.run`` itself, so it must not run on the test's loop.
+    """
+
+    def __init__(self, settings: Settings, engine: AsyncEngine) -> None:
+        self._settings = settings
+        self._engine = engine
+
+    async def invoke(self, args: list[str]) -> Result:
+        try:
+            return await asyncio.to_thread(TyperRunner().invoke, cli_app, args)
+        finally:
+            # The CLI disposes the engine registry when it finishes; put the test engine back.
+            db_engine.configure(self._settings.database_url, self._engine)
+
+
+@pytest.fixture
+def cli_runner(
+    test_settings: Settings, app_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> CliRunner:
+    """The CLI reads its settings from the environment, so point it at the container."""
+    monkeypatch.setenv("SENTREL_DATABASE_URL", test_settings.database_url)
+    monkeypatch.setenv("SENTREL_MIGRATION_DATABASE_URL", test_settings.migration_database_url)
+    return CliRunner(test_settings, app_engine)

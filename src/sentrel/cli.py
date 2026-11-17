@@ -1,0 +1,99 @@
+"""Admin command line: ``sentrel admin create-user`` and ``sentrel db upgrade``.
+
+Settings come from the environment (``SENTREL_*``), read when a command runs, never at import.
+"""
+
+import asyncio
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from sentrel.db import engine as db_engine
+from sentrel.db.session import system_session
+from sentrel.errors import AppError
+from sentrel.identity.models import User
+from sentrel.identity.passwords import hash_password, normalize_email, validate_new_password
+from sentrel.settings import Settings
+
+app = typer.Typer(no_args_is_help=True, help="sentrel administration.")
+admin_app = typer.Typer(no_args_is_help=True, help="Administer users.")
+db_app = typer.Typer(no_args_is_help=True, help="Manage the database schema.")
+app.add_typer(admin_app, name="admin")
+app.add_typer(db_app, name="db")
+
+
+class _DuplicateEmail(Exception):
+    pass
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(message)
+    return typer.Exit(code=1)
+
+
+async def _create_user(email: str, password: str, display_name: str, platform_admin: bool) -> None:
+    db_engine.configure(Settings().database_url)
+    try:
+        async with system_session() as session:
+            exists = (
+                await session.scalars(
+                    select(User.id).where(User.email == email, User.deleted_at.is_(None))
+                )
+            ).first()
+            if exists is not None:
+                raise _DuplicateEmail
+            session.add(
+                User(
+                    email=email,
+                    password_hash=hash_password(password),
+                    display_name=display_name,
+                    is_platform_admin=platform_admin,
+                )
+            )
+    finally:
+        await db_engine.dispose_engines()
+
+
+@admin_app.command("create-user")
+def create_user(
+    email: Annotated[str, typer.Option(help="Sign-in email.")],
+    password: Annotated[str, typer.Option(help="At least 10 characters.")],
+    display_name: Annotated[str, typer.Option(help="Name shown in the API.")],
+    platform_admin: Annotated[bool, typer.Option(help="Grant platform administration.")] = False,
+) -> None:
+    """Create a user. The email is stored trimmed and lower-cased."""
+    normalized = normalize_email(email)
+    try:
+        validate_new_password(password)
+    except AppError as exc:
+        raise _fail(exc.message) from None
+    try:
+        asyncio.run(_create_user(normalized, password, display_name, platform_admin))
+    except (_DuplicateEmail, IntegrityError):  # the index catches a race the pre-check missed
+        raise _fail(f"A user with email {normalized} already exists") from None
+    typer.echo(f"Created user {normalized}")
+
+
+def _alembic_config() -> Config:
+    """Use ``./alembic.ini`` when the working directory has one, else the repository root's.
+
+    The root is found relative to this file, so it works from a source checkout (editable
+    install); a built wheel does not ship the migrations.
+    """
+    here = Path(__file__).resolve()
+    for candidate in (Path.cwd() / "alembic.ini", here.parents[2] / "alembic.ini"):
+        if candidate.is_file():
+            return Config(str(candidate))
+    raise _fail("alembic.ini not found; run from the repository root")
+
+
+@db_app.command("upgrade")
+def upgrade() -> None:
+    """Apply every migration (Alembic head), as the owner role."""
+    command.upgrade(_alembic_config(), "head")
+    typer.echo("Database is at head")
