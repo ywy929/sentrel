@@ -10,8 +10,19 @@ MIN_PASSWORD_LENGTH = 10
 _hasher = PasswordHasher()  # argon2id
 
 
+MAX_EMAIL_LENGTH = 254
+
+
 def normalize_email(raw: str) -> str:
     return raw.strip().lower()
+
+
+def is_valid_email(normalized: str) -> bool:
+    """One ``@`` with something on each side, at most 254 characters. Not a full RFC check."""
+    local, at, domain = normalized.partition("@")
+    return (
+        bool(at and local and domain) and "@" not in domain and len(normalized) <= MAX_EMAIL_LENGTH
+    )
 
 
 def validate_new_password(plain: str) -> None:

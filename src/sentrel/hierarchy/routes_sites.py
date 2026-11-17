@@ -6,7 +6,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,7 @@ from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Page, Slug
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, Slug
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 
@@ -37,14 +37,14 @@ def valid_timezone(name: str) -> str:
 
 class SiteCreate(CamelModel):
     slug: Slug
-    name: str = Field(min_length=1, max_length=200)
+    name: Name
     timezone: str
 
     _timezone = field_validator("timezone")(valid_timezone)
 
 
 class SiteUpdate(CamelPatchModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
+    name: Name | None = None
     timezone: str | None = None
 
     @field_validator("timezone")

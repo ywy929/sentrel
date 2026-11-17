@@ -41,8 +41,11 @@ Interactive docs are at `/api/v1/docs`.
 Create another user (for example a platform administrator):
 
 ```bash
-uv run sentrel admin create-user --email ops@example.com --password <10+ characters>   --display-name "Ops" [--platform-admin]
+uv run sentrel admin create-user --email ops@example.com --display-name "Ops" [--platform-admin]
 ```
+
+Without `--password` the command prompts for it (hidden, entered twice). Pass
+`--password <10+ characters>` instead to set it non-interactively.
 
 A platform admin belongs to no tenant. To act inside one (the tenant-scoped routes), send
 `X-Sentrel-Tenant: <tenant slug>` with the request; the header is ignored for everyone else.

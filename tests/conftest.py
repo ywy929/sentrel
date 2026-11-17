@@ -225,9 +225,9 @@ class CliRunner:
         self._settings = settings
         self._engine = engine
 
-    async def invoke(self, args: list[str]) -> Result:
+    async def invoke(self, args: list[str], input: str | None = None) -> Result:
         try:
-            return await asyncio.to_thread(TyperRunner().invoke, cli_app, args)
+            return await asyncio.to_thread(TyperRunner().invoke, cli_app, args, input)
         finally:
             # The CLI disposes the engine registry when it finishes; put the test engine back.
             db_engine.configure(self._settings.database_url, self._engine)

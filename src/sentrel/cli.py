@@ -11,6 +11,7 @@ from typing import Annotated
 import typer
 from alembic import command
 from alembic.config import Config
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -18,7 +19,13 @@ from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
 from sentrel.errors import AppError
 from sentrel.identity.models import User
-from sentrel.identity.passwords import hash_password, normalize_email, validate_new_password
+from sentrel.identity.passwords import (
+    hash_password,
+    is_valid_email,
+    normalize_email,
+    validate_new_password,
+)
+from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
 from sentrel.seed import seed_demo
 from sentrel.settings import Settings
 
@@ -64,12 +71,26 @@ async def _create_user(email: str, password: str, display_name: str, platform_ad
 @admin_app.command("create-user")
 def create_user(
     email: Annotated[str, typer.Option(help="Sign-in email.")],
-    password: Annotated[str, typer.Option(help="At least 10 characters.")],
-    display_name: Annotated[str, typer.Option(help="Name shown in the API.")],
+    password: Annotated[
+        str,
+        typer.Option(
+            prompt=True,
+            hide_input=True,
+            confirmation_prompt=True,
+            help="At least 10 characters. Prompted for (hidden) when omitted.",
+        ),
+    ],
+    display_name: Annotated[str, typer.Option(help="Name shown in the API, 1 to 80 characters.")],
     platform_admin: Annotated[bool, typer.Option(help="Grant platform administration.")] = False,
 ) -> None:
-    """Create a user. The email is stored trimmed and lower-cased."""
+    """Create a user. The email is stored trimmed and lower-cased, the name trimmed."""
     normalized = normalize_email(email)
+    if not is_valid_email(normalized):
+        raise _fail(f"Not a valid email address: {email!r}")
+    try:
+        display_name = name_adapter.validate_python(display_name)
+    except ValidationError:
+        raise _fail(f"The display name must be 1 to {NAME_MAX_LENGTH} characters") from None
     try:
         validate_new_password(password)
     except AppError as exc:

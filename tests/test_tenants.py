@@ -66,6 +66,24 @@ async def test_duplicate_slug_is_409_and_reusable_after_delete(client: httpx.Asy
     assert again.json()["id"] != first["id"]
 
 
+async def test_blank_or_overlong_name_is_422_and_names_are_stored_trimmed(
+    client: httpx.AsyncClient,
+) -> None:
+    await _as_platform_admin(client)
+    tenant = (await client.post(URL, json={"slug": "acme", "name": "  Acme  "})).json()
+    assert tenant["name"] == "Acme"
+    for name in ("   ", "", "x" * 81):
+        resp = await client.post(URL, json={"slug": "other", "name": name})
+        assert resp.status_code == 422, name
+        assert resp.json()["error"]["code"] == "validation_error"
+        resp = await client.patch(f"{URL}/{tenant['id']}", json={"name": name})
+        assert resp.status_code == 422, name
+        assert resp.json()["error"]["code"] == "validation_error"
+    patched = await client.patch(f"{URL}/{tenant['id']}", json={"name": f" {'x' * 80} "})
+    assert patched.status_code == 200
+    assert patched.json()["name"] == "x" * 80
+
+
 async def test_invalid_slugs_are_422(client: httpx.AsyncClient) -> None:
     await _as_platform_admin(client)
     for slug in ("A", "ab", "has space", "-lead", "trail-", "a" * 41, "UPPER", "dou--ble"):

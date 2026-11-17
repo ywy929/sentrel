@@ -5,7 +5,6 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +14,7 @@ from sentrel.errors import Conflict, NotFound
 from sentrel.identity.deps import require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Page, Slug
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, Slug
 from sentrel.tenancy.models import Tenant
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
@@ -25,11 +24,11 @@ ManageTenants = Annotated[Principal, Depends(require("tenants:manage"))]
 
 class TenantCreate(CamelModel):
     slug: Slug
-    name: str = Field(min_length=1, max_length=200)
+    name: Name
 
 
 class TenantUpdate(CamelPatchModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: Name
 
 
 class TenantOut(CamelModel):

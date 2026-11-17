@@ -14,7 +14,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, Query
-from sqlalchemy import Select, tuple_
+from sqlalchemy import Row, Select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.errors import BadRequest
@@ -60,21 +60,31 @@ class PageParams:
 PageQuery = Annotated[PageParams, Depends()]
 
 
-async def paginate(
-    session: AsyncSession, stmt: Select[Any], model: Any, params: PageParams
-) -> tuple[list[Any], str | None]:
-    """Run ``stmt`` (a select of ``model``) one page at a time.
+async def paginate_rows(
+    session: AsyncSession, stmt: Select[*tuple[Any, ...]], model: Any, params: PageParams
+) -> tuple[list[Row[*tuple[Any, ...]]], str | None]:
+    """Run ``stmt`` one page at a time, ordered by ``model``'s ``(created_at, id)``.
 
-    Returns the rows and the cursor for the next page, or ``None`` after the last one.
-    The caller's ``stmt`` supplies filters (including soft-delete); ordering is added here.
+    ``stmt`` may select several entities (a join); ``model`` must be the first, and the
+    cursor comes from it. Returns the result rows and the cursor for the next page, or
+    ``None`` after the last one. The caller's ``stmt`` supplies filters (including
+    soft-delete); ordering is added here.
     """
     if params.cursor is not None:
         created_at, row_id = decode_cursor(params.cursor)
         stmt = stmt.where(tuple_(model.created_at, model.id) > tuple_(created_at, row_id))
     stmt = stmt.order_by(model.created_at, model.id).limit(params.limit + 1)
-    rows = list((await session.scalars(stmt)).all())
+    rows = list((await session.execute(stmt)).all())
     if len(rows) <= params.limit:
         return rows, None
     rows = rows[: params.limit]
-    last = rows[-1]
+    last = rows[-1][0]
     return rows, encode_cursor(last.created_at, last.id)
+
+
+async def paginate(
+    session: AsyncSession, stmt: Select[Any], model: Any, params: PageParams
+) -> tuple[list[Any], str | None]:
+    """``paginate_rows`` for a select of ``model`` alone: returns the model instances."""
+    rows, next_cursor = await paginate_rows(session, stmt, model, params)
+    return [row[0] for row in rows], next_cursor

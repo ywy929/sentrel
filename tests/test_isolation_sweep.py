@@ -20,11 +20,24 @@ API = "/api/v1"
 LOGIN = f"{API}/auth/login"
 ME = f"{API}/auth/me"
 
+# Every router mounted under /api/v1 must show up in the sweep.
+EXPECTED_PREFIXES = (
+    ME,
+    f"{API}/service-principals",
+    f"{API}/tenants",
+    f"{API}/members",
+    f"{API}/sites",
+    f"{API}/sites/{{site_id}}/zones",
+    f"{API}/zones/{{zone_id}}",
+)
+
 
 def _api_routes(app: ASGIApp) -> list[RouteContext]:
     """Every /api/v1 operation except login. Routers are included lazily, so flatten them."""
     inner = app.app  # type: ignore[attr-defined]
     assert isinstance(inner, FastAPI)
+    # Routes without a ``dependant`` are excluded on purpose: they are the public docs and
+    # openapi routes, not API operations.
     return [
         r
         for r in iter_route_contexts(inner.routes)
@@ -52,7 +65,9 @@ def _url(path: str) -> str:
 
 async def test_every_route_requires_authentication(app: ASGIApp, client: httpx.AsyncClient) -> None:
     routes = _api_routes(app)
-    assert len(routes) >= 15
+    paths = {route.path or "" for route in routes}
+    for prefix in EXPECTED_PREFIXES:
+        assert any(p.startswith(prefix) for p in paths), f"no swept route under {prefix}"
     for route in routes:
         for method in sorted(route.methods or ()):
             response = await client.request(method, _url(route.path or ""))
@@ -61,7 +76,9 @@ async def test_every_route_requires_authentication(app: ASGIApp, client: httpx.A
 
 
 async def test_every_api_route_declares_a_scope(app: ASGIApp) -> None:
-    for route in _api_routes(app):
+    routes = _api_routes(app)
+    assert routes, "no API routes found to check"
+    for route in routes:
         if route.path == ME:
             continue
         scopes = [getattr(dep.call, "__sentrel_scope__", None) for dep in _walk(route.dependant)]

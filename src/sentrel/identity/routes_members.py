@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 from fastapi.exceptions import RequestValidationError
-from pydantic import Field
+from pydantic import AfterValidator, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sentrel.errors import Conflict, NotFound
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.models import Membership, User
-from sentrel.identity.passwords import hash_password, normalize_email, validate_new_password
+from sentrel.identity.passwords import (
+    hash_password,
+    is_valid_email,
+    normalize_email,
+    validate_new_password,
+)
 from sentrel.identity.principal import Principal
-from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Page
+from sentrel.pagination import PageQuery, paginate_rows
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
 
 router = APIRouter(prefix="/members", tags=["members"])
 
@@ -27,10 +32,21 @@ Role = Literal["admin", "operator", "viewer"]
 _MEMBERSHIP_UNIQUE = "uq_memberships_tenant_id_user_id"
 
 
+def _email(raw: str) -> str:
+    email = normalize_email(raw)
+    if not is_valid_email(email):
+        raise ValueError("not a valid email address")
+    return email
+
+
+Email = Annotated[str, AfterValidator(_email)]
+"""An email in a request body: normalized, then checked with ``is_valid_email``."""
+
+
 class MemberCreate(CamelModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: Email
     role: Role
-    display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    display_name: Name | None = None
     password: str | None = Field(default=None, max_length=1024)
 
 
@@ -86,11 +102,20 @@ async def _load(db: AsyncSession, member_id: UUID) -> tuple[Membership, User]:
     return row[0], row[1]
 
 
-async def _guard_last_admin(db: AsyncSession, member: Membership) -> None:
-    """Lock the tenant's admins (RLS limits the rows to it); refuse to touch the last one."""
-    admin_ids = (
-        await db.scalars(select(Membership.id).where(Membership.role == "admin").with_for_update())
-    ).all()
+async def _lock_admins(db: AsyncSession) -> frozenset[UUID]:
+    """Lock the tenant's admin memberships (RLS limits the rows to it) and return their ids.
+
+    Taken before the target is read, by every request that may leave the target not an
+    admin. Two such requests serialise here, and the second reads the first's committed
+    result. The admin set is always locked before the target row, never after.
+    """
+    ids = await db.scalars(
+        select(Membership.id).where(Membership.role == "admin").with_for_update()
+    )
+    return frozenset(ids.all())
+
+
+def _refuse_last_admin(admin_ids: frozenset[UUID], member: Membership) -> None:
     if member.id in admin_ids and len(admin_ids) == 1:
         raise Conflict("last_admin", "A tenant must keep at least one admin")
 
@@ -136,30 +161,24 @@ async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb)
 async def list_members(
     principal: ManageMembers, db: TenantDb, params: PageQuery
 ) -> Page[MemberOut]:
+    # One statement: a user deleted mid-request is either in this snapshot or not, never half.
     stmt = (
-        select(Membership)
+        select(Membership, User)
         .join(User, User.id == Membership.user_id)
         .where(Membership.tenant_id == principal.tenant_id, User.deleted_at.is_(None))
     )
-    members, next_cursor = await paginate(db, stmt, Membership, params)
-    users = {
-        u.id: u
-        for u in await db.scalars(
-            select(User).where(User.id.in_([m.user_id for m in members]), User.deleted_at.is_(None))
-        )
-    }
-    return Page[MemberOut](
-        items=[_out(m, users[m.user_id]) for m in members], next_cursor=next_cursor
-    )
+    rows, next_cursor = await paginate_rows(db, stmt, Membership, params)
+    return Page[MemberOut](items=[_out(m, u) for m, u in rows], next_cursor=next_cursor)
 
 
 @router.patch("/{member_id}", response_model=MemberOut)
 async def change_role(
     member_id: UUID, body: MemberUpdate, principal: ManageMembers, db: TenantDb
 ) -> MemberOut:
+    admin_ids = await _lock_admins(db) if body.role != "admin" else None
     member, user = await _load(db, member_id)
-    if member.role == "admin" and body.role != "admin":
-        await _guard_last_admin(db, member)
+    if admin_ids is not None:
+        _refuse_last_admin(admin_ids, member)
     member.role = body.role
     await db.flush()
     return _out(member, user)
@@ -167,8 +186,8 @@ async def change_role(
 
 @router.delete("/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_member(member_id: UUID, principal: ManageMembers, db: TenantDb) -> Response:
+    admin_ids = await _lock_admins(db)
     member, _ = await _load(db, member_id)
-    if member.role == "admin":
-        await _guard_last_admin(db, member)
+    _refuse_last_admin(admin_ids, member)
     await db.execute(delete(Membership).where(Membership.id == member.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)

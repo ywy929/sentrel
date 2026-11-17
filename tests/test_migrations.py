@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from sentrel.identity.models import Membership
 from tests.conftest import OWNER, Database, alembic_config
 
 FRESH_DB = "sentrel_migrations"
@@ -104,3 +105,13 @@ def test_migrated_database_is_at_head(database: Database) -> None:
     head = ScriptDirectory.from_config(cfg).get_current_head()
     assert head is not None
     assert _current_revision(database.url(OWNER)) == head
+
+
+def test_memberships_user_id_is_indexed_in_database_and_metadata(database: Database) -> None:
+    indexes = _snapshot(database.url(OWNER))["indexes"]
+    found = [row for row in indexes if row[1] == "ix_memberships_user_id"]
+    assert found, "ix_memberships_user_id missing from the database"
+    assert found[0][0] == "memberships"
+    assert found[0][2].endswith("USING btree (user_id)")
+    declared = {ix.name: [c.name for c in ix.columns] for ix in Membership.__table__.indexes}
+    assert declared.get("ix_memberships_user_id") == ["user_id"]

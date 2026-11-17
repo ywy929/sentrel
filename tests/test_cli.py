@@ -56,6 +56,54 @@ async def test_weak_password_exits_1(cli_runner: CliRunner) -> None:
         assert (await s.scalars(select(User))).all() == []
 
 
+async def _no_users() -> None:
+    async with system_session() as s:
+        assert (await s.scalars(select(User))).all() == []
+
+
+async def test_invalid_email_exits_1(cli_runner: CliRunner) -> None:
+    for email in ("   ", "no-at-sign"):
+        result = await cli_runner.invoke(_create_user(email, "long enough password"))
+        assert result.exit_code == 1, email
+        assert "email" in result.output
+        assert len(result.output.strip().splitlines()) == 1
+    await _no_users()
+
+
+async def test_blank_or_overlong_display_name_exits_1(cli_runner: CliRunner) -> None:
+    for name in ("   ", "x" * 81):
+        args = _create_user("p@platform.example", "long enough password")
+        args[args.index("Someone")] = name
+        result = await cli_runner.invoke(args)
+        assert result.exit_code == 1, name
+        assert "name" in result.output
+        assert len(result.output.strip().splitlines()) == 1
+    await _no_users()
+
+
+async def test_display_name_is_stored_trimmed(cli_runner: CliRunner) -> None:
+    args = _create_user("p@platform.example", "long enough password")
+    args[args.index("Someone")] = "  Pat  "
+    assert (await cli_runner.invoke(args)).exit_code == 0
+    async with system_session() as s:
+        assert (await s.scalars(select(User.display_name))).one() == "Pat"
+
+
+async def test_password_is_prompted_when_omitted(
+    cli_runner: CliRunner, client: httpx.AsyncClient
+) -> None:
+    args = ["admin", "create-user", "--email", "p@platform.example", "--display-name", "Pat"]
+    password = "prompted password"
+    result = await cli_runner.invoke([*args, "--platform-admin"], input=f"{password}\n{password}\n")
+    assert result.exit_code == 0, result.output
+    assert "Password" in result.output
+    assert password not in result.output  # hidden input is not echoed
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": "p@platform.example", "password": password}
+    )
+    assert login.status_code == 200
+
+
 async def test_db_upgrade_at_head_succeeds(cli_runner: CliRunner) -> None:
     result = await cli_runner.invoke(["db", "upgrade"])
     assert result.exit_code == 0, result.output

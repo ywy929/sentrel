@@ -1,9 +1,11 @@
+from typing import Any
+
 import httpx
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
-from tests.conftest import auth_headers
+from tests.conftest import Database, auth_headers
 from tests.factories import make_tenant, make_user
 
 MEMBERS = "/api/v1/members"
@@ -218,3 +220,89 @@ async def test_patch_rejects_unknown_fields_and_changes_nothing(
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "validation_error"
     assert await _role_in_db(owner_conn, v["id"]) == "viewer"
+
+
+async def test_list_survives_a_user_deleted_while_it_runs(
+    client: httpx.AsyncClient, app_engine: AsyncEngine, database: Database
+) -> None:
+    """A user soft-deleted (and committed) right after the page of memberships is read.
+
+    The list must still answer 200 from one consistent read, not fail looking the user up.
+    """
+    acme = await make_tenant("acme")
+    headers = await _admin(acme)
+    await make_user("v@acme.example", tenant=acme, role="viewer")
+    fired: list[str] = []
+
+    def delete_viewer_after_page(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        if not fired and "ORDER BY memberships.created_at" in statement:
+            fired.append(statement)
+            database.psql(
+                "update users set deleted_at = now() where email = 'v@acme.example';",
+                dbname="sentrel",
+            )
+
+    event.listen(app_engine.sync_engine, "after_cursor_execute", delete_viewer_after_page)
+    try:
+        r = await client.get(MEMBERS, headers=headers)
+    finally:
+        event.remove(app_engine.sync_engine, "after_cursor_execute", delete_viewer_after_page)
+    assert fired, "the page query never ran"
+    assert r.status_code == 200, r.text
+    emails = sorted(i["email"] for i in r.json()["items"])
+    assert emails == ["admin@acme.example", "v@acme.example"]  # the statement's own snapshot
+    after = await client.get(MEMBERS, headers=headers)
+    assert [i["email"] for i in after.json()["items"]] == ["admin@acme.example"]
+
+
+async def test_list_pages_through_members(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    headers = await _admin(acme)
+    for n in range(4):
+        await make_user(f"v{n}@acme.example", tenant=acme, role="viewer")
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        params = {"limit": "2"} | ({"cursor": cursor} if cursor else {})
+        body = (await client.get(MEMBERS, params=params, headers=headers)).json()
+        seen += [i["email"] for i in body["items"]]
+        cursor = body["nextCursor"]
+        if cursor is None:
+            break
+    assert len(seen) == 5
+    assert sorted(seen) == sorted(["admin@acme.example", *(f"v{n}@acme.example" for n in range(4))])
+
+
+async def test_blank_display_name_is_422_and_names_are_stored_trimmed(
+    client: httpx.AsyncClient,
+) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    for name in ("   ", "", "x" * 81):
+        body = {**_new("p@acme.example"), "displayName": name}
+        r = await client.post(MEMBERS, json=body, headers=headers)
+        assert r.status_code == 422, name
+        assert r.json()["error"]["code"] == "validation_error"
+    ok = await client.post(
+        MEMBERS, json={**_new("p@acme.example"), "displayName": "  Pat  "}, headers=headers
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["displayName"] == "Pat"
+
+
+async def test_invalid_email_is_422(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    local = "x" * 64
+    too_long = f"{local}@{'d' * (254 - len(local))}"  # 255 characters
+    for email in ("   ", "no-at-sign", "@acme.example", "p@", "a@b@acme.example", too_long):
+        r = await client.post(MEMBERS, json=_new(email), headers=headers)
+        assert r.status_code == 422, email
+        assert r.json()["error"]["code"] == "validation_error"
+    longest = f"{local}@{'d' * (253 - len(local))}"  # 254 characters
+    assert (await client.post(MEMBERS, json=_new(longest), headers=headers)).status_code == 201
+
+
+async def test_login_with_an_invalid_email_is_the_standard_401(client: httpx.AsyncClient) -> None:
+    for email in ("no-at-sign", "   "):
+        r = await client.post(LOGIN, json={"email": email, "password": PASSWORD})
+        assert r.status_code == 401, email
+        assert r.json()["error"]["code"] == "unauthenticated"

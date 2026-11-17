@@ -96,6 +96,28 @@ async def test_slug_reusable_after_delete(client: httpx.AsyncClient) -> None:
     assert again.json()["id"] != first["id"]
 
 
+async def test_blank_or_overlong_name_is_422_and_names_are_stored_trimmed(
+    client: httpx.AsyncClient,
+) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    site = await make_site(acme)
+    for name in ("   ", "", "x" * 81):
+        r = await client.post(SITES, json={**NEW, "name": name}, headers=h)
+        assert r.status_code == 422, name
+        assert r.json()["error"]["code"] == "validation_error"
+        r = await client.patch(f"{SITES}/{site.id}", json={"name": name}, headers=h)
+        assert r.status_code == 422, name
+        assert r.json()["error"]["code"] == "validation_error"
+    created = await client.post(
+        SITES, json={**NEW, "slug": "depot-east", "name": "  East  "}, headers=h
+    )
+    assert created.status_code == 201
+    assert created.json()["name"] == "East"
+    patched = await client.patch(f"{SITES}/{site.id}", json={"name": " West "}, headers=h)
+    assert patched.json()["name"] == "West"
+
+
 async def test_invalid_timezone_is_422(client: httpx.AsyncClient) -> None:
     acme = await make_tenant("acme")
     h = await _headers(acme)

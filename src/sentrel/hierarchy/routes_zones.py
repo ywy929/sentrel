@@ -5,7 +5,7 @@ from typing import Annotated, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,7 @@ from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
 
 router = APIRouter(tags=["zones"])
 
@@ -24,31 +24,16 @@ ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
 WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 
 _NAME_UNIQUE = "uq_zones_site_id_name_live"
-_NAME_MAX = 80
-
-
-def _clean_name(value: str) -> str:
-    value = value.strip()
-    if not 1 <= len(value) <= _NAME_MAX:
-        raise ValueError(f"name must be 1 to {_NAME_MAX} characters after trimming")
-    return value
 
 
 class ZoneCreate(CamelModel):
-    name: str
+    name: Name
     description: str | None = None
-
-    _name = field_validator("name")(_clean_name)
 
 
 class ZoneUpdate(CamelPatchModel):
-    name: str | None = None
+    name: Name | None = None
     description: str | None = None
-
-    @field_validator("name")
-    @classmethod
-    def _name(cls, value: str | None) -> str | None:
-        return None if value is None else _clean_name(value)
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
