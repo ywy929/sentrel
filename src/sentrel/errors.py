@@ -22,11 +22,14 @@ class Conflict(AppError):
         super().__init__(code, message, 409, details)
 
 
+UNAUTHENTICATED_MESSAGE = "Authentication required"
+
+
 class Unauthenticated(AppError):
-    def __init__(
-        self, message: str = "Authentication required", details: dict[str, Any] | None = None
-    ) -> None:
-        super().__init__("unauthenticated", message, 401, details)
+    """Every 401 carries this one code and message, whatever check failed."""
+
+    def __init__(self) -> None:
+        super().__init__("unauthenticated", UNAUTHENTICATED_MESSAGE, 401)
 
 
 class Forbidden(AppError):

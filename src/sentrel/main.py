@@ -14,7 +14,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sentrel.db import engine as db_engine
-from sentrel.errors import AppError
+from sentrel.errors import UNAUTHENTICATED_MESSAGE, AppError
+from sentrel.identity.routes_auth import router as auth_router
 from sentrel.settings import Settings
 
 logger = logging.getLogger("sentrel.access")
@@ -59,7 +60,8 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)
     code = _HTTP_CODES.get(exc.status_code, "http_error")
     headers = dict(exc.headers) if exc.headers else None
-    return _envelope(exc.status_code, code, str(exc.detail), None, headers)
+    message = UNAUTHENTICATED_MESSAGE if exc.status_code == 401 else str(exc.detail)
+    return _envelope(exc.status_code, code, message, None, headers)
 
 
 async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
@@ -89,6 +91,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _unhandled)
+
+    app.include_router(auth_router, prefix="/api/v1")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

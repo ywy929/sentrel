@@ -20,6 +20,9 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    # updated_at is maintained by a trigger; fetch it with the UPDATE so reading it afterwards
+    # in an async session never triggers a lazy load.
+    __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012
 
 
 class IdMixin:

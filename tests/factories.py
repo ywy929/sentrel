@@ -1,6 +1,8 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
 from sentrel.db.session import system_session
+from sentrel.identity.models import Membership, User
+from sentrel.identity.passwords import hash_password, normalize_email
 from sentrel.tenancy.models import Tenant
 
 
@@ -9,3 +11,33 @@ async def make_tenant(slug: str = "acme", name: str | None = None) -> Tenant:
         tenant = Tenant(slug=slug, name=name if name is not None else slug.title())
         s.add(tenant)
     return tenant
+
+
+async def add_membership(user: User, tenant: Tenant, role: str = "viewer") -> Membership:
+    async with system_session() as s:
+        membership = Membership(tenant_id=tenant.id, user_id=user.id, role=role)
+        s.add(membership)
+    return membership
+
+
+async def make_user(
+    email: str,
+    password: str = "correct horse",
+    *,
+    tenant: Tenant | None = None,
+    role: str | None = None,
+    platform_admin: bool = False,
+) -> User:
+    """Create a user; with ``tenant`` also a membership (role defaults to ``admin``)."""
+    async with system_session() as s:
+        user = User(
+            email=normalize_email(email),
+            password_hash=hash_password(password),
+            display_name=email.split("@")[0],
+            is_platform_admin=platform_admin,
+        )
+        s.add(user)
+        await s.flush()
+        if tenant is not None:
+            s.add(Membership(tenant_id=tenant.id, user_id=user.id, role=role or "admin"))
+    return user
