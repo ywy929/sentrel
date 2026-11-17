@@ -1,0 +1,49 @@
+from uuid import UUID
+
+from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, Text, UniqueConstraint, func, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
+
+
+class Site(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """A physical site. Row-level security keys this table on ``tenant_id``."""
+
+    __tablename__ = "sites"
+    __table_args__ = (
+        # Target of the composite foreign key from zones: a zone's tenant must be its site's.
+        UniqueConstraint("tenant_id", "id"),
+        Index(
+            "uq_sites_tenant_id_slug_live",
+            "tenant_id",
+            "slug",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    slug: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(Text)
+
+
+class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """A zone (freezer, chiller room...) inside a site. Keyed on ``tenant_id`` for RLS."""
+
+    __tablename__ = "zones"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "site_id"], ["sites.tenant_id", "sites.id"]),
+        Index(
+            "uq_zones_site_id_name_live",
+            "site_id",
+            func.lower(text("name")),
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    site_id: Mapped[UUID] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, default=None)

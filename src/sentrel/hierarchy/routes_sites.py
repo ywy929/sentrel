@@ -1,0 +1,148 @@
+"""Sites: the tenant's physical locations."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Self
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, Response, status
+from pydantic import Field, field_validator, model_validator
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sentrel.errors import Conflict, NotFound
+from sentrel.hierarchy.models import Site, Zone
+from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.principal import Principal
+from sentrel.pagination import PageQuery, paginate
+from sentrel.schemas import CamelModel, CamelPatchModel, Page, Slug
+
+router = APIRouter(prefix="/sites", tags=["sites"])
+
+ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
+WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
+
+_SLUG_UNIQUE = "uq_sites_tenant_id_slug_live"
+
+
+def valid_timezone(name: str) -> str:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # OSError: a directory such as "America" is not a zone file.
+        raise ValueError("not a valid IANA time zone name") from None
+    return name
+
+
+class SiteCreate(CamelModel):
+    slug: Slug
+    name: str = Field(min_length=1, max_length=200)
+    timezone: str
+
+    _timezone = field_validator("timezone")(valid_timezone)
+
+
+class SiteUpdate(CamelPatchModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    timezone: str | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _timezone(cls, value: str | None) -> str | None:
+        return None if value is None else valid_timezone(value)
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field is required")
+        if self.name is None and "name" in self.model_fields_set:
+            raise ValueError("name cannot be null")
+        if self.timezone is None and "timezone" in self.model_fields_set:
+            raise ValueError("timezone cannot be null")
+        return self
+
+
+class SiteOut(CamelModel):
+    id: UUID
+    slug: str
+    name: str
+    timezone: str
+    created_at: datetime
+    updated_at: datetime
+
+
+def _out(site: Site) -> SiteOut:
+    return SiteOut(
+        id=site.id,
+        slug=site.slug,
+        name=site.name,
+        timezone=site.timezone,
+        created_at=site.created_at,
+        updated_at=site.updated_at,
+    )
+
+
+async def load_site(db: AsyncSession, site_id: UUID) -> Site:
+    """The live site with this id in the caller's tenant, or NotFound (RLS hides other tenants)."""
+    site = (
+        await db.scalars(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
+    ).one_or_none()
+    if site is None:
+        raise NotFound("Site not found")
+    return site
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=SiteOut)
+async def create_site(body: SiteCreate, principal: WriteHierarchy, db: TenantDb) -> SiteOut:
+    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    site = Site(
+        tenant_id=principal.tenant_id, slug=body.slug, name=body.name, timezone=body.timezone
+    )
+    db.add(site)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if _SLUG_UNIQUE not in str(exc.orig):
+            raise
+        raise Conflict("slug_taken", "That slug is already in use") from None
+    return _out(site)
+
+
+@router.get("", response_model=Page[SiteOut])
+async def list_sites(principal: ReadHierarchy, db: TenantDb, params: PageQuery) -> Page[SiteOut]:
+    stmt = select(Site).where(Site.tenant_id == principal.tenant_id, Site.deleted_at.is_(None))
+    sites, next_cursor = await paginate(db, stmt, Site, params)
+    return Page[SiteOut](items=[_out(s) for s in sites], next_cursor=next_cursor)
+
+
+@router.get("/{site_id}", response_model=SiteOut)
+async def get_site(site_id: UUID, principal: ReadHierarchy, db: TenantDb) -> SiteOut:
+    return _out(await load_site(db, site_id))
+
+
+@router.patch("/{site_id}", response_model=SiteOut)
+async def update_site(
+    site_id: UUID, body: SiteUpdate, principal: WriteHierarchy, db: TenantDb
+) -> SiteOut:
+    site = await load_site(db, site_id)
+    if body.name is not None:
+        site.name = body.name
+    if body.timezone is not None:
+        site.timezone = body.timezone
+    await db.flush()
+    return _out(site)
+
+
+@router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_site(site_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
+    site = await load_site(db, site_id)
+    now = datetime.now(UTC)
+    await db.execute(
+        update(Zone)
+        .where(Zone.site_id == site.id, Zone.deleted_at.is_(None))
+        .values(deleted_at=now)
+    )
+    site.deleted_at = now
+    await db.flush()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

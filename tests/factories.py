@@ -1,6 +1,7 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
 from sentrel.db.session import system_session
+from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
 from sentrel.identity.service_keys import generate_key
@@ -59,3 +60,27 @@ async def make_service_key(
         )
         s.add(principal)
     return principal, key
+
+
+async def make_site(
+    tenant: Tenant,
+    slug: str = "depot-north",
+    name: str | None = None,
+    timezone: str = "Asia/Kuala_Lumpur",
+) -> Site:
+    async with system_session() as s:
+        site = Site(
+            tenant_id=tenant.id,
+            slug=slug,
+            name=name if name is not None else slug.replace("-", " ").title(),
+            timezone=timezone,
+        )
+        s.add(site)
+    return site
+
+
+async def make_zone(site: Site, name: str = "Freezer 1", description: str | None = None) -> Zone:
+    async with system_session() as s:
+        zone = Zone(tenant_id=site.tenant_id, site_id=site.id, name=name, description=description)
+        s.add(zone)
+    return zone
