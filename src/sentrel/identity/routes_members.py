@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import AfterValidator, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,17 +102,22 @@ async def _load(db: AsyncSession, member_id: UUID) -> tuple[Membership, User]:
     return row[0], row[1]
 
 
-async def _lock_admins(db: AsyncSession) -> frozenset[UUID]:
-    """Lock the tenant's admin memberships (RLS limits the rows to it) and return their ids.
+async def _lock_admins_and(db: AsyncSession, member_id: UUID) -> frozenset[UUID]:
+    """Lock the tenant's admin memberships and the target, in id order; return the admin ids.
 
-    Taken before the target is read, by every request that may leave the target not an
-    admin. Two such requests serialise here, and the second reads the first's committed
-    result. The admin set is always locked before the target row, never after.
+    One statement, ``ORDER BY id ... FOR UPDATE``, so every request that writes a role locks
+    rows in the same order and two of them can only queue, never deadlock. RLS limits the
+    rows to the tenant. It runs before the target is read, so the role decided on is the
+    locked one; after waiting, Postgres re-reads each row, so the second of two requests
+    sees the first's committed result.
     """
-    ids = await db.scalars(
-        select(Membership.id).where(Membership.role == "admin").with_for_update()
+    rows = await db.execute(
+        select(Membership.id, Membership.role)
+        .where(or_(Membership.role == "admin", Membership.id == member_id))
+        .order_by(Membership.id)
+        .with_for_update()
     )
-    return frozenset(ids.all())
+    return frozenset(row_id for row_id, role in rows.all() if role == "admin")
 
 
 def _refuse_last_admin(admin_ids: frozenset[UUID], member: Membership) -> None:
@@ -123,7 +128,7 @@ def _refuse_last_admin(admin_ids: frozenset[UUID], member: Membership) -> None:
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=MemberOut)
 async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb) -> MemberOut:
     assert principal.tenant_id is not None  # TenantDb has already required a tenant
-    email = normalize_email(body.email)
+    email = body.email  # already normalised by the Email type
     user = (
         await db.scalars(select(User).where(User.email == email, User.deleted_at.is_(None)))
     ).one_or_none()
@@ -175,19 +180,20 @@ async def list_members(
 async def change_role(
     member_id: UUID, body: MemberUpdate, principal: ManageMembers, db: TenantDb
 ) -> MemberOut:
-    admin_ids = await _lock_admins(db) if body.role != "admin" else None
-    member, user = await _load(db, member_id)
-    if admin_ids is not None:
+    # Promotions lock too: every writer of admin rows takes the same id-ordered lock.
+    admin_ids = await _lock_admins_and(db, member_id)
+    member, user = await _load(db, member_id)  # 404 when the target is not visible
+    if body.role != "admin":
         _refuse_last_admin(admin_ids, member)
-    member.role = body.role
+    member.role = body.role  # admin -> admin changes nothing, so the ORM issues no UPDATE
     await db.flush()
     return _out(member, user)
 
 
 @router.delete("/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_member(member_id: UUID, principal: ManageMembers, db: TenantDb) -> Response:
-    admin_ids = await _lock_admins(db)
-    member, _ = await _load(db, member_id)
+    admin_ids = await _lock_admins_and(db, member_id)
+    member, _ = await _load(db, member_id)  # 404 when the target is not visible
     _refuse_last_admin(admin_ids, member)
     await db.execute(delete(Membership).where(Membership.id == member.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)

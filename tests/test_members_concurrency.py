@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from sentrel.db.session import tenant_session
-from sentrel.errors import Conflict
+from sentrel.errors import Conflict, NotFound
 from sentrel.identity import routes_members
 from sentrel.identity.models import Membership
 from sentrel.identity.principal import ROLE_SCOPES, Principal
@@ -123,15 +123,28 @@ async def test_second_demotion_waits_for_the_first_then_is_last_admin(
     assert await _admins(owner_conn, acme) == ["y@acme.example"]
 
 
+async def _start(
+    tenant: Tenant, action: Callable[[AsyncSession], Awaitable[Any]]
+) -> tuple[asyncio.Task[Any], int]:
+    """Run ``action`` in its own transaction as a task; return the task and its backend pid."""
+    pid_ready: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    task = asyncio.create_task(_in_transaction(tenant, action, pid_ready))
+    async with asyncio.timeout(TIMEOUT):
+        pid = await pid_ready
+    return task, pid
+
+
 @pytest.mark.parametrize("removal", ["delete", "demote"])
 async def test_promotion_race_never_leaves_the_tenant_without_an_admin(
     owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch, removal: str
 ) -> None:
     """Admin X, viewer Y. Three overlapping requests:
 
-    T3 removes Y (or demotes Y to operator) and has read Y's membership while Y was still a viewer;
-    T1 promotes Y to admin and commits; T2 demotes X. Whatever the interleaving, the tenant
-    must end with at least one admin.
+    T3 removes Y (or demotes Y to operator) and is paused after reading Y, while Y is still
+    a viewer; T1 promotes Y to admin; T2 demotes X. T3 holds the lock on the admin set and
+    on Y, so T1 and T2 must both wait for it; after that they run in either order. However
+    they land, nothing deadlocks, every refusal is a clean 404 or 409, and the tenant ends
+    with at least one admin.
     """
     acme = await make_tenant("acme")
     await make_user("x@acme.example", tenant=acme, role="admin")
@@ -160,34 +173,43 @@ async def test_promotion_race_never_leaves_the_tenant_without_an_admin(
         # "operator", not "viewer": the role T3 read, so the ORM would skip a no-op UPDATE.
         return await change_role(y, MemberUpdate(role="operator"), principal, db)
 
-    t3 = asyncio.create_task(_in_transaction(acme, t3_action))
-    async with asyncio.timeout(TIMEOUT):
-        await t3_loaded.wait()
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        t3 = asyncio.create_task(_in_transaction(acme, t3_action))
+        tasks.append(t3)
+        async with asyncio.timeout(TIMEOUT):
+            await t3_loaded.wait()
 
-    # T1: promote Y, and commit.
-    await _in_transaction(
-        acme, lambda db: change_role(y, MemberUpdate(role="admin"), principal, db)
-    )
-
-    # T2: demote X. It may have to wait for T3; if so, let T3 finish first.
-    loop = asyncio.get_running_loop()
-    t2_pid: asyncio.Future[int] = loop.create_future()
-    t2 = asyncio.create_task(
-        _in_transaction(
-            acme, lambda db: change_role(x, MemberUpdate(role="viewer"), principal, db), t2_pid
+        # T1: promote Y. T3 holds Y and the admin set, so T1 must wait for it.
+        t1, t1_pid = await _start(
+            acme, lambda db: change_role(y, MemberUpdate(role="admin"), principal, db)
         )
-    )
-    async with asyncio.timeout(TIMEOUT):
-        pid = await t2_pid
-    await _wait_until_blocked_or_done(owner_conn, pid, t2)
+        tasks.append(t1)
+        t1_blocked = await _wait_until_blocked_or_done(owner_conn, t1_pid, t1)
 
-    t3_resume.set()
-    results = await asyncio.wait_for(
-        asyncio.gather(t3, t2, return_exceptions=True), timeout=TIMEOUT
-    )
-    for result in results:
+        # T2: demote X. X is in T3's locked admin set, so T2 must wait too.
+        t2, t2_pid = await _start(
+            acme, lambda db: change_role(x, MemberUpdate(role="viewer"), principal, db)
+        )
+        tasks.append(t2)
+        t2_blocked = await _wait_until_blocked_or_done(owner_conn, t2_pid, t2)
+
+        t3_resume.set()
+        async with asyncio.timeout(TIMEOUT):
+            results = await asyncio.gather(t3, t1, t2, return_exceptions=True)
+    finally:
+        t3_resume.set()
+        for task in tasks:
+            task.cancel()
+
+    assert not isinstance(results[0], BaseException), repr(results[0])  # T3 always succeeds
+    for result in results[1:]:
         if isinstance(result, BaseException):
-            assert isinstance(result, Conflict), repr(result)
-            assert result.code == "last_admin"
+            # T1 finds Y gone (404) after a delete; T2 may find X the last admin (409).
+            # Anything else (a deadlock surfacing as a 500) fails here.
+            assert isinstance(result, Conflict | NotFound), repr(result)
+            assert result.code in {"last_admin", "not_found"}, result.code
 
     assert await _admins(owner_conn, acme) != [], "the tenant was left with no admin"
+    assert t1_blocked, "the promotion did not wait for T3's lock"
+    assert t2_blocked, "the demotion did not wait for T3's lock"
