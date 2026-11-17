@@ -1,0 +1,205 @@
+import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from sentrel.tenancy.models import Tenant
+from tests.conftest import auth_headers
+from tests.factories import make_tenant, make_user
+
+MEMBERS = "/api/v1/members"
+LOGIN = "/api/v1/auth/login"
+PASSWORD = "a long password"
+
+
+async def _admin(tenant: Tenant) -> dict[str, str]:
+    admin = await make_user(f"admin@{tenant.slug}.example", tenant=tenant, role="admin")
+    return auth_headers(admin, tenant)
+
+
+def _new(email: str, role: str = "viewer") -> dict[str, str]:
+    return {"email": email, "role": role, "displayName": "Someone", "password": PASSWORD}
+
+
+async def _role_in_db(conn: AsyncConnection, member_id: str) -> str | None:
+    result = await conn.execute(
+        text("select role from memberships where id = :id"), {"id": member_id}
+    )
+    return result.scalar_one_or_none()
+
+
+async def test_add_new_user_as_member_and_they_can_login(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    r = await client.post(
+        MEMBERS,
+        json={
+            "email": " New.Person@Acme.example ",
+            "role": "operator",
+            "displayName": "New Person",
+            "password": PASSWORD,
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["email"] == "new.person@acme.example"
+    assert body["displayName"] == "New Person"
+    assert body["role"] == "operator"
+    assert body["id"] != body["userId"]
+    login = await client.post(
+        LOGIN, json={"email": "new.person@acme.example", "password": PASSWORD}
+    )
+    assert login.status_code == 200
+
+
+async def test_add_new_user_without_password_is_422(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    for body in (
+        {"email": "x@acme.example", "role": "viewer", "displayName": "X"},
+        {"email": "x@acme.example", "role": "viewer", "password": PASSWORD},
+    ):
+        r = await client.post(MEMBERS, json=body, headers=headers)
+        assert r.status_code == 422
+        assert r.json()["error"]["code"] == "validation_error"
+
+
+async def test_add_existing_user_attaches_and_keeps_their_password(
+    client: httpx.AsyncClient,
+) -> None:
+    acme = await make_tenant("acme")
+    other = await make_tenant("other")
+    headers = await _admin(acme)
+    await make_user("shared@x.example", "original password", tenant=other, role="viewer")
+    r = await client.post(
+        MEMBERS,
+        json={
+            "email": "Shared@X.example",
+            "role": "viewer",
+            "displayName": "Ignored",
+            "password": "different password",
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["displayName"] == "shared"
+    ok = await client.post(
+        LOGIN, json={"email": "shared@x.example", "password": "original password", "tenant": "acme"}
+    )
+    assert ok.status_code == 200
+    bad = await client.post(
+        LOGIN,
+        json={"email": "shared@x.example", "password": "different password", "tenant": "acme"},
+    )
+    assert bad.status_code == 401
+
+
+async def test_add_same_user_twice_is_409_already_member(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    body = _new("p@acme.example")
+    assert (await client.post(MEMBERS, json=body, headers=headers)).status_code == 201
+    r = await client.post(MEMBERS, json=body, headers=headers)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "already_member"
+
+
+async def test_invalid_role_is_422(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    r = await client.post(MEMBERS, json=_new("p@acme.example", "owner"), headers=headers)
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+
+
+async def test_weak_password_is_400_weak_password(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    body = {**_new("p@acme.example"), "password": "short"}
+    r = await client.post(MEMBERS, json=body, headers=headers)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "weak_password"
+
+
+async def test_list_shows_only_this_tenants_members(
+    client: httpx.AsyncClient, client_b: httpx.AsyncClient
+) -> None:
+    acme = await make_tenant("acme")
+    headers = await _admin(acme)
+    await make_user("v@acme.example", tenant=acme, role="viewer")
+    r = await client.get(MEMBERS, headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["nextCursor"] is None
+    assert sorted(i["email"] for i in body["items"]) == ["admin@acme.example", "v@acme.example"]
+    assert set(body["items"][0]) == {"id", "userId", "email", "displayName", "role"}
+    rb = await client_b.get(MEMBERS)
+    assert [i["email"] for i in rb.json()["items"]] == ["admin@borealis.example"]
+
+
+async def test_patch_role(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    v = (await client.post(MEMBERS, json=_new("v@acme.example"), headers=headers)).json()
+    r = await client.patch(f"{MEMBERS}/{v['id']}", json={"role": "operator"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["role"] == "operator"
+    assert r.json()["id"] == v["id"]
+    bad = await client.patch(f"{MEMBERS}/{v['id']}", json={"role": "owner"}, headers=headers)
+    assert bad.status_code == 422
+
+
+async def test_cannot_demote_or_remove_last_admin(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    admin_id = (await client.get(MEMBERS, headers=headers)).json()["items"][0]["id"]
+    r = await client.patch(f"{MEMBERS}/{admin_id}", json={"role": "viewer"}, headers=headers)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "last_admin"
+    r = await client.delete(f"{MEMBERS}/{admin_id}", headers=headers)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "last_admin"
+    noop = await client.patch(f"{MEMBERS}/{admin_id}", json={"role": "admin"}, headers=headers)
+    assert noop.status_code == 200
+
+
+async def test_can_remove_admin_when_another_admin_exists(client: httpx.AsyncClient) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    second = (
+        await client.post(MEMBERS, json=_new("a2@acme.example", "admin"), headers=headers)
+    ).json()
+    r = await client.delete(f"{MEMBERS}/{second['id']}", headers=headers)
+    assert r.status_code == 204
+    items = (await client.get(MEMBERS, headers=headers)).json()["items"]
+    assert [i["email"] for i in items] == ["admin@acme.example"]
+    # The user still exists; only the membership went, so they can be attached again.
+    again = await client.post(
+        MEMBERS, json={"email": "a2@acme.example", "role": "viewer"}, headers=headers
+    )
+    assert again.status_code == 201
+
+
+async def test_other_tenants_member_id_is_404_on_patch_and_delete_and_unchanged(
+    client: httpx.AsyncClient, client_b: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    theirs = (await client.post(MEMBERS, json=_new("v@acme.example"), headers=headers)).json()
+    r = await client_b.patch(f"{MEMBERS}/{theirs['id']}", json={"role": "admin"})
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+    r = await client_b.delete(f"{MEMBERS}/{theirs['id']}")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+    assert await _role_in_db(owner_conn, theirs["id"]) == "viewer"
+
+
+async def test_viewer_and_operator_are_403(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    for role in ("viewer", "operator"):
+        user = await make_user(f"{role}@acme.example", tenant=acme, role=role)
+        headers = auth_headers(user, acme)
+        assert (await client.get(MEMBERS, headers=headers)).status_code == 403
+        r = await client.post(
+            MEMBERS, json={"email": "z@acme.example", "role": "viewer"}, headers=headers
+        )
+        assert r.status_code == 403
+
+
+async def test_tenantless_platform_admin_gets_tenant_required(client: httpx.AsyncClient) -> None:
+    root = await make_user("root@platform.example", platform_admin=True)
+    r = await client.get(MEMBERS, headers=auth_headers(root))
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "tenant_required"

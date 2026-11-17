@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from sentrel.db import engine as db_engine
 from sentrel.errors import UNAUTHENTICATED_MESSAGE, AppError
 from sentrel.identity.routes_auth import router as auth_router
+from sentrel.identity.routes_members import router as members_router
 from sentrel.identity.routes_principals import router as principals_router
 from sentrel.settings import Settings
 from sentrel.tenancy.routes_tenants import router as tenants_router
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(principals_router, prefix="/api/v1")
+    app.include_router(members_router, prefix="/api/v1")
     app.include_router(tenants_router, prefix="/api/v1")
 
     @app.get("/healthz")

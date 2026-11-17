@@ -150,10 +150,20 @@ class ScopedDependency(Protocol):
     def __call__(self, principal: Principal) -> Awaitable[Principal]: ...
 
 
+def _tenant_required() -> BadRequest:
+    return BadRequest(
+        "tenant_required",
+        f"This request acts inside a tenant; platform admins choose one with {TENANT_HEADER}",
+    )
+
+
 def require(scope: str) -> ScopedDependency:
     """A dependency returning the caller's ``Principal``; ``Forbidden`` if it lacks ``scope``."""
 
     async def dependency(principal: CurrentPrincipal) -> Principal:
+        if principal.platform_admin and principal.tenant_id is None and scope != PLATFORM_SCOPE:
+            # A tenantless platform admin holds no tenant scopes; say what is missing, not 403.
+            raise _tenant_required()
         if scope not in principal.scopes:
             raise Forbidden(f"Missing permission: {scope}")
         return principal
@@ -165,10 +175,7 @@ def require(scope: str) -> ScopedDependency:
 async def tenant_db(principal: CurrentPrincipal) -> AsyncIterator[AsyncSession]:
     """One transaction in the caller's tenant: commits after the handler, rolls back on error."""
     if principal.tenant_id is None:
-        raise BadRequest(
-            "tenant_required",
-            f"This request acts inside a tenant; platform admins choose one with {TENANT_HEADER}",
-        )
+        raise _tenant_required()
     async with tenant_session(principal.tenant_id) as session:
         yield session
 
