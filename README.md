@@ -19,7 +19,9 @@ uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-lo
 
 `seed` is safe to re-run and prints the demo sign-in emails (for example
 `admin@northwind-cold.example`); every seeded user gets the password you chose (10+ characters).
-The app writes its own access log line, so uvicorn's is switched off.
+`SENTREL_SEED_PASSWORD` is read from the process environment only (not from `.env`), so
+export it or pass it inline as above. The app writes its own access log line to stderr, so
+uvicorn's is switched off.
 
 If port 5432 is already taken, start the database with `SENTREL_DB_PORT=55432 docker compose up -d db`
 and point `SENTREL_DATABASE_URL` and `SENTREL_MIGRATION_DATABASE_URL` at that port (see
@@ -35,6 +37,15 @@ curl -s localhost:8000/api/v1/sites -H 'authorization: Bearer <accessToken>'
 ```
 
 Interactive docs are at `/api/v1/docs`.
+
+Create another user (for example a platform administrator):
+
+```bash
+uv run sentrel admin create-user --email ops@example.com --password <10+ characters>   --display-name "Ops" [--platform-admin]
+```
+
+A platform admin belongs to no tenant. To act inside one (the tenant-scoped routes), send
+`X-Sentrel-Tenant: <tenant slug>` with the request; the header is ignored for everyone else.
 
 ## Tests and checks
 
@@ -60,5 +71,5 @@ All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON i
 | PATCH, DELETE | `/members/{id}` | `members:manage` |
 | POST, GET | `/service-principals` | `principals:manage` |
 | DELETE | `/service-principals/{id}` | `principals:manage` |
-| GET | `/sites`, `/sites/{id}`, `/sites/{siteId}/zones`, `/zones/{id}` | `hierarchy:read` |
-| POST, PATCH, DELETE | `/sites`, `/sites/{id}`, `/sites/{siteId}/zones`, `/zones/{id}` | `hierarchy:write` |
+| GET | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:read` |
+| POST, PATCH, DELETE | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:write` |

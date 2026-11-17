@@ -203,3 +203,18 @@ async def test_tenantless_platform_admin_gets_tenant_required(client: httpx.Asyn
     r = await client.get(MEMBERS, headers=auth_headers(root))
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "tenant_required"
+
+
+async def test_patch_rejects_unknown_fields_and_changes_nothing(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    headers = await _admin(await make_tenant("acme"))
+    v = (await client.post(MEMBERS, json=_new("v@acme.example"), headers=headers)).json()
+    r = await client.patch(
+        f"{MEMBERS}/{v['id']}",
+        json={"role": "admin", "email": "other@acme.example"},
+        headers=headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    assert await _role_in_db(owner_conn, v["id"]) == "viewer"

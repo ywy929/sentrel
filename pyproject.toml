@@ -5,7 +5,7 @@ description = "Multi-tenant cold-chain facilities monitoring API (tenant, site, 
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.143.1",
     "uvicorn[standard]>=0.30",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",

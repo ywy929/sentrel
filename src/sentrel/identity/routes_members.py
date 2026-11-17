@@ -17,7 +17,7 @@ from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import hash_password, normalize_email, validate_new_password
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Page
 
 router = APIRouter(prefix="/members", tags=["members"])
 
@@ -34,7 +34,7 @@ class MemberCreate(CamelModel):
     password: str | None = Field(default=None, max_length=1024)
 
 
-class MemberUpdate(CamelModel):
+class MemberUpdate(CamelPatchModel):
     role: Role
 
 

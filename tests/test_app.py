@@ -107,3 +107,47 @@ async def test_readyz_503_when_database_unreachable(test_settings: Settings) -> 
         await db_engine.dispose_engines()
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "not_ready"
+
+
+def test_create_asgi_app_configures_access_and_error_loggers_once() -> None:
+    import logging
+
+    for name, _level in (("sentrel.access", logging.INFO), ("sentrel.error", logging.ERROR)):
+        logging.getLogger(name).handlers.clear()
+    create_asgi_app()
+    create_asgi_app()
+    for name, level in (("sentrel.access", logging.INFO), ("sentrel.error", logging.ERROR)):
+        log = logging.getLogger(name)
+        assert len(log.handlers) == 1
+        assert log.getEffectiveLevel() <= level
+        assert log.propagate is False
+
+
+async def test_request_produces_one_access_record() -> None:
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    app = create_asgi_app()
+    log = logging.getLogger("sentrel.access")
+    capture = Capture()
+    log.addHandler(capture)
+    try:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            await c.get("/healthz")
+    finally:
+        log.removeHandler(capture)
+    assert len(records) == 1
+    assert "/healthz" in records[0].getMessage()
+
+
+async def test_validation_error_does_not_echo_input(client: httpx.AsyncClient) -> None:
+    r = await client.post("/api/v1/auth/login", json={"password": "s3cret-value-xyz"})
+    assert r.status_code == 422
+    assert "s3cret-value-xyz" not in r.text
+    assert r.json()["error"]["code"] == "validation_error"

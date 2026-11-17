@@ -95,3 +95,12 @@ async def test_deleted_tenant_is_absent_from_list_and_404_on_get(client: httpx.A
     assert (await client.get(f"{URL}/{gone['id']}")).status_code == 404
     assert (await client.delete(f"{URL}/{gone['id']}")).status_code == 404
     assert (await client.patch(f"{URL}/{gone['id']}", json={"name": "x"})).status_code == 404
+
+
+async def test_patch_rejects_unknown_fields_and_changes_nothing(client: httpx.AsyncClient) -> None:
+    await _as_platform_admin(client)
+    created = (await client.post(URL, json={"slug": "acme-cold", "name": "Acme Cold"})).json()
+    r = await client.patch(f"{URL}/{created['id']}", json={"name": "X", "slug": "new-slug"})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    assert (await client.get(f"{URL}/{created['id']}")).json() == created

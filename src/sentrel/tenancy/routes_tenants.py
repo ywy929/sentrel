@@ -15,7 +15,7 @@ from sentrel.errors import Conflict, NotFound
 from sentrel.identity.deps import require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, Page, Slug
+from sentrel.schemas import CamelModel, CamelPatchModel, Page, Slug
 from sentrel.tenancy.models import Tenant
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
@@ -28,7 +28,7 @@ class TenantCreate(CamelModel):
     name: str = Field(min_length=1, max_length=200)
 
 
-class TenantUpdate(CamelModel):
+class TenantUpdate(CamelPatchModel):
     name: str = Field(min_length=1, max_length=200)
 
 

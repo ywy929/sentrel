@@ -24,6 +24,18 @@ from sentrel.settings import Settings
 from sentrel.tenancy.routes_tenants import router as tenants_router
 
 logger = logging.getLogger("sentrel.access")
+error_logger = logging.getLogger("sentrel.error")
+
+
+def _ensure_handler(log: logging.Logger, level: int) -> None:
+    """Give ``log`` its own stderr handler once; uvicorn only configures ``uvicorn.*``."""
+    log.setLevel(level)
+    log.propagate = False
+    if not log.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        log.addHandler(handler)
+
 
 _HTTP_CODES = {
     400: "bad_request",
@@ -53,11 +65,13 @@ async def _app_error(_: Request, exc: Exception) -> JSONResponse:
 
 async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
+    # `input` and `url` are dropped: `input` would echo the request body, passwords included.
+    errors = [{k: v for k, v in e.items() if k not in ("input", "url")} for e in exc.errors()]
     return _envelope(
         422,
         "validation_error",
         "Request validation failed",
-        {"errors": jsonable_encoder(exc.errors(), custom_encoder={Exception: str})},
+        {"errors": jsonable_encoder(errors, custom_encoder={Exception: str})},
     )
 
 
@@ -70,7 +84,7 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
 
 
 async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
-    logger.exception("unhandled exception", exc_info=exc)
+    error_logger.error("unhandled exception", exc_info=exc)
     return _envelope(500, "internal_error", "Internal error")
 
 
@@ -166,4 +180,6 @@ class RequestIdMiddleware:
 
 
 def create_asgi_app(settings: Settings | None = None) -> ASGIApp:
+    _ensure_handler(logger, logging.INFO)
+    _ensure_handler(error_logger, logging.ERROR)
     return RequestIdMiddleware(create_app(settings))
