@@ -1,0 +1,48 @@
+"""Transaction-scoped sessions carrying the row-level security context.
+
+Each helper opens exactly one transaction, sets the context with ``set_config(..., true)``
+(local to that transaction, so it can never leak to the next user of a pooled connection),
+commits when the block exits cleanly and rolls back when it raises. Callers never commit.
+
+A session opened any other way has no ``app.scope`` and sees zero rows of any
+tenant-scoped table, and cannot write to one.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sentrel.db.engine import get_engine
+
+_TENANT_CONTEXT = text(
+    "SELECT set_config('app.scope','tenant',true), set_config('app.tenant_id', :tid, true)"
+)
+_SYSTEM_CONTEXT = text("SELECT set_config('app.scope','system',true)")
+
+
+@asynccontextmanager
+async def _transaction() -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session, session.begin():
+        yield session
+
+
+@asynccontextmanager
+async def tenant_session(tenant_id: UUID) -> AsyncIterator[AsyncSession]:
+    """One transaction that can see and write only ``tenant_id``'s rows."""
+    async with _transaction() as session:
+        await session.execute(_TENANT_CONTEXT, {"tid": str(tenant_id)})
+        yield session
+
+
+@asynccontextmanager
+async def system_session() -> AsyncIterator[AsyncSession]:
+    """One transaction that sees every tenant's rows.
+
+    Only for the identity module, the CLI, and tenant administration.
+    """
+    async with _transaction() as session:
+        await session.execute(_SYSTEM_CONTEXT)
+        yield session

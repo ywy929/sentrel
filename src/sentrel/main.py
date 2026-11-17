@@ -1,15 +1,19 @@
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from sentrel.db import engine as db_engine
 from sentrel.errors import AppError
 from sentrel.settings import Settings
 
@@ -63,9 +67,23 @@ async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
     return _envelope(500, "internal_error", "Internal error")
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    await db_engine.dispose_engines()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="sentrel", docs_url="/api/v1/docs", openapi_url="/api/v1/openapi.json")
-    app.state.settings = settings if settings is not None else Settings()
+    settings = settings if settings is not None else Settings()
+    app = FastAPI(
+        title="sentrel",
+        docs_url="/api/v1/docs",
+        openapi_url="/api/v1/openapi.json",
+        lifespan=_lifespan,
+    )
+    app.state.settings = settings
+    # Records the URL only; the engine is built on first use.
+    db_engine.configure(settings.database_url)
 
     app.add_exception_handler(AppError, _app_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
@@ -74,6 +92,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz", response_model=None)
+    async def readyz() -> dict[str, str] | JSONResponse:
+        try:
+            async with db_engine.get_engine(settings.database_url).connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        except Exception:
+            logger.warning("readiness check failed", exc_info=True)
+            return _envelope(503, "not_ready", "Database unavailable")
         return {"status": "ok"}
 
     return app

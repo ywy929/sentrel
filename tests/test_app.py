@@ -67,7 +67,7 @@ async def test_create_asgi_app_serves_healthz() -> None:
 def test_importing_app_needs_no_environment() -> None:
     env = {k: v for k, v in os.environ.items() if not k.startswith("SENTREL_")}
     result = subprocess.run(
-        [sys.executable, "-c", "import sentrel.main"],
+        [sys.executable, "-c", "import sentrel.main, sentrel.db.deps, sentrel.tenancy.models"],
         env=env,
         cwd=os.path.dirname(__file__),  # no .env file in tests/
         capture_output=True,
@@ -86,3 +86,24 @@ def test_settings_refuse_weak_secret_outside_local(secret: str) -> None:
 def test_settings_refuse_default_secret_outside_local() -> None:
     with pytest.raises(ValidationError):
         Settings(env="prod")
+
+
+async def test_readyz_ok_when_database_answers(client: httpx.AsyncClient) -> None:
+    r = await client.get("/readyz")
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_readyz_503_when_database_unreachable(test_settings: Settings) -> None:
+    from sentrel.db import engine as db_engine
+
+    unreachable = test_settings.model_copy(
+        update={"database_url": "postgresql+asyncpg://sentrel_app:x@127.0.0.1:1/sentrel"}
+    )
+    transport = httpx.ASGITransport(app=create_asgi_app(unreachable), raise_app_exceptions=False)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            r = await c.get("/readyz")
+    finally:
+        await db_engine.dispose_engines()
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "not_ready"
