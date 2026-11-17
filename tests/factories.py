@@ -1,8 +1,9 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
 from sentrel.db.session import system_session
-from sentrel.identity.models import Membership, User
+from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
+from sentrel.identity.service_keys import generate_key
 from sentrel.tenancy.models import Tenant
 
 
@@ -41,3 +42,20 @@ async def make_user(
         if tenant is not None:
             s.add(Membership(tenant_id=tenant.id, user_id=user.id, role=role or "admin"))
     return user
+
+
+async def make_service_key(
+    tenant: Tenant, scopes: tuple[str, ...] = ("hierarchy:read",), name: str = "ingest"
+) -> tuple[ServicePrincipal, str]:
+    """Create a service principal; returns the row and its full key (shown only once)."""
+    key, prefix, key_hash = generate_key()
+    async with system_session() as s:
+        principal = ServicePrincipal(
+            tenant_id=tenant.id,
+            name=name,
+            key_prefix=prefix,
+            key_hash=key_hash,
+            scopes=sorted(scopes),
+        )
+        s.add(principal)
+    return principal, key

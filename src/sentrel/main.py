@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from sentrel.db import engine as db_engine
 from sentrel.errors import UNAUTHENTICATED_MESSAGE, AppError
 from sentrel.identity.routes_auth import router as auth_router
+from sentrel.identity.routes_principals import router as principals_router
 from sentrel.settings import Settings
 
 logger = logging.getLogger("sentrel.access")
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(Exception, _unhandled)
 
     app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(principals_router, prefix="/api/v1")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

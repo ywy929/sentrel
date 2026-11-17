@@ -1,12 +1,14 @@
 import asyncio
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from sentrel.db.deps import SystemDb
 from sentrel.errors import BadRequest, Unauthenticated
+from sentrel.identity.deps import CurrentPrincipal
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import dummy_hash, normalize_email, verify_password
 from sentrel.identity.tokens import issue_access_token
@@ -17,9 +19,12 @@ from sentrel.tenancy.models import Tenant
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+MAX_PASSWORD_LENGTH = 1024  # bounds the argon2 work an unauthenticated body can demand
+
+
 class LoginRequest(CamelModel):
     email: str
-    password: str
+    password: str = Field(max_length=MAX_PASSWORD_LENGTH)
     tenant: str | None = None
 
 
@@ -42,8 +47,9 @@ async def login(body: LoginRequest, request: Request, db: SystemDb) -> LoginResp
     user = (
         await db.scalars(select(User).where(User.email == email, User.deleted_at.is_(None)))
     ).one_or_none()
-    # Unknown email still pays for one verification, so timing does not reveal it.
-    stored_hash = user.password_hash if user is not None else dummy_hash()
+    # Unknown email still pays for one verification, so timing does not reveal it. The dummy
+    # hash is computed (once) in a worker thread too: no hashing ever runs on the event loop.
+    stored_hash = user.password_hash if user is not None else await asyncio.to_thread(dummy_hash)
     verified = await asyncio.to_thread(verify_password, body.password, stored_hash)
     if user is None or not verified:
         raise Unauthenticated()
@@ -80,3 +86,35 @@ async def login(body: LoginRequest, request: Request, db: SystemDb) -> LoginResp
         user_id=user.id, tenant_id=chosen.id if chosen else None, settings=settings
     )
     return LoginResponse(access_token=token, expires_in=expires_in, tenant=chosen)
+
+
+class MeResponse(CamelModel):
+    kind: Literal["user", "service"]
+    id: UUID
+    tenant: TenantRef | None
+    scopes: list[str]
+    platform_admin: bool
+
+
+@router.get("/me", response_model=MeResponse)
+async def me(principal: CurrentPrincipal, db: SystemDb) -> MeResponse:
+    """The caller as the server sees them. Needs a valid credential, but no scope."""
+    tenant: TenantRef | None = None
+    if principal.tenant_id is not None:
+        row = (
+            await db.execute(
+                select(Tenant.id, Tenant.slug).where(
+                    Tenant.id == principal.tenant_id, Tenant.deleted_at.is_(None)
+                )
+            )
+        ).one_or_none()
+        if row is None:  # deleted between resolving the principal and now
+            raise Unauthenticated()
+        tenant = TenantRef(id=row.id, slug=row.slug)
+    return MeResponse(
+        kind=principal.kind,
+        id=principal.id,
+        tenant=tenant,
+        scopes=sorted(principal.scopes),
+        platform_admin=principal.platform_admin,
+    )

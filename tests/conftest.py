@@ -22,15 +22,19 @@ from testcontainers.community.postgres import PostgresContainer
 
 from sentrel.db import engine as db_engine
 from sentrel.db.deps import SystemDb
+from sentrel.identity.models import User
+from sentrel.identity.tokens import issue_access_token
 from sentrel.main import create_asgi_app
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
+from tests.factories import make_tenant, make_user
 
 ROOT = Path(__file__).resolve().parent.parent
 PG_IMAGE = "postgres:16-alpine"
 SUPERUSER = "postgres"
 OWNER = ("sentrel_owner", "sentrel_owner")
 APP_ROLE = ("sentrel_app", "sentrel_app")
+TEST_JWT_SECRET = "test-secret-0123456789-0123456789-0123456789"
 
 
 def _clear_sentrel_env() -> None:
@@ -90,7 +94,7 @@ def test_settings(database: Database) -> Settings:
         database_url=database.url(APP_ROLE),
         migration_database_url=database.url(OWNER),
         env="test",
-        jwt_secret="test-secret-0123456789-0123456789-0123456789",
+        jwt_secret=TEST_JWT_SECRET,
     )
 
 
@@ -175,4 +179,33 @@ def app(test_settings: Settings) -> ASGIApp:
 async def client(app: ASGIApp) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+def auth_headers(user: User, tenant: Tenant | None = None) -> dict[str, str]:
+    """An ``Authorization`` header carrying a fresh token for ``user`` (in ``tenant``, if given).
+
+    Signed with the test secret, so the ``app`` fixture accepts it.
+    """
+    settings = Settings(_env_file=None, env="test", jwt_secret=TEST_JWT_SECRET)
+    token, _ = issue_access_token(
+        user_id=user.id, tenant_id=tenant.id if tenant is not None else None, settings=settings
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def tenant_b() -> Tenant:
+    """The second tenant that ``client_b`` acts in."""
+    return await make_tenant("borealis")
+
+
+@pytest.fixture
+async def client_b(app: ASGIApp, tenant_b: Tenant) -> AsyncIterator[httpx.AsyncClient]:
+    """A client on the same app, signed in as an admin of the second tenant ("borealis")."""
+    admin = await make_user("admin@borealis.example", tenant=tenant_b, role="admin")
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", headers=auth_headers(admin, tenant_b)
+    ) as c:
         yield c

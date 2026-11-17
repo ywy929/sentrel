@@ -233,3 +233,35 @@ async def test_orm_update_then_reading_updated_at_works() -> None:
         row.name = "Renamed"
         await s.flush()
         assert row.updated_at >= before  # no lazy load (MissingGreenlet) after the UPDATE
+
+
+async def test_login_rejects_oversized_password_without_hashing(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await make_user("admin@cold.example", tenant=await make_tenant())
+    calls: list[str] = []
+    monkeypatch.setattr(routes_auth, "verify_password", lambda p, h: calls.append(p) or False)
+    r = await _login(client, email="admin@cold.example", password="x" * 1025)
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    assert calls == []
+    ok = await _login(client, email="admin@cold.example", password="x" * 1024)
+    assert ok.status_code == 401  # within the cap: verified (and wrong)
+    assert len(calls) == 1
+
+
+async def test_unknown_email_dummy_hash_is_computed_off_the_event_loop(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+    original = routes_auth.dummy_hash
+
+    def recording_dummy_hash() -> str:
+        threads.append(threading.get_ident())
+        return original()
+
+    monkeypatch.setattr(routes_auth, "dummy_hash", recording_dummy_hash)
+    r = await _login(client, email="nobody@cold.example", password="correct horse")
+    assert r.status_code == 401
+    assert threads and all(t != loop_thread for t in threads)
