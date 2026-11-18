@@ -24,6 +24,7 @@ from sentrel.identity.routes_auth import router as auth_router
 from sentrel.identity.routes_members import router as members_router
 from sentrel.identity.routes_principals import router as principals_router
 from sentrel.settings import Settings
+from sentrel.telemetry.routes_ingest import router as ingest_router
 from sentrel.tenancy.routes_tenants import router as tenants_router
 
 logger = logging.getLogger("sentrel.access")
@@ -123,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(device_types_router, prefix="/api/v1")
     app.include_router(gateways_router, prefix="/api/v1")
     app.include_router(devices_router, prefix="/api/v1")
+    app.include_router(ingest_router, prefix="/api/v1")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

@@ -18,7 +18,13 @@ from tests.conftest import auth_headers
 from tests.factories import make_service_key, make_tenant, make_user
 
 ME = "/api/v1/auth/me"
-ADMIN_SCOPES = ["hierarchy:read", "hierarchy:write", "members:manage", "principals:manage"]
+ADMIN_SCOPES = [
+    "hierarchy:read",
+    "hierarchy:write",
+    "members:manage",
+    "principals:manage",
+    "telemetry:read",
+]
 
 
 async def _soft_delete_user(user: User) -> None:
@@ -54,7 +60,7 @@ async def test_me_for_viewer(client: httpx.AsyncClient) -> None:
         "kind": "user",
         "id": str(user.id),
         "tenant": {"id": str(acme.id), "slug": "acme"},
-        "scopes": ["hierarchy:read"],
+        "scopes": ["hierarchy:read", "telemetry:read"],
         "platformAdmin": False,
     }
 
@@ -105,7 +111,10 @@ async def test_role_change_takes_effect_on_existing_token(client: httpx.AsyncCli
     acme = await make_tenant("acme")
     user = await make_user("someone@cold.example", tenant=acme, role="viewer")
     headers = auth_headers(user, acme)
-    assert (await client.get(ME, headers=headers)).json()["scopes"] == ["hierarchy:read"]
+    assert (await client.get(ME, headers=headers)).json()["scopes"] == [
+        "hierarchy:read",
+        "telemetry:read",
+    ]
     async with system_session() as s:
         await s.execute(
             update(Membership).where(Membership.user_id == user.id).values(role="admin")

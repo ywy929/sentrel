@@ -113,7 +113,7 @@ async def _device_out(db: AsyncSession, device: Device) -> DeviceOut:
     return _out(device, (await _channels_of(db, [device.id]))[device.id])
 
 
-async def _load_device(
+async def load_device(
     db: AsyncSession, device_id: UUID, lock: Literal["update"] | None = None
 ) -> Device:
     """A live device in a live zone and site; anything else (or another tenant's) is NotFound."""
@@ -211,7 +211,7 @@ async def list_devices(
 
 @router.get("/{device_id}", response_model=DeviceOut)
 async def get_device(device_id: UUID, principal: ReadHierarchy, db: TenantDb) -> DeviceOut:
-    return await _device_out(db, await _load_device(db, device_id))
+    return await _device_out(db, await load_device(db, device_id))
 
 
 @router.patch("/{device_id}", response_model=DeviceOut)
@@ -222,11 +222,11 @@ async def update_device(
     # devices). Holding the device while waiting for the zone would deadlock with them.
     zone: Zone | None = None
     if body.zone_id is not None:
-        current = await _load_device(db, device_id)
+        current = await load_device(db, device_id)
         if body.zone_id != current.zone_id:
             zone = await load_zone(db, body.zone_id, lock="share")
     # Re-read under the lock: the device may have been moved or deleted meanwhile.
-    device = await _load_device(db, device_id, lock="update")
+    device = await load_device(db, device_id, lock="update")
     if zone is not None and zone.id != device.zone_id:
         gateway_site = await db.scalar(
             select(Gateway.site_id).where(Gateway.id == device.gateway_id)
@@ -242,6 +242,6 @@ async def update_device(
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_device(device_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
-    device = await _load_device(db, device_id, lock="update")
+    device = await load_device(db, device_id, lock="update")
     await soft_delete_devices(db, Device.id == device.id, datetime.now(UTC))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
