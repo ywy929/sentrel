@@ -1,15 +1,25 @@
-"""Demo data: two cold-chain tenants with sites, zones and users.
+"""Demo data: two cold-chain tenants with sites, zones, users, device types, gateways, devices.
 
 Idempotent by natural key (tenant slug, user email, site slug within a tenant, zone name within
-a site): each row is looked up and created only when missing, never updated. Everything runs in
-one system-scope transaction, so a failure leaves nothing half-seeded.
+a site, device type name, gateway hardware id, device external id): each row is looked up and
+created only when missing, never updated. Everything runs in one system-scope transaction, so a
+failure leaves nothing half-seeded.
+
+Per site: one physical gateway ``gw-<site-slug>``. Per zone (numbered from 1 in the order listed
+below): a room sensor ``<site-slug>-<n>-rs`` through that gateway, and a refrigeration
+controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reporting gateway).
 """
 
 from dataclasses import dataclass, field
 
+from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.catalogue.models import DeviceType
+from sentrel.catalogue.spec import ChannelSpec
+from sentrel.devices.channels import create_channels
+from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import hash_password, normalize_email
@@ -56,10 +66,31 @@ DEMO: dict[str, tuple[str, list[tuple[str, str, str, list[str]]]]] = {
 }
 
 
+# device type name -> channels, in the shape the API takes them
+DEVICE_TYPES: dict[str, list[dict[str, object]]] = {
+    "Room sensor": [
+        {"key": "air.temperature", "dataType": "number", "unit": "°C"},
+        {"key": "air.humidity", "dataType": "number", "unit": "%"},
+        {"key": "door.open", "dataType": "boolean"},
+    ],
+    "Refrigeration controller": [
+        {"key": "control.setpoint", "dataType": "number", "unit": "°C"},
+        {"key": "evaporator.temperature", "dataType": "number", "unit": "°C"},
+        {"key": "compressor.running", "dataType": "boolean"},
+        {"key": "defrost.active", "dataType": "boolean"},
+    ],
+}
+
+_specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
+
+
 @dataclass
 class SeedSummary:
     created: dict[str, int] = field(
-        default_factory=lambda: {"tenants": 0, "sites": 0, "zones": 0, "users": 0, "memberships": 0}
+        default_factory=lambda: (
+            {"tenants": 0, "sites": 0, "zones": 0, "users": 0, "memberships": 0}
+            | {"device_types": 0, "gateways": 0, "devices": 0}
+        )
     )
     sign_ins: list[str] = field(default_factory=list)
 
@@ -105,6 +136,109 @@ async def _ensure_membership(
         summary.created["memberships"] += 1
 
 
+async def _get_or_create_device_type(
+    session: AsyncSession,
+    summary: SeedSummary,
+    tenant: Tenant,
+    name: str,
+    channels: list[dict[str, object]],
+) -> DeviceType:
+    device_type = (
+        await session.scalars(
+            select(DeviceType).where(
+                DeviceType.tenant_id == tenant.id,
+                func.lower(DeviceType.name) == name.lower(),
+                DeviceType.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if device_type is None:
+        device_type = DeviceType(
+            tenant_id=tenant.id, name=name, decoder="passthrough", channels=channels
+        )
+        session.add(device_type)
+        await session.flush()
+        summary.created["device_types"] += 1
+    return device_type
+
+
+async def _get_or_create_gateway(
+    session: AsyncSession, summary: SeedSummary, site: Site, hardware_id: str, name: str
+) -> Gateway:
+    gateway = (
+        await session.scalars(
+            select(Gateway).where(
+                Gateway.tenant_id == site.tenant_id,
+                Gateway.hardware_id == hardware_id,
+                Gateway.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if gateway is None:
+        gateway = Gateway(
+            tenant_id=site.tenant_id,
+            site_id=site.id,
+            kind="physical",
+            transport="broker",
+            name=name,
+            hardware_id=hardware_id,
+        )
+        session.add(gateway)
+        await session.flush()
+        summary.created["gateways"] += 1
+    return gateway
+
+
+async def _ensure_device(
+    session: AsyncSession,
+    summary: SeedSummary,
+    zone: Zone,
+    device_type: DeviceType,
+    external_id: str,
+    name: str,
+    gateway: Gateway | None,
+) -> None:
+    """Create the device (with its channels) unless one with this external id is live.
+
+    Without ``gateway`` the device reports for itself, through a self_reporting gateway
+    created with it, as the API does.
+    """
+    exists = (
+        await session.scalars(
+            select(Device.id).where(
+                Device.tenant_id == zone.tenant_id,
+                Device.external_id == external_id,
+                Device.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if exists is not None:
+        return
+    if gateway is None:
+        gateway = Gateway(
+            tenant_id=zone.tenant_id,
+            site_id=zone.site_id,
+            kind="self_reporting",
+            transport="broker",
+            name=name,
+        )
+        session.add(gateway)
+        await session.flush()
+        summary.created["gateways"] += 1
+    device = Device(
+        tenant_id=zone.tenant_id,
+        zone_id=zone.id,
+        gateway_id=gateway.id,
+        device_type_id=device_type.id,
+        external_id=external_id,
+        name=name,
+    )
+    session.add(device)
+    await session.flush()
+    await create_channels(session, device, _specs.validate_python(device_type.channels))
+    summary.created["devices"] += 1
+
+
 async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
     """Create whatever demo data is missing, in ``session`` (system scope). Never updates."""
     summary = SeedSummary()
@@ -130,6 +264,11 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
             )
             await _ensure_membership(session, summary, tenant, user, role)
 
+        types = {
+            name: await _get_or_create_device_type(session, summary, tenant, name, channels)
+            for name, channels in DEVICE_TYPES.items()
+        }
+
         for site_slug, site_name, timezone, zone_names in sites:
             site = (
                 await session.scalars(
@@ -145,10 +284,13 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                 session.add(site)
                 await session.flush()
                 summary.created["sites"] += 1
-            for zone_name in zone_names:
+            gateway = await _get_or_create_gateway(
+                session, summary, site, f"gw-{site_slug}", f"{site_name} gateway"
+            )
+            for number, zone_name in enumerate(zone_names, start=1):
                 zone = (
                     await session.scalars(
-                        select(Zone.id).where(
+                        select(Zone).where(
                             Zone.site_id == site.id,
                             func.lower(Zone.name) == zone_name.lower(),
                             Zone.deleted_at.is_(None),
@@ -156,7 +298,27 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     )
                 ).first()
                 if zone is None:
-                    session.add(Zone(tenant_id=tenant.id, site_id=site.id, name=zone_name))
+                    zone = Zone(tenant_id=tenant.id, site_id=site.id, name=zone_name)
+                    session.add(zone)
+                    await session.flush()
                     summary.created["zones"] += 1
+                await _ensure_device(
+                    session,
+                    summary,
+                    zone,
+                    types["Room sensor"],
+                    f"{site_slug}-{number}-rs",
+                    f"{zone_name} room sensor",
+                    gateway,
+                )
+                await _ensure_device(
+                    session,
+                    summary,
+                    zone,
+                    types["Refrigeration controller"],
+                    f"{site_slug}-{number}-rc",
+                    f"{zone_name} controller",
+                    None,
+                )
     await session.flush()
     return summary

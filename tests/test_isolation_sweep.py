@@ -14,7 +14,16 @@ from starlette.types import ASGIApp
 
 from sentrel.db.session import tenant_session
 from tests.conftest import auth_headers
-from tests.factories import make_service_key, make_site, make_tenant, make_user, make_zone
+from tests.factories import (
+    make_device,
+    make_device_type,
+    make_gateway,
+    make_service_key,
+    make_site,
+    make_tenant,
+    make_user,
+    make_zone,
+)
 
 API = "/api/v1"
 LOGIN = f"{API}/auth/login"
@@ -140,7 +149,11 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
     admin_b = await make_user("admin@borealis.example", tenant=tenant_b)
     site = await make_site(tenant_b)
     zone = await make_zone(site)
-    _, key = await make_service_key(tenant_b, scopes=("hierarchy:read",))
+    device_type = await make_device_type(tenant_b)
+    gateway = await make_gateway(site, hardware_id="gw-1")
+    device = await make_device(zone, device_type, gateway=gateway)
+    _, key = await make_service_key(tenant_b, scopes=("hierarchy:read", "telemetry:read"))
+    _, write_key = await make_service_key(tenant_b, scopes=("telemetry:write",), name="writer")
     headers_b = auth_headers(admin_b, tenant_b)
 
     paths = [
@@ -150,20 +163,38 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
         f"{API}/members",
         f"{API}/service-principals",
     ]
-    for path in paths:  # reachable before
+    catalogue_paths = [
+        f"{API}/device-types",
+        f"{API}/device-types/{device_type.id}",
+        f"{API}/sites/{site.id}/gateways",
+        f"{API}/gateways/{gateway.id}",
+        f"{API}/devices",
+        f"{API}/devices/{device.id}",
+        f"{API}/devices/{device.id}/telemetry/latest",
+        f"{API}/telemetry/latest?deviceId={device.id}",
+    ]
+    for path in paths + catalogue_paths:  # reachable before
         assert (await client.get(path, headers=headers_b)).status_code == 200, path
     key_headers = {"Authorization": f"Bearer {key}"}
-    for path in paths[:3]:  # the key's hierarchy:read scope reaches these while the tenant is live
+    write_headers = {"Authorization": f"Bearer {write_key}"}
+    ingest = f"{API}/devices/{device.id}/telemetry"
+    body = {"samples": [{"ts": "2026-01-01T00:00:00Z", "readings": {"door.open": True}}]}
+    # the key's scopes reach these while the tenant is live
+    for path in paths[:3] + catalogue_paths:
         assert (await client.get(path, headers=key_headers)).status_code == 200, path
+    assert (await client.post(ingest, json=body, headers=write_headers)).status_code != 401
 
     deleted = await client.delete(f"{API}/tenants/{tenant_b.id}", headers=auth_headers(root))
     assert deleted.status_code == 204
 
-    for path in paths:
+    for path in paths + catalogue_paths:
         for headers in (headers_b, key_headers):
             response = await client.get(path, headers=headers)
             assert response.status_code == 401, f"{path} -> {response.status_code}"
             assert response.json()["error"]["code"] == "unauthenticated"
+    response = await client.post(ingest, json=body, headers=write_headers)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthenticated"
 
 
 async def test_zones_of_a_deleted_site_are_not_found(
@@ -205,6 +236,13 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
     zone_b = await make_zone(site_b, "Freezer Omega")
     principal_b, _ = await make_service_key(b, name="borealis-gateway")
     await make_service_key(a, name="acme-gateway")
+    type_a = await make_device_type(a, "Probe Alpha")
+    type_b = await make_device_type(b, "Probe Omega")
+    gateway_a = await make_gateway(site_a, "Hub Alpha", hardware_id="hub-alpha")
+    gateway_b = await make_gateway(site_b, "Hub Omega", hardware_id="hub-omega")
+    zone_a = await make_zone(site_a, "Freezer Alpha Two")
+    device_a = await make_device(zone_a, type_a, "dev-alpha", "Sensor Alpha", gateway_a)
+    device_b = await make_device(zone_b, type_b, "dev-omega", "Sensor Omega", gateway_b)
 
     headers = auth_headers(admin_a, a)
     bodies = []
@@ -213,12 +251,20 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/sites/{site_a.id}/zones",
         f"{API}/members",
         f"{API}/service-principals",
+        f"{API}/device-types",
+        f"{API}/sites/{site_a.id}/gateways",
+        f"{API}/devices",
+        f"{API}/devices/{device_a.id}/telemetry/latest",
     ):
         response = await client.get(path, headers=headers)
         assert response.status_code == 200, path
         bodies.append(response.text)
     assert "Freezer Alpha" in bodies[1]
     assert "admin@acme-cold.example" in bodies[2]
+    assert "Probe Alpha" in bodies[4]
+    assert "hub-alpha" in bodies[5]
+    assert "dev-alpha" in bodies[6]
+    assert "air.temperature" in bodies[7]
 
     forbidden = [
         str(b.id),
@@ -231,6 +277,14 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         "depot-harbour",
         "Depot Harbour",
         "Freezer Omega",
+        str(type_b.id),
+        str(gateway_b.id),
+        str(device_b.id),
+        "Probe Omega",
+        "hub-omega",
+        "Hub Omega",
+        "dev-omega",
+        "Sensor Omega",
     ]
     for body in bodies:
         for needle in forbidden:
@@ -240,5 +294,13 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/sites/{site_b.id}",
         f"{API}/sites/{site_b.id}/zones",
         f"{API}/zones/{zone_b.id}",
+        f"{API}/sites/{site_b.id}/gateways",
+        f"{API}/gateways/{gateway_b.id}",
+        f"{API}/device-types/{type_b.id}",
+        f"{API}/devices/{device_b.id}",
+        f"{API}/devices/{device_b.id}/telemetry/latest",
     ):
         assert (await client.get(path, headers=headers)).status_code == 404, path
+    bulk = await client.get(f"{API}/telemetry/latest?deviceId={device_b.id}", headers=headers)
+    assert bulk.status_code == 200
+    assert bulk.json() == {"items": [], "missing": [str(device_b.id)]}
