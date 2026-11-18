@@ -129,7 +129,8 @@ async def _load_device(
         )
     )
     if lock == "update":
-        stmt = stmt.with_for_update(of=Device)
+        # populate_existing: a row read earlier in this transaction is refreshed, not reused.
+        stmt = stmt.with_for_update(of=Device).execution_options(populate_existing=True)
     device = (await db.scalars(stmt)).one_or_none()
     if device is None:
         raise NotFound("Device not found")
@@ -217,9 +218,16 @@ async def get_device(device_id: UUID, principal: ReadHierarchy, db: TenantDb) ->
 async def update_device(
     device_id: UUID, body: DeviceUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceOut:
+    # Zone before device, the order site and zone delete lock them in (zones, then their
+    # devices). Holding the device while waiting for the zone would deadlock with them.
+    zone: Zone | None = None
+    if body.zone_id is not None:
+        current = await _load_device(db, device_id)
+        if body.zone_id != current.zone_id:
+            zone = await load_zone(db, body.zone_id, lock="share")
+    # Re-read under the lock: the device may have been moved or deleted meanwhile.
     device = await _load_device(db, device_id, lock="update")
-    if body.zone_id is not None and body.zone_id != device.zone_id:
-        zone = await load_zone(db, body.zone_id, lock="share")
+    if zone is not None and zone.id != device.zone_id:
         gateway_site = await db.scalar(
             select(Gateway.site_id).where(Gateway.id == device.gateway_id)
         )

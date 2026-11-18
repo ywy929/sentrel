@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from typing import Any
 
@@ -6,7 +7,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
@@ -25,6 +26,7 @@ GATEWAYS = "/api/v1/gateways"
 ZONES = "/api/v1/zones"
 SITES = "/api/v1/sites"
 TYPES = "/api/v1/device-types"
+TIMEOUT = 10  # seconds; a safety net only, never the synchronisation mechanism
 
 SORTED_DEFAULT_CHANNELS = [
     {"key": "air.humidity", "dataType": "number", "unit": "%"},
@@ -499,3 +501,75 @@ async def test_database_requires_a_gateway_and_a_type(owner_conn: AsyncConnectio
             caught.value.orig.__cause__,  # type: ignore[union-attr]
             asyncpg.exceptions.NotNullViolationError,
         )
+
+
+async def test_zone_move_during_site_delete_never_deadlocks(
+    client: httpx.AsyncClient, owner_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    """A transaction deletes the site the way site delete does: zones first, then devices.
+    A PATCH moving a device to another zone of that site must not hold the device while it
+    waits for the zone, or the two deadlock and Postgres aborts one (a 500). It must wait,
+    then find the zone gone: 404."""
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    zone = await make_zone(site, "Freezer 1")
+    zone_2 = await make_zone(site, "Freezer 2")
+    device = await make_device(zone, await make_device_type(acme))
+    h = await _headers(acme)
+    holder = await owner_engine.execution_options(isolation_level="READ COMMITTED").connect()
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with holder.begin():
+            await holder.execute(text("select set_config('app.scope', 'system', true)"))
+            holder_pid = (await holder.execute(text("select pg_backend_pid()"))).scalar_one()
+            await holder.execute(
+                text("select id from sites where id = :id for update"), {"id": site.id}
+            )
+            await holder.execute(
+                text("update zones set deleted_at = now() where site_id = :id"), {"id": site.id}
+            )
+            request = asyncio.create_task(
+                client.patch(f"{DEVICES}/{device.id}", json={"zoneId": str(zone_2.id)}, headers=h)
+            )
+            async with asyncio.timeout(TIMEOUT):
+                while True:
+                    blocked = await owner_conn.execute(
+                        text(
+                            "select exists(select 1 from pg_stat_activity "
+                            "where :holder = any(pg_blocking_pids(pid)))"
+                        ),
+                        {"holder": holder_pid},
+                    )
+                    if blocked.scalar_one():
+                        break
+                    assert not request.done(), "the PATCH did not wait for the zone lock"
+                    await asyncio.sleep(0.01)
+            # Site delete's next step: the devices of its zones. With the PATCH holding the
+            # device, this would wait on it while the PATCH waits on the zone.
+            await asyncio.wait_for(
+                holder.execute(
+                    text(
+                        "update devices set deleted_at = now() where zone_id in "
+                        "(select id from zones where site_id = :id) and deleted_at is null"
+                    ),
+                    {"id": site.id},
+                ),
+                timeout=TIMEOUT,
+            )
+            await holder.execute(
+                text("update sites set deleted_at = now() where id = :id"), {"id": site.id}
+            )
+        response = await asyncio.wait_for(request, timeout=TIMEOUT)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await holder.close()
+    assert response.status_code == 404, response.text
+    row = (
+        await owner_conn.execute(
+            text("select zone_id, deleted_at from devices where id = :id"), {"id": device.id}
+        )
+    ).one()
+    assert row.zone_id == zone.id
+    assert row.deleted_at is not None
