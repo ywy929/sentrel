@@ -264,3 +264,43 @@ async def test_other_tenants_device_is_404_on_latest_and_history(
     ):
         r = await client.get(url, headers=headers)
         assert (r.status_code, r.json()["error"]["code"]) == (404, "not_found"), url
+
+
+async def test_latest_orders_channels_by_codepoint_whatever_the_collation(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    """Readings are sorted by key codepoint, as DeviceOut sorts channels, not by the database's
+    collation. The test container's default collation already sorts like C, so the key column
+    is switched to an ICU collation (punctuation before digits before letters) for the test."""
+    keys = ["a_b", "a1", "a.b", "ab"]
+    tenant = await make_tenant("acme")
+    zone = await make_zone(await make_site(tenant))
+    channels: list[dict[str, object]] = [
+        {"key": k, "dataType": "number", "unit": None} for k in keys
+    ]
+    device = await make_device(zone, await make_device_type(tenant, channels=channels))
+    viewer = await make_user("viewer@acme.example", tenant=tenant, role="viewer")
+    headers = auth_headers(viewer, tenant)
+    await owner_conn.execute(
+        text('alter table channels alter column key type text collate "en-US-x-icu"')
+    )
+    try:
+        icu = (
+            (
+                await owner_conn.execute(
+                    text("select key from channels where device_id = :d order by key"),
+                    {"d": device.id},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert icu != sorted(keys), "the ICU collation should order these keys differently"
+        latest = await client.get(f"{DEVICES}/{device.id}/telemetry/latest", headers=headers)
+        assert [x["key"] for x in latest.json()["readings"]] == sorted(keys)
+        bulk = await client.get(f"{BULK}?deviceId={device.id}", headers=headers)
+        assert [x["key"] for x in bulk.json()["items"][0]["readings"]] == sorted(keys)
+    finally:
+        await owner_conn.execute(
+            text('alter table channels alter column key type text collate "default"')
+        )

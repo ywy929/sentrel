@@ -77,7 +77,8 @@ def _decode_cursor(cursor: str) -> datetime:
 
 
 async def _readings(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, list[Reading]]:
-    """Every current channel of each device, left-joined to its latest row, sorted by key."""
+    """Every current channel of each device, left-joined to its latest row, sorted by key
+    codepoint (collation "C"), whatever the database collation."""
     stmt = (
         select(Channel, LatestRow)
         .outerjoin(
@@ -85,7 +86,7 @@ async def _readings(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, list
             (LatestRow.device_id == Channel.device_id) & (LatestRow.channel_key == Channel.key),
         )
         .where(Channel.device_id.in_(device_ids))
-        .order_by(Channel.device_id, Channel.key)
+        .order_by(Channel.device_id, Channel.key.collate("C"))
     )
     out: dict[UUID, list[Reading]] = {d: [] for d in device_ids}
     for channel, latest in (await db.execute(stmt)).all():

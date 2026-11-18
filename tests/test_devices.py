@@ -573,3 +573,136 @@ async def test_zone_move_during_site_delete_never_deadlocks(
     ).one()
     assert row.zone_id == zone.id
     assert row.deleted_at is not None
+
+
+async def _wait_until_blocked_by(
+    owner_conn: AsyncConnection, holder_pid: int, request: "asyncio.Task[httpx.Response]"
+) -> None:
+    async with asyncio.timeout(TIMEOUT):
+        while True:
+            blocked = await owner_conn.execute(
+                text(
+                    "select exists(select 1 from pg_stat_activity "
+                    "where :holder = any(pg_blocking_pids(pid)))"
+                ),
+                {"holder": holder_pid},
+            )
+            if blocked.scalar_one():
+                return
+            assert not request.done(), "the request did not wait for the site lock"
+            await asyncio.sleep(0.01)
+
+
+async def _delete_site_like_site_delete(holder: AsyncConnection, site_id: uuid.UUID) -> None:
+    """Site delete's steps after its site FOR UPDATE: zones, devices, gateways, the site."""
+    for sql in (
+        "update zones set deleted_at = now() where site_id = :id and deleted_at is null",
+        "update devices set deleted_at = now() where zone_id in "
+        "(select id from zones where site_id = :id) and deleted_at is null",
+        "update gateways set deleted_at = now() where site_id = :id and deleted_at is null",
+        "update sites set deleted_at = now() where id = :id",
+    ):
+        await asyncio.wait_for(holder.execute(text(sql), {"id": site_id}), timeout=TIMEOUT)
+
+
+async def test_device_create_without_gateway_during_site_delete_never_deadlocks(
+    client: httpx.AsyncClient, owner_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    """Site delete holds the site FOR UPDATE, then updates its zones. A device create without
+    a gateway inserts a self_reporting gateway, whose foreign key to the site takes a key share
+    lock on it. If the create held the zone while waiting for the site, the two would deadlock
+    (a 500). It must lock the site first, wait, then find it gone: 404, nothing created."""
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    zone = await make_zone(site)
+    device_type = await make_device_type(acme)
+    h = await _headers(acme)
+    holder = await owner_engine.execution_options(isolation_level="READ COMMITTED").connect()
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with holder.begin():
+            await holder.execute(text("select set_config('app.scope', 'system', true)"))
+            holder_pid = (await holder.execute(text("select pg_backend_pid()"))).scalar_one()
+            await holder.execute(
+                text("select id from sites where id = :id for update"), {"id": site.id}
+            )
+            request = asyncio.create_task(
+                client.post(DEVICES, json=_body(zone, device_type), headers=h)
+            )
+            await _wait_until_blocked_by(owner_conn, holder_pid, request)
+            await _delete_site_like_site_delete(holder, site.id)
+        response = await asyncio.wait_for(request, timeout=TIMEOUT)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await holder.close()
+    assert response.status_code == 404, response.text
+    assert await _count(owner_conn, "select count(*) from devices where deleted_at is null") == 0
+    assert await _count(owner_conn, "select count(*) from gateways where deleted_at is null") == 0
+
+
+async def test_device_create_with_gateway_during_site_delete_is_404(
+    client: httpx.AsyncClient, owner_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    """The same race on the path with a gatewayId: the site is locked first there too."""
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    zone = await make_zone(site)
+    gateway = await make_gateway(site)
+    device_type = await make_device_type(acme)
+    h = await _headers(acme)
+    holder = await owner_engine.execution_options(isolation_level="READ COMMITTED").connect()
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with holder.begin():
+            await holder.execute(text("select set_config('app.scope', 'system', true)"))
+            holder_pid = (await holder.execute(text("select pg_backend_pid()"))).scalar_one()
+            await holder.execute(
+                text("select id from sites where id = :id for update"), {"id": site.id}
+            )
+            request = asyncio.create_task(
+                client.post(
+                    DEVICES,
+                    json=_body(zone, device_type, gatewayId=str(gateway.id)),
+                    headers=h,
+                )
+            )
+            await _wait_until_blocked_by(owner_conn, holder_pid, request)
+            await _delete_site_like_site_delete(holder, site.id)
+        response = await asyncio.wait_for(request, timeout=TIMEOUT)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await holder.close()
+    assert response.status_code == 404, response.text
+    assert await _count(owner_conn, "select count(*) from devices where deleted_at is null") == 0
+
+
+async def test_renaming_a_device_renames_its_self_reporting_gateway_only(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    zone = await make_zone(site)
+    device_type = await make_device_type(acme)
+    shared = await make_gateway(site, "Dock gateway")
+    h = await _headers(acme)
+    own = (await client.post(DEVICES, json=_body(zone, device_type), headers=h)).json()
+    on_shared = (
+        await client.post(
+            DEVICES,
+            json=_body(zone, device_type, externalId="dev-2", gatewayId=str(shared.id)),
+            headers=h,
+        )
+    ).json()
+
+    r = await client.patch(f"{DEVICES}/{own['id']}", json={"name": "Renamed"}, headers=h)
+    assert r.status_code == 200, r.text
+    r = await client.patch(f"{DEVICES}/{on_shared['id']}", json={"name": "Other"}, headers=h)
+    assert r.status_code == 200, r.text
+
+    gateway = (await client.get(f"{GATEWAYS}/{own['gatewayId']}", headers=h)).json()
+    assert gateway["name"] == "Renamed"
+    assert (await client.get(f"{GATEWAYS}/{shared.id}", headers=h)).json()["name"] == "Dock gateway"

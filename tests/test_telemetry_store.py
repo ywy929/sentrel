@@ -12,9 +12,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from sentrel.db import engine as db_engine
 from sentrel.db.session import tenant_session
 from sentrel.devices.models import Device
 from sentrel.errors import AppError
+from sentrel.main import create_app
 from sentrel.telemetry import partitions
 from sentrel.telemetry.ingest import Dropped, IngestResult, Sample, ingest_samples
 from sentrel.tenancy.models import Tenant
@@ -426,3 +428,49 @@ def test_migration_downgrade_drops_partitions_and_function(
 
     command.downgrade(cfg, "0008")
     assert asyncio.run(state()) == ([], 0)
+
+
+async def test_ensure_months_does_not_take_a_connection_from_the_request_pool(
+    test_settings: Any, app_engine: AsyncEngine, owner_engine: AsyncEngine
+) -> None:
+    """Ingest calls ensure_months while its request already holds a pooled connection. If the
+    DDL also came from that pool, enough concurrent cold ingests would each hold one and wait
+    for another until the pool timed out. With the request pool exhausted it must still work."""
+    month = date(2003, 3, 1)
+    name = _partition_name(month)
+    tiny = create_async_engine(
+        test_settings.database_url, pool_size=1, max_overflow=0, pool_timeout=1
+    )
+    db_engine.configure(test_settings.database_url, tiny)
+    try:
+        async with tiny.connect():  # the pool's only connection, as a request would hold it
+            await asyncio.wait_for(partitions.ensure_months({month}), TIMEOUT)
+        assert partitions.is_ensured(month)
+        assert isinstance(db_engine.get_ddl_engine().pool, NullPool)
+    finally:
+        db_engine.configure(test_settings.database_url, app_engine)
+        await tiny.dispose()
+        async with owner_engine.connect() as conn:
+            await conn.execute(text(f"drop table if exists {name}"))
+
+
+async def test_app_startup_ensures_current_and_next_month(test_settings: Any) -> None:
+    now = datetime.now(UTC)
+    current = _month(now)
+    following = (current + timedelta(days=32)).replace(day=1)
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        assert partitions.is_ensured(current)
+        assert partitions.is_ensured(following)
+
+
+async def test_app_startup_survives_a_failed_warm_up(
+    test_settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(_: set[date]) -> None:
+        raise OSError("database not ready")
+
+    monkeypatch.setattr(partitions, "ensure_months", fail)
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        assert not partitions.is_ensured(_month(datetime.now(UTC)))

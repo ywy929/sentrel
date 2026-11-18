@@ -119,9 +119,16 @@ def columns(value: object, data_type: DataType) -> Columns:
 def from_columns(
     val_num: float | None, val_bool: bool | None, val_str: str | None, data_type: DataType
 ) -> Value | None:
-    """The stored value read back as ``data_type`` (integers as ``int``); ``None`` if absent."""
+    """The stored value read back as ``data_type`` (integers as ``int``); ``None`` if absent.
+
+    Only the declared type's column is read, so a value stored under an earlier data type is
+    absent rather than reshaped. A non-integral number read as ``integer`` is ``None``, never
+    truncated.
+    """
     if data_type == "integer":
-        return None if val_num is None else int(val_num)
+        if val_num is None or not math.isfinite(val_num) or not val_num.is_integer():
+            return None
+        return int(val_num)
     if data_type == "number":
         return val_num
     if data_type == "boolean":

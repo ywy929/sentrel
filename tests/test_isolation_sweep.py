@@ -2,6 +2,8 @@
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -143,6 +145,11 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
     assert set(rows) == {a.id}
 
 
+def _history(device_id: uuid.UUID) -> str:
+    start = quote((datetime.now(UTC) - timedelta(days=1)).isoformat(), safe="")
+    return f"{API}/devices/{device_id}/telemetry?key=air.temperature&from={start}"
+
+
 async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncClient) -> None:
     root = await make_user("root@platform.example", platform_admin=True)
     tenant_b = await make_tenant("borealis")
@@ -171,6 +178,7 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
         f"{API}/devices",
         f"{API}/devices/{device.id}",
         f"{API}/devices/{device.id}/telemetry/latest",
+        _history(device.id),
         f"{API}/telemetry/latest?deviceId={device.id}",
     ]
     for path in paths + catalogue_paths:  # reachable before
@@ -178,11 +186,14 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
     key_headers = {"Authorization": f"Bearer {key}"}
     write_headers = {"Authorization": f"Bearer {write_key}"}
     ingest = f"{API}/devices/{device.id}/telemetry"
-    body = {"samples": [{"ts": "2026-01-01T00:00:00Z", "readings": {"door.open": True}}]}
+    now = datetime.now(UTC).isoformat()
+    body = {"samples": [{"ts": now, "readings": {"door.open": True}}]}
     # the key's scopes reach these while the tenant is live
     for path in paths[:3] + catalogue_paths:
         assert (await client.get(path, headers=key_headers)).status_code == 200, path
-    assert (await client.post(ingest, json=body, headers=write_headers)).status_code != 401
+    before = await client.post(ingest, json=body, headers=write_headers)
+    assert before.status_code == 200, before.text
+    assert before.json()["accepted"] == 1
 
     deleted = await client.delete(f"{API}/tenants/{tenant_b.id}", headers=auth_headers(root))
     assert deleted.status_code == 204
@@ -299,6 +310,7 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/device-types/{type_b.id}",
         f"{API}/devices/{device_b.id}",
         f"{API}/devices/{device_b.id}/telemetry/latest",
+        _history(device_b.id),
     ):
         assert (await client.get(path, headers=headers)).status_code == 404, path
     bulk = await client.get(f"{API}/telemetry/latest?deviceId={device_b.id}", headers=headers)

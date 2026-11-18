@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 import asyncpg
@@ -5,7 +6,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
@@ -13,6 +14,7 @@ from tests.factories import make_gateway, make_site, make_tenant, make_user
 
 SITES = "/api/v1/sites"
 GATEWAYS = "/api/v1/gateways"
+TIMEOUT = 10  # seconds; a safety net only, never the synchronisation mechanism
 
 
 async def _headers(tenant: Tenant, role: str = "admin") -> dict[str, str]:
@@ -228,3 +230,67 @@ async def test_database_refuses_gateway_under_another_tenants_site(
             {"tenant": borealis.id, "site": site.id},
         )
     assert isinstance(caught.value.orig.__cause__, asyncpg.exceptions.ForeignKeyViolationError)  # type: ignore[union-attr]
+
+
+async def test_gateway_create_waits_for_site_delete_then_404(
+    client: httpx.AsyncClient, owner_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    """A gateway create reads its site FOR SHARE, so it waits behind a site delete holding the
+    site FOR UPDATE, then finds the site gone: 404, no gateway."""
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    h = await _headers(acme)
+    holder = await owner_engine.execution_options(isolation_level="READ COMMITTED").connect()
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with holder.begin():
+            await holder.execute(text("select set_config('app.scope', 'system', true)"))
+            holder_pid = (await holder.execute(text("select pg_backend_pid()"))).scalar_one()
+            await holder.execute(
+                text("select id from sites where id = :id for update"), {"id": site.id}
+            )
+            request = asyncio.create_task(
+                client.post(
+                    f"{SITES}/{site.id}/gateways",
+                    json={"kind": "physical", "name": "Dock"},
+                    headers=h,
+                )
+            )
+            async with asyncio.timeout(TIMEOUT):
+                while True:
+                    blocked = await owner_conn.execute(
+                        text(
+                            "select exists(select 1 from pg_stat_activity "
+                            "where :holder = any(pg_blocking_pids(pid)))"
+                        ),
+                        {"holder": holder_pid},
+                    )
+                    if blocked.scalar_one():
+                        break
+                    assert not request.done(), "the gateway create did not wait for the site"
+                    await asyncio.sleep(0.01)
+            await holder.execute(
+                text("update sites set deleted_at = now() where id = :id"), {"id": site.id}
+            )
+        response = await asyncio.wait_for(request, timeout=TIMEOUT)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await holder.close()
+    assert response.status_code == 404, response.text
+    count = await owner_conn.execute(text("select count(*) from gateways"))
+    assert count.scalar_one() == 0
+
+
+async def test_renaming_a_self_reporting_gateway_is_400(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    gateway = await make_gateway(site, "Sensor 1", kind="self_reporting")
+    h = await _headers(acme)
+    r = await client.patch(f"{GATEWAYS}/{gateway.id}", json={"name": "Renamed"}, headers=h)
+    assert r.status_code == 400, r.text
+    error = r.json()["error"]
+    assert error["code"] == "self_reporting_gateway"
+    assert "device" in error["message"]
+    assert (await client.get(f"{GATEWAYS}/{gateway.id}", headers=h)).json()["name"] == "Sensor 1"

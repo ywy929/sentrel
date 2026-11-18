@@ -6,7 +6,9 @@ row-level security, not just by application filters.
 
 ## Prerequisites
 
-Docker, [uv](https://docs.astral.sh/uv/) and Python 3.12.
+Docker, [uv](https://docs.astral.sh/uv/) and Python 3.12. The phase 2 walkthrough also uses
+`curl`, [jq](https://jqlang.org/), and a POSIX shell with `date -u` (bash, zsh, or Git Bash on
+Windows).
 
 ## Start
 
@@ -98,14 +100,26 @@ Same conventions as phase 1. Gateways, devices and device types use `hierarchy:r
 | GET, PATCH, DELETE | `/devices/{id}` | `hierarchy:read`, `hierarchy:write` |
 | POST | `/devices/{id}/telemetry` (ingest) | `telemetry:write` |
 | GET | `/devices/{id}/telemetry/latest` | `telemetry:read` |
-| GET | `/devices/{id}/telemetry?key=&from=&to=&limit=&cursor=` (history) | `telemetry:read` |
+| GET | `/devices/{id}/telemetry?key=&from=&to=&limit=&cursor=` (history; `key` and `from` required) | `telemetry:read` |
 | GET | `/telemetry/latest?deviceId=&deviceId=` (bulk latest, up to 100 ids) | `telemetry:read` |
 
 A gateway is `physical` (broker transport) or `vendor_cloud` (vendor API transport). A
 `self_reporting` gateway is never created directly: creating a device without a `gatewayId`
 creates one for it, and deleting the device deletes it. A device type with live devices cannot
 be deleted (`409 type_in_use`); neither can a physical or vendor gateway with live devices
-(`409 gateway_in_use`). Changing a device type's channels updates every live device of that type.
+(`409 gateway_in_use`). Changing a device type's channels updates every live device of that type;
+a channel whose data type changes, or that is removed, loses its latest value (history keeps it).
+
+A self-reporting gateway is named after its device and follows it: renaming the device renames
+the gateway, and `PATCH /gateways/{id}` with a name on a self-reporting gateway is
+`400 self_reporting_gateway` (rename the device instead).
+
+A gateway's `hardwareId` and a device's `externalId` are case-sensitive: `AA:BB` and `aa:bb` are
+different ids.
+
+History needs `key` (a channel key) and `from`; `to` defaults to now. The range from `from` to
+`to` may not exceed 31 days (`400 range_too_large`), and `limit` is 1 to 1000 (default 500).
+Pages are ordered by `ts`; pass `nextCursor` back as `cursor` for the next page.
 
 ### Send a reading
 
@@ -137,7 +151,12 @@ curl -s $BASE/devices/$DEVICE/telemetry/latest -H "authorization: Bearer $KEY"
 Sending the same sample again (same `ts`) stores nothing and reports `"duplicates": 2`.
 
 Limits: 1 to 100 samples per request, 1 to 100 readings per sample, at most 1000 readings per
-request (otherwise `422 validation_error`). A `ts` must carry a time zone (else `422`).
+request (otherwise `422 validation_error`). A `ts` must carry a time zone (else `422`). A reading
+key longer than 65 characters is `422` (no channel key is that long).
+
+The first reading in a month without a storage partition creates one. If telemetry storage stays
+locked for more than 5 seconds meanwhile, ingest answers `503 telemetry_busy`: nothing from the
+request was stored, and it is safe to retry.
 
 ### Channels and values
 

@@ -9,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import StringConstraints, TypeAdapter, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from sentrel.devices.models import Channel, Device, Gateway
 from sentrel.devices.routes_gateways import load_gateway
 from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.hierarchy.routes_sites import load_site
 from sentrel.hierarchy.routes_zones import load_zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -102,7 +103,9 @@ async def _channels_of(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, l
     by_device: dict[UUID, list[Channel]] = defaultdict(list)
     if device_ids:
         rows = await db.scalars(
-            select(Channel).where(Channel.device_id.in_(device_ids)).order_by(Channel.key)
+            select(Channel)
+            .where(Channel.device_id.in_(device_ids))
+            .order_by(Channel.key.collate("C"))
         )
         for channel in rows:
             by_device[channel.device_id].append(channel)
@@ -144,8 +147,12 @@ def _site_mismatch() -> BadRequest:
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=DeviceOut)
 async def create_device(body: DeviceCreate, principal: WriteHierarchy, db: TenantDb) -> DeviceOut:
     # Every parent is read FOR SHARE, so none can be deleted, and the type's channels cannot
-    # change, until this device and its channels are committed. The zone's lock also guards
-    # the site: site delete must update the zone, so it waits for this request.
+    # change, until this device and its channels are committed. Site first, then zone, type,
+    # gateway: the order site delete locks them in. Inserting a self_reporting gateway takes a
+    # key share lock on the site through its foreign key; holding the zone while waiting for
+    # that would deadlock with a site delete waiting to update the zone.
+    site_id = (await load_zone(db, body.zone_id)).site_id
+    await load_site(db, site_id, lock="share")
     zone = await load_zone(db, body.zone_id, lock="share")
     device_type = await load_device_type(db, body.device_type_id, lock="share")
     if body.gateway_id is not None:
@@ -234,8 +241,15 @@ async def update_device(
         if gateway_site != zone.site_id:
             raise _site_mismatch()
         device.zone_id = zone.id
-    if body.name is not None:
+    if body.name is not None and body.name != device.name:
         device.name = body.name
+        # A self_reporting gateway is named after its device and follows it. Device before
+        # gateway: the order device delete and every cascade lock them in.
+        await db.execute(
+            update(Gateway)
+            .where(Gateway.id == device.gateway_id, Gateway.kind == "self_reporting")
+            .values(name=body.name)
+        )
     await db.flush()
     return await _device_out(db, device)
 

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.devices.models import Device, Gateway, GatewayKind, Transport
-from sentrel.errors import Conflict, NotFound
+from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
@@ -151,6 +151,11 @@ async def update_gateway(
     gateway_id: UUID, body: GatewayUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> GatewayOut:
     gateway = await load_gateway(db, gateway_id)
+    if gateway.kind == "self_reporting":
+        raise BadRequest(
+            "self_reporting_gateway",
+            "A self_reporting gateway is named after its device; rename the device instead",
+        )
     assert body.name is not None
     gateway.name = body.name
     await db.flush()

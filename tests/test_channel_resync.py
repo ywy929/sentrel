@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -9,6 +10,8 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from sentrel.db.session import tenant_session
+from sentrel.telemetry.ingest import Sample, ingest_samples
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
 from tests.factories import (
@@ -202,3 +205,51 @@ async def test_device_created_during_type_change_gets_the_new_channels(
         ("air.temperature", "integer", "K"),
         ("setpoint", "number", "°C"),
     ]
+
+
+async def test_changed_data_type_or_dropped_key_clears_latest_value(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    """A latest value stored under the old data type (or for a dropped key) is deleted, so a
+    read never shows it under the new type and a re-added key starts empty."""
+    acme, zone, device_type, h = await _setup()
+    device = await make_device(zone, device_type)
+    other_type = await make_device_type(acme, "Other")
+    untouched = await make_device(zone, other_type, "dev-other", "Other")
+    ts = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    readings = {"air.temperature": 21.5, "air.humidity": 40, "door.open": True}
+    for d in (device, untouched):
+        async with tenant_session(acme.id) as db:
+            await ingest_samples(
+                db, device=d, samples=[Sample(ts, readings)], now=datetime.now(UTC)
+            )
+
+    await _patch_channels(
+        client,
+        device_type.id,
+        [
+            {"key": "air.temperature", "dataType": "integer", "unit": "°C"},
+            {"key": "air.humidity", "dataType": "number", "unit": "%"},
+        ],
+        h,
+    )
+
+    async def latest_keys(device_id: UUID) -> list[str]:
+        result = await owner_conn.execute(
+            text(
+                "select channel_key from telemetry_latest where device_id = :d order by channel_key"
+            ),
+            {"d": device_id},
+        )
+        return list(result.scalars())
+
+    assert await latest_keys(device.id) == ["air.humidity"]
+    assert await latest_keys(untouched.id) == ["air.humidity", "air.temperature", "door.open"]
+    r = await client.get(f"{DEVICES}/{device.id}/telemetry/latest", headers=h)
+    values = {x["key"]: x["value"] for x in r.json()["readings"]}
+    assert values == {"air.humidity": 40.0, "air.temperature": None}
+
+    await _patch_channels(client, device_type.id, DEFAULT_CHANNELS, h)
+    r = await client.get(f"{DEVICES}/{device.id}/telemetry/latest", headers=h)
+    values = {x["key"]: x["value"] for x in r.json()["readings"]}
+    assert values == {"air.humidity": 40.0, "air.temperature": None, "door.open": None}

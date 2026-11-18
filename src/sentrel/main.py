@@ -1,8 +1,10 @@
+import asyncio
 import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -24,6 +26,7 @@ from sentrel.identity.routes_auth import router as auth_router
 from sentrel.identity.routes_members import router as members_router
 from sentrel.identity.routes_principals import router as principals_router
 from sentrel.settings import Settings
+from sentrel.telemetry import partitions
 from sentrel.telemetry.routes_ingest import router as ingest_router
 from sentrel.telemetry.routes_read import bulk_router as telemetry_router
 from sentrel.telemetry.routes_read import device_router as telemetry_device_router
@@ -94,8 +97,25 @@ async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
     return _envelope(500, "internal_error", "Internal error")
 
 
+WARM_UP_TIMEOUT_S = 10
+
+
+async def _warm_partitions() -> None:
+    """Ensure this month's and next month's telemetry partitions, so ingest finds them cached.
+
+    Never fatal: the database may not be up yet, and ``/healthz`` must still answer. Ingest
+    ensures any missing month on demand.
+    """
+    try:
+        months = partitions.current_and_next_month(datetime.now(UTC).date())
+        await asyncio.wait_for(partitions.ensure_months(months), WARM_UP_TIMEOUT_S)
+    except Exception:
+        error_logger.error("telemetry partition warm-up failed", exc_info=True)
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    await _warm_partitions()
     yield
     await db_engine.dispose_engines()
 

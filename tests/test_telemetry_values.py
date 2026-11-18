@@ -124,3 +124,14 @@ def test_from_columns_reads_integers_back_as_int() -> None:
     assert from_columns(None, False, None, "boolean") is False
     assert from_columns(None, None, "ok", "string") == "ok"
     assert from_columns(None, None, None, "number") is None
+
+
+def test_from_columns_never_truncates_and_ignores_other_types_columns() -> None:
+    """A row written under an older data type is read back as absent, never reshaped: 21.5
+    stored for a number channel now declared integer is None, not 21."""
+    assert from_columns(21.5, None, None, "integer") is None
+    assert from_columns(None, True, None, "integer") is None
+    assert from_columns(None, True, None, "number") is None
+    assert from_columns(1.0, None, None, "boolean") is None
+    assert from_columns(None, None, "ok", "number") is None
+    assert from_columns(3.0, None, None, "string") is None

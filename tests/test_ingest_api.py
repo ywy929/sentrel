@@ -199,3 +199,20 @@ async def test_scopes_in_me_and_service_key_creation(client: httpx.AsyncClient) 
     )
     assert r.status_code == 201, r.text
     assert r.json()["scopes"] == ["telemetry:read", "telemetry:write"]
+
+
+async def test_reading_key_longer_than_any_channel_key_is_422(client: httpx.AsyncClient) -> None:
+    """Unknown keys are echoed back under dropped, so their length is bounded at 65, the
+    longest a channel key can be (two 32-character segments and a dot)."""
+    _, device, headers = await _setup()
+    longest = "a" * 32 + "." + "b" * 32
+    ok = {"samples": [{"ts": _ts(minutes=1), "readings": {longest: 1}}]}
+    r = await client.post(_url(device), json=ok, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["dropped"][0]["key"] == longest
+    huge = "k" * 10_000
+    too_long = {"samples": [{"ts": _ts(minutes=1), "readings": {longest + "c": 1, huge: 2}}]}
+    r = await client.post(_url(device), json=too_long, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "validation_error"
+    assert longest not in r.text and huge not in r.text  # the 422 does not echo them either

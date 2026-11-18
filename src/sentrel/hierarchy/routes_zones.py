@@ -72,8 +72,10 @@ async def load_zone(
     """A live zone whose site is also live; anything else (or another tenant's) is NotFound.
 
     ``lock="share"`` is for creating or moving a device into the zone; ``lock="update"`` for
-    deleting it. Only the zone row is locked: the site is guarded by site delete updating
-    its zones, which waits for any share lock on them.
+    deleting it. Only the zone row is locked. A caller that also writes a row referencing the
+    site (device create inserting a self_reporting gateway) takes a key share lock on the site
+    through that foreign key, so it must lock the site ``FOR SHARE`` before the zone, the order
+    site delete locks them in; otherwise the two can deadlock.
     """
     stmt = (
         select(Zone)
