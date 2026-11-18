@@ -37,6 +37,11 @@ class Forbidden(AppError):
         super().__init__("forbidden", message, 403, details)
 
 
+class ServiceUnavailable(AppError):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(code, message, 503, details)
+
+
 class BadRequest(AppError):
     def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(code, message, 400, details)

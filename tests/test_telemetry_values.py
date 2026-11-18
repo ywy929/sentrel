@@ -87,7 +87,21 @@ def test_boolean_rejects(value: object) -> None:
 def test_string_accepts_up_to_1000_and_rejects_1001_and_non_strings() -> None:
     assert coerce("x" * 1000, "string") == "x" * 1000
     assert coerce("", "string") == ""
-    rejected: list[Any] = ["x" * 1001, "x" * 10_000, 1, 1.5, True, None, {}, [], {"a": "b"}]
+    assert coerce("café \U0001f9ca", "string") == "café \U0001f9ca"
+    rejected: list[Any] = [
+        "x" * 1001,
+        "x" * 10_000,
+        "a\x00b",  # Postgres text cannot hold NUL
+        "\ud800",  # a lone surrogate cannot be encoded as UTF-8
+        "ok\udfff",
+        1,
+        1.5,
+        True,
+        None,
+        {},
+        [],
+        {"a": "b"},
+    ]
     for value in rejected:
         with pytest.raises(ValueError):
             coerce(value, "string")

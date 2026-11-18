@@ -14,6 +14,7 @@ from sqlalchemy.pool import NullPool
 
 from sentrel.db.session import tenant_session
 from sentrel.devices.models import Device
+from sentrel.errors import AppError
 from sentrel.telemetry import partitions
 from sentrel.telemetry.ingest import Dropped, IngestResult, Sample, ingest_samples
 from sentrel.tenancy.models import Tenant
@@ -189,6 +190,8 @@ async def test_unknown_channel_and_invalid_value_are_dropped_with_reasons(
             Sample(ts, hostile),
             Sample(ts + timedelta(seconds=1), {"air.temperature": {"v": 1}, "count": None}),
             Sample(ts + timedelta(seconds=2), {"air.temperature": "12.5", "count": 7.0}),
+            Sample(ts + timedelta(seconds=3), {"label": "nul\x00inside"}),
+            Sample(ts + timedelta(seconds=4), {"label": "lone \ud800 surrogate"}),
         ],
         now,
     )
@@ -201,6 +204,8 @@ async def test_unknown_channel_and_invalid_value_are_dropped_with_reasons(
         Dropped(ts, "label", "invalid_value"),
         Dropped(ts + timedelta(seconds=1), "air.temperature", "invalid_value"),
         Dropped(ts + timedelta(seconds=1), "count", "invalid_value"),
+        Dropped(ts + timedelta(seconds=3), "label", "invalid_value"),
+        Dropped(ts + timedelta(seconds=4), "label", "invalid_value"),
     ]
     history = await _history(owner_conn, device)
     assert [(r[0], r[2]) for r in history] == [("air.temperature", 12.5), ("count", 7.0)]
@@ -312,6 +317,35 @@ async def test_ensure_partition_concurrently_from_two_sessions_creates_one(
         assert count == 1
     finally:
         await owner_conn.execute(text(f"drop table if exists {name}"))
+
+
+async def test_ensure_months_gives_up_with_503_when_telemetry_is_locked(
+    owner_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month = date(2002, 2, 1)
+    name = _partition_name(month)
+    monkeypatch.setattr(partitions, "LOCK_TIMEOUT_MS", 300)
+    try:
+        async with owner_engine.connect() as holder:
+            await holder.execute(text(f"drop table if exists {name}"))
+            # Any lock on the parent, even the weakest, blocks CREATE TABLE ... PARTITION OF.
+            await holder.execute(text("begin"))
+            await holder.execute(text("lock table telemetry in access share mode"))
+            try:
+                with pytest.raises(AppError) as caught:
+                    await asyncio.wait_for(partitions.ensure_months({month}), TIMEOUT)
+            finally:
+                await holder.execute(text("rollback"))
+        assert caught.value.status == 503
+        assert caught.value.code == "telemetry_busy"
+        assert not partitions.is_ensured(month)
+
+        # Once the lock is gone the same call succeeds and is remembered.
+        await asyncio.wait_for(partitions.ensure_months({month}), TIMEOUT)
+        assert partitions.is_ensured(month)
+    finally:
+        async with owner_engine.connect() as conn:
+            await conn.execute(text(f"drop table if exists {name}"))
 
 
 async def test_tenant_id_comes_from_the_device_and_rls_hides_it_from_other_tenant(

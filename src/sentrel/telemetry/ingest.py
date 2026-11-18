@@ -102,7 +102,13 @@ def _params(tenant_id: UUID, device_id: UUID, rows: Sequence[_Row]) -> dict[str,
 async def ingest_samples(
     db: AsyncSession, *, device: Device, samples: Sequence[Sample], now: datetime
 ) -> IngestResult:
-    """Store ``samples`` for ``device``. ``db`` is the caller's tenant-scoped transaction."""
+    """Store ``samples`` for ``device``. ``db`` is the caller's tenant-scoped transaction.
+
+    Partitions are ensured on a separate connection before the first write, so ``db`` must
+    not have touched ``telemetry`` earlier in its transaction (no earlier read, no earlier
+    call to this function): a lock it holds on the parent would block partition creation,
+    which then fails with ``503 telemetry_busy`` after ``partitions.LOCK_TIMEOUT_MS``.
+    """
     if now.tzinfo is None:
         raise ValueError("now must carry a time zone")
     channel_rows = await db.execute(

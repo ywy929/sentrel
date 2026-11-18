@@ -79,6 +79,14 @@ def _string(value: object) -> str:
         raise ValueError("not a string")
     if len(value) > MAX_STRING_LENGTH:
         raise ValueError("string too long")
+    # Postgres text cannot hold NUL, and the driver cannot encode a lone surrogate (which
+    # json.loads accepts from "\ud800"); either would abort the whole ingest transaction.
+    if "\x00" in value:
+        raise ValueError("string contains NUL")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("string is not valid UTF-8") from None
     return value
 
 
