@@ -11,7 +11,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-import sentrel.hierarchy.models  # noqa: F401  (registers tables on Base.metadata)
+import sentrel.catalogue.models  # noqa: F401  (registers tables on Base.metadata)
+import sentrel.hierarchy.models  # noqa: F401
 import sentrel.identity.models  # noqa: F401
 import sentrel.tenancy.models  # noqa: F401
 from sentrel.db.base import Base

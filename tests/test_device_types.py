@@ -1,0 +1,207 @@
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from sentrel.tenancy.models import Tenant
+from tests.conftest import auth_headers
+from tests.factories import DEFAULT_CHANNELS, make_device_type, make_tenant, make_user
+
+TYPES = "/api/v1/device-types"
+CHANNELS: list[dict[str, Any]] = [
+    {"key": "air.temperature", "dataType": "number", "unit": "°C"},
+    {"key": "door.open", "dataType": "boolean"},
+]
+
+
+def _new(**overrides: Any) -> dict[str, Any]:
+    return {"name": "Room sensor", "channels": CHANNELS, **overrides}
+
+
+async def _headers(tenant: Tenant, role: str = "admin") -> dict[str, str]:
+    user = await make_user(f"{role}@{tenant.slug}.example", tenant=tenant, role=role)
+    return auth_headers(user, tenant)
+
+
+async def test_create_get_list_patch_delete(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    created = await client.post(TYPES, json=_new(name="  Room sensor  "), headers=h)
+    assert created.status_code == 201
+    body = created.json()
+    assert body["name"] == "Room sensor"
+    assert body["description"] is None
+    assert body["decoder"] == "passthrough"
+    assert {"id", "createdAt", "updatedAt"} <= body.keys()
+    type_id = body["id"]
+
+    assert (await client.get(f"{TYPES}/{type_id}", headers=h)).json()["id"] == type_id
+    listed = (await client.get(TYPES, headers=h)).json()
+    assert [i["id"] for i in listed["items"]] == [type_id]
+
+    new_channels = [{"key": "setpoint", "dataType": "integer", "unit": "K"}]
+    patched = await client.patch(
+        f"{TYPES}/{type_id}",
+        json={"name": "Thermostat", "description": "wall unit", "channels": new_channels},
+        headers=h,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["name"] == "Thermostat"
+    assert patched.json()["description"] == "wall unit"
+    assert patched.json()["channels"] == new_channels
+    cleared = await client.patch(f"{TYPES}/{type_id}", json={"description": None}, headers=h)
+    assert cleared.json()["description"] is None
+    assert cleared.json()["channels"] == new_channels
+
+    for bad in ({}, {"name": None}, {"channels": None}, {"decoder": None}):
+        r = await client.patch(f"{TYPES}/{type_id}", json=bad, headers=h)
+        assert r.status_code == 422, bad
+
+    assert (await client.delete(f"{TYPES}/{type_id}", headers=h)).status_code == 204
+    assert (await client.get(f"{TYPES}/{type_id}", headers=h)).status_code == 404
+    assert (await client.get(TYPES, headers=h)).json()["items"] == []
+
+
+async def test_channels_round_trip_in_order_with_units(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    channels = [
+        {"key": "z.last", "dataType": "string", "unit": None},
+        {"key": "a.first", "dataType": "integer", "unit": "pcs"},
+        {"key": "m", "dataType": "number", "unit": "°C"},
+    ]
+    created = await client.post(TYPES, json=_new(channels=channels), headers=h)
+    assert created.status_code == 201
+    assert created.json()["channels"] == channels
+    fetched = await client.get(f"{TYPES}/{created.json()['id']}", headers=h)
+    assert fetched.json()["channels"] == channels
+    padded = await client.post(
+        TYPES,
+        json=_new(name="Other", channels=[{"key": "k", "dataType": "number", "unit": "  mm "}]),
+        headers=h,
+    )
+    assert padded.json()["channels"][0]["unit"] == "mm"
+
+
+async def test_typed_schema_is_in_openapi(client: httpx.AsyncClient) -> None:
+    schemas = (await client.get("/api/v1/openapi.json")).json()["components"]["schemas"]
+    spec = schemas["ChannelSpec"]
+    assert spec["properties"]["dataType"]["enum"] == ["number", "integer", "boolean", "string"]
+
+
+@pytest.mark.parametrize(
+    "key", ["Air.Temp", "a..b", "a.b.c", "1abc", "", "a" * 33, "a." + "b" * 33, ".a", "a."]
+)
+async def test_invalid_channel_keys_are_422(client: httpx.AsyncClient, key: str) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(
+        TYPES, json=_new(channels=[{"key": key, "dataType": "number"}]), headers=h
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+
+
+async def test_unknown_data_type_is_422(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(channels=[{"key": "a", "dataType": "float"}]), headers=h)
+    assert r.status_code == 422
+
+
+async def test_duplicate_channel_key_is_422_naming_it(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    dup = [
+        {"key": "air.temperature", "dataType": "number"},
+        {"key": "air.temperature", "dataType": "integer"},
+    ]
+    r = await client.post(TYPES, json=_new(channels=dup), headers=h)
+    assert r.status_code == 422
+    assert "air.temperature" in str(r.json()["error"]["details"])
+
+
+async def test_zero_or_101_channels_is_422(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    assert (await client.post(TYPES, json=_new(channels=[]), headers=h)).status_code == 422
+    many = [{"key": f"c{i}", "dataType": "number"} for i in range(101)]
+    assert (await client.post(TYPES, json=_new(channels=many), headers=h)).status_code == 422
+    assert (await client.post(TYPES, json=_new(channels=many[:100]), headers=h)).status_code == 201
+
+
+async def test_unknown_decoder_is_422_and_default_is_passthrough(
+    client: httpx.AsyncClient,
+) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(decoder="nope"), headers=h)
+    assert r.status_code == 422
+    ok = await client.post(TYPES, json=_new(), headers=h)
+    assert ok.json()["decoder"] == "passthrough"
+    r = await client.patch(f"{TYPES}/{ok.json()['id']}", json={"decoder": "nope"}, headers=h)
+    assert r.status_code == 422
+
+
+async def test_duplicate_name_is_409_case_insensitive_and_reusable_after_delete(
+    client: httpx.AsyncClient, client_b: httpx.AsyncClient
+) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    first = await client.post(TYPES, json=_new(name="Room sensor"), headers=h)
+    dup = await client.post(TYPES, json=_new(name="ROOM SENSOR"), headers=h)
+    assert dup.status_code == 409
+    assert dup.json()["error"]["code"] == "name_taken"
+    other = await client.post(TYPES, json=_new(name="Other"), headers=h)
+    r = await client.patch(f"{TYPES}/{other.json()['id']}", json={"name": "room sensor"}, headers=h)
+    assert r.status_code == 409
+    assert (await client_b.post(TYPES, json=_new(name="Room sensor"))).status_code == 201
+    assert (await client.delete(f"{TYPES}/{first.json()['id']}", headers=h)).status_code == 204
+    assert (await client.post(TYPES, json=_new(name="room sensor"), headers=h)).status_code == 201
+
+
+async def test_patch_rejects_unknown_fields_422(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    created = await client.post(TYPES, json=_new(), headers=h)
+    r = await client.patch(
+        f"{TYPES}/{created.json()['id']}", json={"tenantId": str(uuid.uuid4())}, headers=h
+    )
+    assert r.status_code == 422
+
+
+async def test_viewer_can_read_but_not_write(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    device_type = await make_device_type(acme)
+    h = await _headers(acme, "viewer")
+    url = f"{TYPES}/{device_type.id}"
+    assert (await client.get(TYPES, headers=h)).status_code == 200
+    assert (await client.get(url, headers=h)).json()["channels"] == DEFAULT_CHANNELS
+    for r in (
+        await client.post(TYPES, json=_new(name="X"), headers=h),
+        await client.patch(url, json={"name": "X"}, headers=h),
+        await client.delete(url, headers=h),
+    ):
+        assert r.status_code == 403
+        assert r.json()["error"]["code"] == "forbidden"
+
+
+async def test_other_tenants_type_is_404_on_get_patch_delete_and_unchanged(
+    client_b: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    acme = await make_tenant("acme")
+    device_type = await make_device_type(acme, "Room sensor")
+    url = f"{TYPES}/{device_type.id}"
+    for r in (
+        await client_b.get(url),
+        await client_b.patch(url, json={"name": "Hijacked"}),
+        await client_b.delete(url),
+    ):
+        assert r.status_code == 404
+        assert r.json()["error"]["code"] == "not_found"
+    assert (await client_b.get(TYPES)).json()["items"] == []
+    row = (
+        await owner_conn.execute(
+            text("select name, deleted_at from device_types where id = :id"),
+            {"id": device_type.id},
+        )
+    ).one()
+    assert row.name == "Room sensor"
+    assert row.deleted_at is None

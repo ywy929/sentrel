@@ -13,6 +13,7 @@ from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from sentrel.catalogue.routes_device_types import router as device_types_router
 from sentrel.db import engine as db_engine
 from sentrel.errors import UNAUTHENTICATED_MESSAGE, AppError
 from sentrel.hierarchy.routes_sites import router as sites_router
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tenants_router, prefix="/api/v1")
     app.include_router(sites_router, prefix="/api/v1")
     app.include_router(zones_router, prefix="/api/v1")
+    app.include_router(device_types_router, prefix="/api/v1")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

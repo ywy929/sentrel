@@ -1,5 +1,6 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
+from sentrel.catalogue.models import DeviceType
 from sentrel.db.session import system_session
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, ServicePrincipal, User
@@ -84,3 +85,23 @@ async def make_zone(site: Site, name: str = "Freezer 1", description: str | None
         zone = Zone(tenant_id=site.tenant_id, site_id=site.id, name=name, description=description)
         s.add(zone)
     return zone
+
+
+DEFAULT_CHANNELS: list[dict[str, object]] = [
+    {"key": "air.temperature", "dataType": "number", "unit": "°C"},
+    {"key": "air.humidity", "dataType": "number", "unit": "%"},
+    {"key": "door.open", "dataType": "boolean", "unit": None},
+]
+
+
+async def make_device_type(
+    tenant: Tenant,
+    name: str = "Room sensor",
+    channels: list[dict[str, object]] = DEFAULT_CHANNELS,
+) -> DeviceType:
+    async with system_session() as s:
+        device_type = DeviceType(
+            tenant_id=tenant.id, name=name, decoder="passthrough", channels=list(channels)
+        )
+        s.add(device_type)
+    return device_type
