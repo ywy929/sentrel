@@ -6,11 +6,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.devices.models import Gateway, GatewayKind, Transport
+from sentrel.devices.models import Device, Gateway, GatewayKind, Transport
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site
 from sentrel.hierarchy.routes_sites import load_site
@@ -72,17 +72,24 @@ def _out(gateway: Gateway) -> GatewayOut:
     return GatewayOut.model_validate(gateway, from_attributes=True)
 
 
-async def _load_gateway(db: AsyncSession, gateway_id: UUID) -> Gateway:
-    """A live gateway whose site is also live; anything else (or another tenant's) is NotFound."""
-    gateway = (
-        await db.scalars(
-            select(Gateway)
-            .join(Site, Site.id == Gateway.site_id)
-            .where(
-                Gateway.id == gateway_id, Gateway.deleted_at.is_(None), Site.deleted_at.is_(None)
-            )
-        )
-    ).one_or_none()
+async def load_gateway(
+    db: AsyncSession, gateway_id: UUID, lock: Literal["share", "update"] | None = None
+) -> Gateway:
+    """A live gateway whose site is also live; anything else (or another tenant's) is NotFound.
+
+    ``lock="share"`` is for creating a device on the gateway; ``lock="update"`` for deleting
+    it. The two conflict, so a gateway is never deleted while a device is being added to it.
+    """
+    stmt = (
+        select(Gateway)
+        .join(Site, Site.id == Gateway.site_id)
+        .where(Gateway.id == gateway_id, Gateway.deleted_at.is_(None), Site.deleted_at.is_(None))
+    )
+    if lock == "share":
+        stmt = stmt.with_for_update(read=True, of=Gateway)
+    elif lock == "update":
+        stmt = stmt.with_for_update(of=Gateway)
+    gateway = (await db.scalars(stmt)).one_or_none()
     if gateway is None:
         raise NotFound("Gateway not found")
     return gateway
@@ -136,14 +143,14 @@ async def list_gateways(
 
 @router.get("/gateways/{gateway_id}", response_model=GatewayOut)
 async def get_gateway(gateway_id: UUID, principal: ReadHierarchy, db: TenantDb) -> GatewayOut:
-    return _out(await _load_gateway(db, gateway_id))
+    return _out(await load_gateway(db, gateway_id))
 
 
 @router.patch("/gateways/{gateway_id}", response_model=GatewayOut)
 async def update_gateway(
     gateway_id: UUID, body: GatewayUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> GatewayOut:
-    gateway = await _load_gateway(db, gateway_id)
+    gateway = await load_gateway(db, gateway_id)
     assert body.name is not None
     gateway.name = body.name
     await db.flush()
@@ -152,7 +159,14 @@ async def update_gateway(
 
 @router.delete("/gateways/{gateway_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_gateway(gateway_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
-    gateway = await _load_gateway(db, gateway_id)
+    """Refused while any live device reports through it, self_reporting gateways included:
+    those go away only with their device."""
+    gateway = await load_gateway(db, gateway_id, lock="update")
+    in_use = await db.scalar(
+        select(exists().where(Device.gateway_id == gateway.id, Device.deleted_at.is_(None)))
+    )
+    if in_use:
+        raise Conflict("gateway_in_use", "Devices still report through this gateway")
     gateway.deleted_at = datetime.now(UTC)
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

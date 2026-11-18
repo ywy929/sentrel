@@ -1,0 +1,239 @@
+"""Devices: what reports readings. Each sits in a zone, reports through a gateway in the same
+site, and carries the channels of its device type."""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import StringConstraints, TypeAdapter, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sentrel.catalogue.routes_device_types import load_device_type
+from sentrel.catalogue.spec import ChannelSpec, DataType
+from sentrel.devices.cascade import soft_delete_devices
+from sentrel.devices.channels import create_channels
+from sentrel.devices.models import Channel, Device, Gateway
+from sentrel.devices.routes_gateways import load_gateway
+from sentrel.errors import BadRequest, Conflict, NotFound
+from sentrel.hierarchy.models import Site, Zone
+from sentrel.hierarchy.routes_zones import load_zone
+from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.principal import Principal
+from sentrel.pagination import PageQuery, paginate
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+
+router = APIRouter(prefix="/devices", tags=["devices"])
+
+ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
+WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
+
+_EXTERNAL_ID_UNIQUE = "uq_devices_tenant_id_external_id_live"
+_specs_adapter: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
+
+ExternalId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")]
+"""What the device calls itself: 1 to 100 characters, case-sensitive, no spaces."""
+
+
+class DeviceCreate(CamelModel):
+    zone_id: UUID
+    device_type_id: UUID
+    external_id: ExternalId
+    name: Name
+    gateway_id: UUID | None = None
+
+
+class DeviceUpdate(CamelPatchModel):
+    """Only the name and the zone can change; a type, gateway, or external id field is a 422."""
+
+    name: Name | None = None
+    zone_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field is required")
+        for field in ("name", "zone_id"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ChannelOut(CamelModel):
+    key: str
+    data_type: DataType
+    unit: str | None
+
+
+class DeviceOut(CamelModel):
+    id: UUID
+    zone_id: UUID
+    gateway_id: UUID
+    device_type_id: UUID
+    external_id: str
+    name: str
+    channels: list[ChannelOut]
+    created_at: datetime
+    updated_at: datetime
+
+
+def _out(device: Device, channels: Sequence[Channel]) -> DeviceOut:
+    return DeviceOut(
+        id=device.id,
+        zone_id=device.zone_id,
+        gateway_id=device.gateway_id,
+        device_type_id=device.device_type_id,
+        external_id=device.external_id,
+        name=device.name,
+        channels=[
+            ChannelOut(key=c.key, data_type=c.data_type, unit=c.unit)
+            for c in sorted(channels, key=lambda c: c.key)
+        ],
+        created_at=device.created_at,
+        updated_at=device.updated_at,
+    )
+
+
+async def _channels_of(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, list[Channel]]:
+    by_device: dict[UUID, list[Channel]] = defaultdict(list)
+    if device_ids:
+        rows = await db.scalars(
+            select(Channel).where(Channel.device_id.in_(device_ids)).order_by(Channel.key)
+        )
+        for channel in rows:
+            by_device[channel.device_id].append(channel)
+    return by_device
+
+
+async def _device_out(db: AsyncSession, device: Device) -> DeviceOut:
+    return _out(device, (await _channels_of(db, [device.id]))[device.id])
+
+
+async def _load_device(
+    db: AsyncSession, device_id: UUID, lock: Literal["update"] | None = None
+) -> Device:
+    """A live device in a live zone and site; anything else (or another tenant's) is NotFound."""
+    stmt = (
+        select(Device)
+        .join(Zone, Zone.id == Device.zone_id)
+        .join(Site, Site.id == Zone.site_id)
+        .where(
+            Device.id == device_id,
+            Device.deleted_at.is_(None),
+            Zone.deleted_at.is_(None),
+            Site.deleted_at.is_(None),
+        )
+    )
+    if lock == "update":
+        stmt = stmt.with_for_update(of=Device)
+    device = (await db.scalars(stmt)).one_or_none()
+    if device is None:
+        raise NotFound("Device not found")
+    return device
+
+
+def _site_mismatch() -> BadRequest:
+    return BadRequest("site_mismatch", "The gateway and the zone are in different sites")
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=DeviceOut)
+async def create_device(body: DeviceCreate, principal: WriteHierarchy, db: TenantDb) -> DeviceOut:
+    # Every parent is read FOR SHARE, so none can be deleted, and the type's channels cannot
+    # change, until this device and its channels are committed. The zone's lock also guards
+    # the site: site delete must update the zone, so it waits for this request.
+    zone = await load_zone(db, body.zone_id, lock="share")
+    device_type = await load_device_type(db, body.device_type_id, lock="share")
+    if body.gateway_id is not None:
+        gateway = await load_gateway(db, body.gateway_id, lock="share")
+        if gateway.kind == "self_reporting":
+            raise BadRequest(
+                "gateway_not_shared", "A self_reporting gateway belongs to its own device"
+            )
+        if gateway.site_id != zone.site_id:
+            raise _site_mismatch()
+    else:
+        gateway = Gateway(
+            tenant_id=zone.tenant_id,
+            site_id=zone.site_id,
+            kind="self_reporting",
+            transport="broker",
+            name=body.name,
+        )
+        db.add(gateway)
+        await db.flush()
+
+    device = Device(
+        tenant_id=zone.tenant_id,
+        zone_id=zone.id,
+        gateway_id=gateway.id,
+        device_type_id=device_type.id,
+        external_id=body.external_id,
+        name=body.name,
+    )
+    db.add(device)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if _EXTERNAL_ID_UNIQUE not in str(exc.orig):
+            raise
+        raise Conflict("external_id_taken", "That external id is already in use") from None
+    await create_channels(db, device, _specs_adapter.validate_python(device_type.channels))
+    return await _device_out(db, device)
+
+
+@router.get("", response_model=Page[DeviceOut])
+async def list_devices(
+    principal: ReadHierarchy,
+    db: TenantDb,
+    params: PageQuery,
+    zone_id: Annotated[UUID | None, Query(alias="zoneId")] = None,
+    gateway_id: Annotated[UUID | None, Query(alias="gatewayId")] = None,
+    device_type_id: Annotated[UUID | None, Query(alias="deviceTypeId")] = None,
+) -> Page[DeviceOut]:
+    stmt = select(Device).where(
+        Device.tenant_id == principal.tenant_id, Device.deleted_at.is_(None)
+    )
+    if zone_id is not None:
+        stmt = stmt.where(Device.zone_id == zone_id)
+    if gateway_id is not None:
+        stmt = stmt.where(Device.gateway_id == gateway_id)
+    if device_type_id is not None:
+        stmt = stmt.where(Device.device_type_id == device_type_id)
+    rows, next_cursor = await paginate(db, stmt, Device, params)
+    channels = await _channels_of(db, [d.id for d in rows])
+    return Page[DeviceOut](items=[_out(d, channels[d.id]) for d in rows], next_cursor=next_cursor)
+
+
+@router.get("/{device_id}", response_model=DeviceOut)
+async def get_device(device_id: UUID, principal: ReadHierarchy, db: TenantDb) -> DeviceOut:
+    return await _device_out(db, await _load_device(db, device_id))
+
+
+@router.patch("/{device_id}", response_model=DeviceOut)
+async def update_device(
+    device_id: UUID, body: DeviceUpdate, principal: WriteHierarchy, db: TenantDb
+) -> DeviceOut:
+    device = await _load_device(db, device_id, lock="update")
+    if body.zone_id is not None and body.zone_id != device.zone_id:
+        zone = await load_zone(db, body.zone_id, lock="share")
+        gateway_site = await db.scalar(
+            select(Gateway.site_id).where(Gateway.id == device.gateway_id)
+        )
+        if gateway_site != zone.site_id:
+            raise _site_mismatch()
+        device.zone_id = zone.id
+    if body.name is not None:
+        device.name = body.name
+    await db.flush()
+    return await _device_out(db, device)
+
+
+@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_device(device_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
+    device = await _load_device(db, device_id, lock="update")
+    await soft_delete_devices(db, Device.id == device.id, datetime.now(UTC))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

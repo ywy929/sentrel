@@ -1,18 +1,20 @@
 """Device types: the catalogue of what a device reports."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import TypeAdapter, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.catalogue.decoders import DECODERS
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
+from sentrel.devices.channels import resync_channels
+from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -90,14 +92,23 @@ def _out(device_type: DeviceType) -> DeviceTypeOut:
     )
 
 
-async def _load(db: AsyncSession, device_type_id: UUID) -> DeviceType:
-    device_type = (
-        await db.scalars(
-            select(DeviceType).where(
-                DeviceType.id == device_type_id, DeviceType.deleted_at.is_(None)
-            )
-        )
-    ).one_or_none()
+async def load_device_type(
+    db: AsyncSession, device_type_id: UUID, lock: Literal["share", "update"] | None = None
+) -> DeviceType:
+    """The live device type with this id in the caller's tenant, or NotFound.
+
+    ``lock="share"`` is for creating a device of the type; ``lock="update"`` for deleting the
+    type or changing its channels. The two conflict, so a device created while the channels
+    change is built from one channel list or the other, never a mix.
+    """
+    stmt = select(DeviceType).where(
+        DeviceType.id == device_type_id, DeviceType.deleted_at.is_(None)
+    )
+    if lock == "share":
+        stmt = stmt.with_for_update(read=True)
+    elif lock == "update":
+        stmt = stmt.with_for_update()
+    device_type = (await db.scalars(stmt)).one_or_none()
     if device_type is None:
         raise NotFound("Device type not found")
     return device_type
@@ -144,14 +155,15 @@ async def list_device_types(
 async def get_device_type(
     device_type_id: UUID, principal: ReadHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
-    return _out(await _load(db, device_type_id))
+    return _out(await load_device_type(db, device_type_id))
 
 
 @router.patch("/{device_type_id}", response_model=DeviceTypeOut)
 async def update_device_type(
     device_type_id: UUID, body: DeviceTypeUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
-    device_type = await _load(db, device_type_id)
+    lock: Literal["update"] | None = "update" if body.channels is not None else None
+    device_type = await load_device_type(db, device_type_id, lock=lock)
     if body.name is not None:
         device_type.name = body.name
     if "description" in body.model_fields_set:
@@ -161,6 +173,8 @@ async def update_device_type(
     if body.channels is not None:
         device_type.channels = _dump(body.channels)
     await _flush(db)
+    if body.channels is not None:
+        await resync_channels(db, device_type.id, body.channels)
     return _out(device_type)
 
 
@@ -168,7 +182,12 @@ async def update_device_type(
 async def delete_device_type(
     device_type_id: UUID, principal: WriteHierarchy, db: TenantDb
 ) -> Response:
-    device_type = await _load(db, device_type_id)
+    device_type = await load_device_type(db, device_type_id, lock="update")
+    in_use = await db.scalar(
+        select(exists().where(Device.device_type_id == device_type.id, Device.deleted_at.is_(None)))
+    )
+    if in_use:
+        raise Conflict("type_in_use", "Devices of this type still exist")
     device_type.deleted_at = datetime.now(UTC)
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

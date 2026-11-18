@@ -32,6 +32,7 @@ EXPECTED_PREFIXES = (
     f"{API}/device-types",
     f"{API}/sites/{{site_id}}/gateways",
     f"{API}/gateways/{{gateway_id}}",
+    f"{API}/devices",
 )
 
 

@@ -1,8 +1,12 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
+from pydantic import TypeAdapter
+
 from sentrel.catalogue.models import DeviceType
+from sentrel.catalogue.spec import ChannelSpec
 from sentrel.db.session import system_session
-from sentrel.devices.models import Gateway
+from sentrel.devices.channels import create_channels
+from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
@@ -125,3 +129,39 @@ async def make_gateway(
         )
         s.add(gateway)
     return gateway
+
+
+_specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
+
+
+async def make_device(
+    zone: Zone,
+    device_type: DeviceType,
+    external_id: str = "dev-1",
+    name: str = "Device 1",
+    gateway: Gateway | None = None,
+) -> Device:
+    """A device with its type's channels; without ``gateway``, its own self_reporting one."""
+    async with system_session() as s:
+        if gateway is None:
+            gateway = Gateway(
+                tenant_id=zone.tenant_id,
+                site_id=zone.site_id,
+                kind="self_reporting",
+                transport="broker",
+                name=name,
+            )
+            s.add(gateway)
+            await s.flush()
+        device = Device(
+            tenant_id=zone.tenant_id,
+            zone_id=zone.id,
+            gateway_id=gateway.id,
+            device_type_id=device_type.id,
+            external_id=external_id,
+            name=name,
+        )
+        s.add(device)
+        await s.flush()
+        await create_channels(s, device, _specs.validate_python(device_type.channels))
+    return device

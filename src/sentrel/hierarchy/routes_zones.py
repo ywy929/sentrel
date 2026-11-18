@@ -1,7 +1,7 @@
 """Zones: areas inside a site. Every route first confirms the parent site is live and visible."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
@@ -10,6 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.devices.cascade import soft_delete_devices
+from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.hierarchy.routes_sites import load_site
@@ -64,15 +66,25 @@ def _out(zone: Zone) -> ZoneOut:
     )
 
 
-async def _load_zone(db: AsyncSession, zone_id: UUID) -> Zone:
-    """A live zone whose site is also live; anything else (or another tenant's) is NotFound."""
-    zone = (
-        await db.scalars(
-            select(Zone)
-            .join(Site, Site.id == Zone.site_id)
-            .where(Zone.id == zone_id, Zone.deleted_at.is_(None), Site.deleted_at.is_(None))
-        )
-    ).one_or_none()
+async def load_zone(
+    db: AsyncSession, zone_id: UUID, lock: Literal["share", "update"] | None = None
+) -> Zone:
+    """A live zone whose site is also live; anything else (or another tenant's) is NotFound.
+
+    ``lock="share"`` is for creating or moving a device into the zone; ``lock="update"`` for
+    deleting it. Only the zone row is locked: the site is guarded by site delete updating
+    its zones, which waits for any share lock on them.
+    """
+    stmt = (
+        select(Zone)
+        .join(Site, Site.id == Zone.site_id)
+        .where(Zone.id == zone_id, Zone.deleted_at.is_(None), Site.deleted_at.is_(None))
+    )
+    if lock == "share":
+        stmt = stmt.with_for_update(read=True, of=Zone)
+    elif lock == "update":
+        stmt = stmt.with_for_update(of=Zone)
+    zone = (await db.scalars(stmt)).one_or_none()
     if zone is None:
         raise NotFound("Zone not found")
     return zone
@@ -112,14 +124,14 @@ async def list_zones(
 
 @router.get("/zones/{zone_id}", response_model=ZoneOut)
 async def get_zone(zone_id: UUID, principal: ReadHierarchy, db: TenantDb) -> ZoneOut:
-    return _out(await _load_zone(db, zone_id))
+    return _out(await load_zone(db, zone_id))
 
 
 @router.patch("/zones/{zone_id}", response_model=ZoneOut)
 async def update_zone(
     zone_id: UUID, body: ZoneUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> ZoneOut:
-    zone = await _load_zone(db, zone_id)
+    zone = await load_zone(db, zone_id)
     if body.name is not None:
         zone.name = body.name
     if "description" in body.model_fields_set:
@@ -130,7 +142,9 @@ async def update_zone(
 
 @router.delete("/zones/{zone_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_zone(zone_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
-    zone = await _load_zone(db, zone_id)
-    zone.deleted_at = datetime.now(UTC)
+    zone = await load_zone(db, zone_id, lock="update")
+    now = datetime.now(UTC)
+    await soft_delete_devices(db, Device.zone_id == zone.id, now)
+    zone.deleted_at = now
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

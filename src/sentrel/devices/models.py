@@ -1,13 +1,16 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -45,3 +48,60 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     transport: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     hardware_id: Mapped[str | None] = mapped_column(Text, default=None)
+
+
+class Device(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """A device in a zone, reporting through a gateway, described by a device type.
+
+    Every foreign key carries ``tenant_id``, so a device can only point at its own tenant's
+    zone, gateway, and type. Keyed on ``tenant_id`` for RLS.
+    """
+
+    __tablename__ = "devices"
+    __table_args__ = (
+        # Target of the composite foreign key from channels.
+        UniqueConstraint("tenant_id", "id"),
+        ForeignKeyConstraint(["tenant_id", "zone_id"], ["zones.tenant_id", "zones.id"]),
+        ForeignKeyConstraint(["tenant_id", "gateway_id"], ["gateways.tenant_id", "gateways.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "device_type_id"], ["device_types.tenant_id", "device_types.id"]
+        ),
+        # Case-sensitive: an external id is whatever the device reports itself as.
+        Index(
+            "uq_devices_tenant_id_external_id_live",
+            "tenant_id",
+            "external_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    zone_id: Mapped[UUID] = mapped_column(index=True)
+    gateway_id: Mapped[UUID] = mapped_column(index=True)
+    device_type_id: Mapped[UUID] = mapped_column(index=True)
+    external_id: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+
+
+class Channel(IdMixin, Base):
+    """One channel of one device, copied from its type and kept in step with it.
+
+    Hard-deleted when the type stops declaring the key. Keyed on ``tenant_id`` for RLS.
+    """
+
+    __tablename__ = "channels"
+    __table_args__ = (
+        UniqueConstraint("device_id", "key"),
+        ForeignKeyConstraint(["tenant_id", "device_id"], ["devices.tenant_id", "devices.id"]),
+        CheckConstraint(
+            "data_type IN ('number', 'integer', 'boolean', 'string')", name="data_type"
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    device_id: Mapped[UUID] = mapped_column()
+    key: Mapped[str] = mapped_column(Text)
+    data_type: Mapped[str] = mapped_column(Text)
+    unit: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
