@@ -91,7 +91,7 @@ async def _flush(db: AsyncSession) -> None:
 async def create_zone(
     site_id: UUID, body: ZoneCreate, principal: WriteHierarchy, db: TenantDb
 ) -> ZoneOut:
-    site = await load_site(db, site_id)
+    site = await load_site(db, site_id, lock="share")
     zone = Zone(
         tenant_id=site.tenant_id, site_id=site.id, name=body.name, description=body.description
     )

@@ -1,7 +1,7 @@
 """Sites: the tenant's physical locations."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.devices.models import Gateway
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.deps import TenantDb, require
@@ -83,11 +84,21 @@ def _out(site: Site) -> SiteOut:
     )
 
 
-async def load_site(db: AsyncSession, site_id: UUID) -> Site:
-    """The live site with this id in the caller's tenant, or NotFound (RLS hides other tenants)."""
-    site = (
-        await db.scalars(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
-    ).one_or_none()
+async def load_site(
+    db: AsyncSession, site_id: UUID, lock: Literal["share", "update"] | None = None
+) -> Site:
+    """The live site with this id in the caller's tenant, or NotFound (RLS hides other tenants).
+
+    ``lock="share"`` is for creating a child (zone, gateway); ``lock="update"`` for deleting the
+    site. The two conflict, so a child is never created under a site being deleted. The live
+    check runs after the lock is granted, so a waiting create sees the delete and gets NotFound.
+    """
+    stmt = select(Site).where(Site.id == site_id, Site.deleted_at.is_(None))
+    if lock == "share":
+        stmt = stmt.with_for_update(read=True, of=Site)
+    elif lock == "update":
+        stmt = stmt.with_for_update(of=Site)
+    site = (await db.scalars(stmt)).one_or_none()
     if site is None:
         raise NotFound("Site not found")
     return site
@@ -136,11 +147,16 @@ async def update_site(
 
 @router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_site(site_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
-    site = await load_site(db, site_id)
+    site = await load_site(db, site_id, lock="update")
     now = datetime.now(UTC)
     await db.execute(
         update(Zone)
         .where(Zone.site_id == site.id, Zone.deleted_at.is_(None))
+        .values(deleted_at=now)
+    )
+    await db.execute(
+        update(Gateway)
+        .where(Gateway.site_id == site.id, Gateway.deleted_at.is_(None))
         .values(deleted_at=now)
     )
     site.deleted_at = now

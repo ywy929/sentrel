@@ -2,6 +2,7 @@
 
 from sentrel.catalogue.models import DeviceType
 from sentrel.db.session import system_session
+from sentrel.devices.models import Gateway
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
@@ -105,3 +106,22 @@ async def make_device_type(
         )
         s.add(device_type)
     return device_type
+
+
+async def make_gateway(
+    site: Site,
+    name: str = "Gateway 1",
+    kind: str = "physical",
+    hardware_id: str | None = None,
+) -> Gateway:
+    async with system_session() as s:
+        gateway = Gateway(
+            tenant_id=site.tenant_id,
+            site_id=site.id,
+            kind=kind,
+            transport="vendor_api" if kind == "vendor_cloud" else "broker",
+            name=name,
+            hardware_id=hardware_id,
+        )
+        s.add(gateway)
+    return gateway

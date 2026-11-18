@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 import asyncpg
@@ -5,7 +6,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
@@ -175,3 +176,44 @@ async def test_database_refuses_zone_under_another_tenants_site(
             {"tenant": borealis.id, "site": site.id},
         )
     assert isinstance(caught.value.orig.__cause__, asyncpg.exceptions.ForeignKeyViolationError)  # type: ignore[union-attr]
+
+
+async def test_zone_create_waits_for_concurrent_site_delete_and_then_404s(
+    client: httpx.AsyncClient, owner_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    h = await _headers(acme)
+    holder = await owner_engine.execution_options(isolation_level="READ COMMITTED").connect()
+    try:
+        async with holder.begin():
+            await holder.execute(text("select set_config('app.scope', 'system', true)"))
+            await holder.execute(
+                text("select id from sites where id = :id for update"), {"id": site.id}
+            )
+            request = asyncio.create_task(
+                client.post(f"{SITES}/{site.id}/zones", json={"name": "Freezer 1"}, headers=h)
+            )
+            async with asyncio.timeout(10):
+                while True:
+                    blocked = await owner_conn.execute(
+                        text("select exists(select 1 from pg_locks where not granted)")
+                    )
+                    if blocked.scalar_one():
+                        break
+                    assert not request.done(), "the zone POST did not wait for the site lock"
+                    await asyncio.sleep(0.01)
+            await holder.execute(
+                text("update sites set deleted_at = now() where id = :id"), {"id": site.id}
+            )
+        response = await asyncio.wait_for(request, timeout=10)
+    finally:
+        await holder.close()
+    assert response.status_code == 404
+    live = (
+        await owner_conn.execute(
+            text("select count(*) from zones where site_id = :id and deleted_at is null"),
+            {"id": site.id},
+        )
+    ).scalar_one()
+    assert live == 0

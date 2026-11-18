@@ -1,0 +1,158 @@
+"""Gateways: how readings reach the platform. Created directly only as physical or vendor_cloud."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import StringConstraints, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from sentrel.devices.models import Gateway, GatewayKind, Transport
+from sentrel.errors import Conflict, NotFound
+from sentrel.hierarchy.models import Site
+from sentrel.hierarchy.routes_sites import load_site
+from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.principal import Principal
+from sentrel.pagination import PageQuery, paginate
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+
+router = APIRouter(tags=["gateways"])
+
+ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
+WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
+
+_HARDWARE_UNIQUE = "uq_gateways_tenant_id_hardware_id_live"
+HardwareId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+_DEFAULT_TRANSPORT: dict[str, Transport] = {"physical": "broker", "vendor_cloud": "vendor_api"}
+
+
+class GatewayCreate(CamelModel):
+    kind: Literal["physical", "vendor_cloud"]
+    name: Name
+    transport: Transport | None = None
+    hardware_id: HardwareId | None = None
+
+    @model_validator(mode="after")
+    def _transport_matches_kind(self) -> Self:
+        expected = _DEFAULT_TRANSPORT[self.kind]
+        if self.transport is None:
+            self.transport = expected
+        elif self.transport != expected:
+            raise ValueError(f"a {self.kind} gateway uses the {expected} transport")
+        return self
+
+
+class GatewayUpdate(CamelPatchModel):
+    name: Name | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field is required")
+        if self.name is None:
+            raise ValueError("name cannot be null")
+        return self
+
+
+class GatewayOut(CamelModel):
+    id: UUID
+    site_id: UUID
+    kind: GatewayKind
+    transport: Transport
+    name: str
+    hardware_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+def _out(gateway: Gateway) -> GatewayOut:
+    return GatewayOut.model_validate(gateway, from_attributes=True)
+
+
+async def _load_gateway(db: AsyncSession, gateway_id: UUID) -> Gateway:
+    """A live gateway whose site is also live; anything else (or another tenant's) is NotFound."""
+    gateway = (
+        await db.scalars(
+            select(Gateway)
+            .join(Site, Site.id == Gateway.site_id)
+            .where(
+                Gateway.id == gateway_id, Gateway.deleted_at.is_(None), Site.deleted_at.is_(None)
+            )
+        )
+    ).one_or_none()
+    if gateway is None:
+        raise NotFound("Gateway not found")
+    return gateway
+
+
+async def _flush(db: AsyncSession) -> None:
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if _HARDWARE_UNIQUE not in str(exc.orig):
+            raise
+        raise Conflict("hardware_id_taken", "That hardware id is already in use") from None
+
+
+@router.post(
+    "/sites/{site_id}/gateways", status_code=status.HTTP_201_CREATED, response_model=GatewayOut
+)
+async def create_gateway(
+    site_id: UUID, body: GatewayCreate, principal: WriteHierarchy, db: TenantDb
+) -> GatewayOut:
+    site = await load_site(db, site_id, lock="share")
+    assert body.transport is not None  # filled in by the validator
+    gateway = Gateway(
+        tenant_id=site.tenant_id,
+        site_id=site.id,
+        kind=body.kind,
+        transport=body.transport,
+        name=body.name,
+        hardware_id=body.hardware_id,
+    )
+    db.add(gateway)
+    await _flush(db)
+    return _out(gateway)
+
+
+@router.get("/sites/{site_id}/gateways", response_model=Page[GatewayOut])
+async def list_gateways(
+    site_id: UUID,
+    principal: ReadHierarchy,
+    db: TenantDb,
+    params: PageQuery,
+    kind: Annotated[GatewayKind | None, Query()] = None,
+) -> Page[GatewayOut]:
+    site = await load_site(db, site_id)
+    stmt = select(Gateway).where(Gateway.site_id == site.id, Gateway.deleted_at.is_(None))
+    if kind is not None:
+        stmt = stmt.where(Gateway.kind == kind)
+    rows, next_cursor = await paginate(db, stmt, Gateway, params)
+    return Page[GatewayOut](items=[_out(g) for g in rows], next_cursor=next_cursor)
+
+
+@router.get("/gateways/{gateway_id}", response_model=GatewayOut)
+async def get_gateway(gateway_id: UUID, principal: ReadHierarchy, db: TenantDb) -> GatewayOut:
+    return _out(await _load_gateway(db, gateway_id))
+
+
+@router.patch("/gateways/{gateway_id}", response_model=GatewayOut)
+async def update_gateway(
+    gateway_id: UUID, body: GatewayUpdate, principal: WriteHierarchy, db: TenantDb
+) -> GatewayOut:
+    gateway = await _load_gateway(db, gateway_id)
+    assert body.name is not None
+    gateway.name = body.name
+    await db.flush()
+    return _out(gateway)
+
+
+@router.delete("/gateways/{gateway_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_gateway(gateway_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
+    gateway = await _load_gateway(db, gateway_id)
+    gateway.deleted_at = datetime.now(UTC)
+    await db.flush()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

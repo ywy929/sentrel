@@ -33,6 +33,8 @@ class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
 
     __tablename__ = "zones"
     __table_args__ = (
+        # Target of the composite foreign key from devices: a device's tenant must be its zone's.
+        UniqueConstraint("tenant_id", "id"),
         ForeignKeyConstraint(["tenant_id", "site_id"], ["sites.tenant_id", "sites.id"]),
         Index(
             "uq_zones_site_id_name_live",
