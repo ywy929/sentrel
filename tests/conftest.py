@@ -30,6 +30,7 @@ from sentrel.identity.models import User
 from sentrel.identity.tokens import issue_access_token
 from sentrel.main import create_asgi_app
 from sentrel.settings import Settings
+from sentrel.telemetry import partitions
 from sentrel.tenancy.models import Tenant
 from tests.factories import make_tenant, make_user
 
@@ -91,6 +92,22 @@ def database() -> Iterator[Database]:
         yield db
 
 
+FRESH_DB = "sentrel_migrations"
+
+
+@pytest.fixture
+def alembic_cfg_fresh_db(database: Database) -> Iterator[tuple[Config, str]]:
+    """An empty database owned by sentrel_owner, for migration round trips."""
+    database.psql(
+        f"drop database if exists {FRESH_DB};\n"
+        f"create database {FRESH_DB} owner sentrel_owner;\n"
+        f"grant connect on database {FRESH_DB} to sentrel_app;"
+    )
+    url = database.url(OWNER, FRESH_DB)
+    yield alembic_config(url), url
+    database.psql(f"drop database if exists {FRESH_DB} with (force);")
+
+
 @pytest.fixture(scope="session")
 def test_settings(database: Database) -> Settings:
     return Settings(
@@ -123,9 +140,15 @@ async def owner_engine(test_settings: Settings) -> AsyncIterator[AsyncEngine]:
 async def _db(
     test_settings: Settings, app_engine: AsyncEngine, owner_engine: AsyncEngine
 ) -> AsyncIterator[None]:
-    """Point the app's engine at the test database, and empty every table after each test."""
+    """Point the app's engine at the test database; empty every table after each test.
+
+    Truncating a partitioned table empties its partitions too. The partition cache is cleared
+    because tests drop partitions and migrate other databases.
+    """
     db_engine.configure(test_settings.database_url, app_engine)
+    partitions.reset_cache()
     yield
+    partitions.reset_cache()
     async with owner_engine.connect() as conn:
         tables = (
             await conn.scalars(

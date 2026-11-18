@@ -1,10 +1,8 @@
 """Migrations: reversible, and a downgrade-then-upgrade lands on the identical schema."""
 
 import asyncio
-from collections.abc import Iterator
 from typing import Any
 
-import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -14,8 +12,6 @@ from sqlalchemy.pool import NullPool
 
 from sentrel.identity.models import Membership
 from tests.conftest import OWNER, Database, alembic_config
-
-FRESH_DB = "sentrel_migrations"
 
 SNAPSHOT_QUERIES: dict[str, str] = {
     "tables": """
@@ -70,18 +66,6 @@ def _current_revision(url: str) -> str | None:
             await engine.dispose()
 
     return asyncio.run(run())
-
-
-@pytest.fixture
-def alembic_cfg_fresh_db(database: Database) -> Iterator[tuple[Config, str]]:
-    database.psql(
-        f"drop database if exists {FRESH_DB};\n"
-        f"create database {FRESH_DB} owner sentrel_owner;\n"
-        f"grant connect on database {FRESH_DB} to sentrel_app;"
-    )
-    url = database.url(OWNER, FRESH_DB)
-    yield alembic_config(url), url
-    database.psql(f"drop database if exists {FRESH_DB} with (force);")
 
 
 def test_upgrade_downgrade_upgrade(alembic_cfg_fresh_db: tuple[Config, str]) -> None:
