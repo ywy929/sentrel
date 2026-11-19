@@ -357,7 +357,7 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
                 Gateway.deleted_at.is_(None),
             )
             .order_by(Gateway.kind, Gateway.name, Gateway.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     ).all()
     rows = (

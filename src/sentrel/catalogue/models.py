@@ -1,7 +1,16 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Index, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,6 +22,16 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
 
     __tablename__ = "device_types"
     __table_args__ = (
+        CheckConstraint(
+            "reporting_interval_seconds BETWEEN 10 AND 86400", name="reporting_interval_range"
+        ),
+        CheckConstraint("stale_after_seconds > 0", name="stale_after_positive"),
+        CheckConstraint(
+            "stale_after_seconds IS NULL OR reporting_interval_seconds IS NULL "
+            "OR stale_after_seconds >= reporting_interval_seconds",
+            name="stale_after_at_least_interval",
+        ),
+        CheckConstraint("jsonb_typeof(alarm_rules) = 'array'", name="alarm_rules_array"),
         UniqueConstraint("tenant_id", "id"),
         Index(
             "uq_device_types_tenant_id_name_live",
@@ -28,3 +47,9 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     description: Mapped[str | None] = mapped_column(Text, default=None)
     decoder: Mapped[str] = mapped_column(Text, default="passthrough")
     channels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    # Rule declarations in the API's camelCase shape, like channels.
+    alarm_rules: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    reporting_interval_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
+    stale_after_seconds: Mapped[int | None] = mapped_column(Integer, default=None)

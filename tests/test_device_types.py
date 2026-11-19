@@ -213,3 +213,123 @@ async def test_other_tenants_type_is_404_on_get_patch_delete_and_unchanged(
     ).one()
     assert row.name == "Room sensor"
     assert row.deleted_at is None
+
+
+RULES: list[dict[str, Any]] = [
+    {"key": "too_warm", "condition": "air.temperature > 8", "severity": "critical"},
+    {"key": "door_open", "condition": "door.open == true"},
+]
+
+
+async def test_type_create_with_rules_and_silence_settings(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(
+        TYPES,
+        json=_new(alarmRules=RULES, reportingIntervalSeconds=60, staleAfterSeconds=300),
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["alarmRules"] == [
+        {"key": "too_warm", "condition": "air.temperature > 8", "severity": "critical"},
+        {"key": "door_open", "condition": "door.open == true", "severity": "warning"},
+    ]
+    assert (body["reportingIntervalSeconds"], body["staleAfterSeconds"]) == (60, 300)
+    got = (await client.get(f"{TYPES}/{body['id']}", headers=h)).json()
+    assert got["alarmRules"] == body["alarmRules"]
+    plain = (await client.post(TYPES, json=_new(name="Plain"), headers=h)).json()
+    assert plain["alarmRules"] == []
+    assert plain["reportingIntervalSeconds"] is None and plain["staleAfterSeconds"] is None
+
+
+async def test_type_rejects_bad_rules_naming_the_rule(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    bad = [{"key": "broken", "condition": "air.temperature == 8.5"}]
+    r = await client.post(TYPES, json=_new(alarmRules=bad), headers=h)
+    assert r.status_code == 422
+    assert "broken" in r.text
+
+
+async def test_type_rejects_stale_after_below_interval(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(
+        TYPES, json=_new(reportingIntervalSeconds=120, staleAfterSeconds=60), headers=h
+    )
+    assert r.status_code == 422
+    ok = await client.post(
+        TYPES, json=_new(reportingIntervalSeconds=120, staleAfterSeconds=120), headers=h
+    )
+    assert ok.status_code == 201
+    made = (await client.post(TYPES, json=_new(name="B"), headers=h)).json()
+    r = await client.patch(
+        f"{TYPES}/{made['id']}",
+        json={"reportingIntervalSeconds": 120, "staleAfterSeconds": 60},
+        headers=h,
+    )
+    assert r.status_code == 422
+    # One field alone is checked against the stored other one.
+    await client.patch(f"{TYPES}/{made['id']}", json={"reportingIntervalSeconds": 120}, headers=h)
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"staleAfterSeconds": 60}, headers=h)
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("field", ["reportingIntervalSeconds", "staleAfterSeconds"])
+@pytest.mark.parametrize("value", [0, -5, 9, 86401])
+async def test_type_rejects_out_of_range_interval(
+    client: httpx.AsyncClient, field: str, value: int
+) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(**{field: value}), headers=h)
+    assert r.status_code == 422
+
+
+async def test_patch_channels_removing_ruled_channel_is_422(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    made = (await client.post(TYPES, json=_new(alarmRules=RULES), headers=h)).json()
+    r = await client.patch(
+        f"{TYPES}/{made['id']}",
+        json={"channels": [{"key": "air.temperature", "dataType": "number"}]},
+        headers=h,
+    )
+    assert r.status_code == 422
+    assert "door_open" in r.text
+    # Dropping the rule in the same PATCH makes it valid.
+    r = await client.patch(
+        f"{TYPES}/{made['id']}",
+        json={
+            "channels": [{"key": "air.temperature", "dataType": "number"}],
+            "alarmRules": [RULES[0]],
+        },
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    # A data type change that breaks a stored rule is refused too.
+    r = await client.patch(
+        f"{TYPES}/{made['id']}",
+        json={"channels": [{"key": "air.temperature", "dataType": "string"}]},
+        headers=h,
+    )
+    assert r.status_code == 422
+
+
+async def test_patch_rules_only(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    made = (
+        await client.post(
+            TYPES, json=_new(alarmRules=RULES, reportingIntervalSeconds=60), headers=h
+        )
+    ).json()
+    new = [{"key": "cold", "condition": "air.temperature <= -18.5", "severity": "major"}]
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"alarmRules": new}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["alarmRules"] == new
+    assert r.json()["reportingIntervalSeconds"] == 60
+    r = await client.patch(
+        f"{TYPES}/{made['id']}", json={"reportingIntervalSeconds": None}, headers=h
+    )
+    assert r.json()["reportingIntervalSeconds"] is None
+    assert r.json()["alarmRules"] == new
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"alarmRules": None}, headers=h)
+    assert r.status_code == 422
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"alarmRules": []}, headers=h)
+    assert r.status_code == 200 and r.json()["alarmRules"] == []

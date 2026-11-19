@@ -49,16 +49,18 @@ class DeviceCreate(CamelModel):
 
 
 class DeviceUpdate(CamelPatchModel):
-    """Only the name and the zone can change; a type, gateway, or external id field is a 422."""
+    """Only the name, the zone and the in-service flag can change; a type, gateway, or external
+    id field is a 422."""
 
     name: Name | None = None
     zone_id: UUID | None = None
+    in_service: bool | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field is required")
-        for field in ("name", "zone_id"):
+        for field in ("name", "zone_id", "in_service"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -77,6 +79,7 @@ class DeviceOut(CamelModel):
     device_type_id: UUID
     external_id: str
     name: str
+    in_service: bool
     channels: list[ChannelOut]
     created_at: datetime
     updated_at: datetime
@@ -90,6 +93,7 @@ def _out(device: Device, channels: Sequence[Channel]) -> DeviceOut:
         device_type_id=device.device_type_id,
         external_id=device.external_id,
         name=device.name,
+        in_service=device.in_service,
         channels=[
             ChannelOut(key=c.key, data_type=c.data_type, unit=c.unit)
             for c in sorted(channels, key=lambda c: c.key)
@@ -133,7 +137,9 @@ async def load_device(
     )
     if lock == "update":
         # populate_existing: a row read earlier in this transaction is refreshed, not reused.
-        stmt = stmt.with_for_update(of=Device).execution_options(populate_existing=True)
+        stmt = stmt.with_for_update(key_share=True, of=Device).execution_options(
+            populate_existing=True
+        )
     device = (await db.scalars(stmt)).one_or_none()
     if device is None:
         raise NotFound("Device not found")
@@ -241,6 +247,8 @@ async def update_device(
         if gateway_site != zone.site_id:
             raise _site_mismatch()
         device.zone_id = zone.id
+    if body.in_service is not None:
+        device.in_service = body.in_service
     if body.name is not None and body.name != device.name:
         device.name = body.name
         # A self_reporting gateway is named after its device and follows it. Device before

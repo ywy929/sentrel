@@ -101,7 +101,7 @@ async def load_gateway(
     if lock == "share":
         stmt = stmt.with_for_update(read=True, of=Gateway)
     elif lock == "update":
-        stmt = stmt.with_for_update(of=Gateway)
+        stmt = stmt.with_for_update(key_share=True, of=Gateway)
     gateway = (await db.scalars(stmt)).one_or_none()
     if gateway is None:
         raise NotFound("Gateway not found")

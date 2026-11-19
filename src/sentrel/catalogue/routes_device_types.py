@@ -5,16 +5,17 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import TypeAdapter, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
-from sentrel.errors import Conflict, NotFound
+from sentrel.errors import AppError, Conflict, NotFound
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
@@ -28,6 +29,15 @@ WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 
 _NAME_UNIQUE = "uq_device_types_tenant_id_name_live"
 _channels_adapter: TypeAdapter[Channels] = TypeAdapter(Channels)
+_rules_adapter: TypeAdapter[list[AlarmRuleSpec]] = TypeAdapter(list[AlarmRuleSpec])
+
+Interval = Annotated[int, Field(ge=10, le=86400)]
+"""Seconds between a device's reports, or how long it may stay silent: 10 to 86 400."""
+
+
+def _check_silence(interval: int | None, stale_after: int | None) -> None:
+    if interval is not None and stale_after is not None and stale_after < interval:
+        raise ValueError("staleAfterSeconds must be at least reportingIntervalSeconds")
 
 
 def _known_decoder(value: str) -> str:
@@ -41,8 +51,17 @@ class DeviceTypeCreate(CamelModel):
     description: str | None = None
     decoder: str = "passthrough"
     channels: Channels
+    alarm_rules: list[AlarmRuleSpec] = []
+    reporting_interval_seconds: Interval | None = None
+    stale_after_seconds: Interval | None = None
 
     _decoder = field_validator("decoder")(_known_decoder)
+
+    @model_validator(mode="after")
+    def _rules_and_silence(self) -> Self:
+        validate_rules(self.alarm_rules, self.channels)
+        _check_silence(self.reporting_interval_seconds, self.stale_after_seconds)
+        return self
 
 
 class DeviceTypeUpdate(CamelPatchModel):
@@ -50,6 +69,9 @@ class DeviceTypeUpdate(CamelPatchModel):
     description: str | None = None
     decoder: str | None = None
     channels: Channels | None = None
+    alarm_rules: list[AlarmRuleSpec] | None = None
+    reporting_interval_seconds: Interval | None = None
+    stale_after_seconds: Interval | None = None
 
     @field_validator("decoder")
     @classmethod
@@ -60,7 +82,7 @@ class DeviceTypeUpdate(CamelPatchModel):
     def _not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field is required")
-        for field in ("name", "decoder", "channels"):
+        for field in ("name", "decoder", "channels", "alarm_rules"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -72,12 +94,25 @@ class DeviceTypeOut(CamelModel):
     description: str | None
     decoder: str
     channels: Channels
+    alarm_rules: list[AlarmRuleSpec]
+    reporting_interval_seconds: int | None
+    stale_after_seconds: int | None
     created_at: datetime
     updated_at: datetime
 
 
 def _dump(channels: Channels) -> list[dict[str, object]]:
     return [c.model_dump(by_alias=True) for c in channels]
+
+
+def _dump_rules(rules: list[AlarmRuleSpec]) -> list[dict[str, object]]:
+    return [r.model_dump(by_alias=True) for r in rules]
+
+
+def _unprocessable(message: str, field: str) -> AppError:
+    """The same 422 envelope request validation produces, for a check that needs the stored row."""
+    error = {"type": "value_error", "loc": ["body", field], "msg": message}
+    return AppError("validation_error", "Request validation failed", 422, {"errors": [error]})
 
 
 def _out(device_type: DeviceType) -> DeviceTypeOut:
@@ -87,6 +122,9 @@ def _out(device_type: DeviceType) -> DeviceTypeOut:
         description=device_type.description,
         decoder=device_type.decoder,
         channels=_channels_adapter.validate_python(device_type.channels),
+        alarm_rules=_rules_adapter.validate_python(device_type.alarm_rules),
+        reporting_interval_seconds=device_type.reporting_interval_seconds,
+        stale_after_seconds=device_type.stale_after_seconds,
         created_at=device_type.created_at,
         updated_at=device_type.updated_at,
     )
@@ -134,6 +172,9 @@ async def create_device_type(
         description=body.description,
         decoder=body.decoder,
         channels=_dump(body.channels),
+        alarm_rules=_dump_rules(body.alarm_rules),
+        reporting_interval_seconds=body.reporting_interval_seconds,
+        stale_after_seconds=body.stale_after_seconds,
     )
     db.add(device_type)
     await _flush(db)
@@ -162,8 +203,36 @@ async def get_device_type(
 async def update_device_type(
     device_type_id: UUID, body: DeviceTypeUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
-    lock: Literal["update"] | None = "update" if body.channels is not None else None
+    # Rules are checked against the channels this PATCH leaves behind, so the stored rules are
+    # re-checked when only the channels change; the channels are read under the lock for that.
+    needs_lock = body.channels is not None or body.alarm_rules is not None
+    lock: Literal["update"] | None = "update" if needs_lock else None
     device_type = await load_device_type(db, device_type_id, lock=lock)
+    channels = body.channels or _channels_adapter.validate_python(device_type.channels)
+    rules = (
+        body.alarm_rules
+        if body.alarm_rules is not None
+        else _rules_adapter.validate_python(device_type.alarm_rules)
+    )
+    if body.channels is not None or body.alarm_rules is not None:
+        try:
+            validate_rules(rules, channels)
+        except ValueError as exc:
+            raise _unprocessable(str(exc), "alarmRules") from None
+    interval = (
+        body.reporting_interval_seconds
+        if "reporting_interval_seconds" in body.model_fields_set
+        else device_type.reporting_interval_seconds
+    )
+    stale_after = (
+        body.stale_after_seconds
+        if "stale_after_seconds" in body.model_fields_set
+        else device_type.stale_after_seconds
+    )
+    try:
+        _check_silence(interval, stale_after)
+    except ValueError as exc:
+        raise _unprocessable(str(exc), "staleAfterSeconds") from None
     if body.name is not None:
         device_type.name = body.name
     if "description" in body.model_fields_set:
@@ -172,6 +241,10 @@ async def update_device_type(
         device_type.decoder = body.decoder
     if body.channels is not None:
         device_type.channels = _dump(body.channels)
+    if body.alarm_rules is not None:
+        device_type.alarm_rules = _dump_rules(body.alarm_rules)
+    device_type.reporting_interval_seconds = interval
+    device_type.stale_after_seconds = stale_after
     await _flush(db)
     if body.channels is not None:
         await resync_channels(db, device_type.id, body.channels)

@@ -9,6 +9,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from sentrel.db.session import tenant_session
+from sentrel.devices.routes_devices import load_device
+from sentrel.devices.routes_gateways import load_gateway
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
 from tests.factories import (
@@ -706,3 +709,64 @@ async def test_renaming_a_device_renames_its_self_reporting_gateway_only(
     gateway = (await client.get(f"{GATEWAYS}/{own['gatewayId']}", headers=h)).json()
     assert gateway["name"] == "Renamed"
     assert (await client.get(f"{GATEWAYS}/{shared.id}", headers=h)).json()["name"] == "Dock gateway"
+
+
+async def test_device_in_service_defaults_true_and_patches(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    zone = await make_zone(await make_site(acme))
+    device = await make_device(zone, await make_device_type(acme))
+    h = await _headers(acme)
+    assert (await client.get(f"{DEVICES}/{device.id}", headers=h)).json()["inService"] is True
+    r = await client.patch(f"{DEVICES}/{device.id}", json={"inService": False}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["inService"] is False
+    assert (await client.get(f"{DEVICES}/{device.id}", headers=h)).json()["inService"] is False
+    r = await client.patch(f"{DEVICES}/{device.id}", json={"inService": None}, headers=h)
+    assert r.status_code == 422
+    r = await client.patch(f"{DEVICES}/{device.id}", json={"inService": True}, headers=h)
+    assert r.json()["inService"] is True
+    listed = (await client.get(DEVICES, headers=h)).json()["items"]
+    assert listed[0]["inService"] is True
+
+
+async def test_device_update_lock_is_no_key_update(owner_engine: AsyncEngine) -> None:
+    """A device or gateway row locked for update does not block an insert that takes
+    FOR KEY SHARE on it through a composite foreign key (a channel, a device)."""
+    acme = await make_tenant("acme")
+    site = await make_site(acme)
+    zone = await make_zone(site)
+    device_type = await make_device_type(acme)
+    device = await make_device(zone, device_type)
+    gateway = await make_gateway(site)
+    async with tenant_session(acme.id) as db:
+        await load_device(db, device.id, lock="update")
+        await load_gateway(db, gateway.id, lock="update")
+        async with owner_engine.connect() as other:
+            await other.execute(text("select set_config('app.scope', 'system', false)"))
+            await asyncio.wait_for(
+                other.execute(
+                    text(
+                        "insert into channels (id, tenant_id, device_id, key, data_type) "
+                        "values (gen_random_uuid(), :t, :d, 'extra', 'number')"
+                    ),
+                    {"t": acme.id, "d": device.id},
+                ),
+                timeout=2,
+            )
+            await asyncio.wait_for(
+                other.execute(
+                    text(
+                        "insert into devices (id, tenant_id, zone_id, gateway_id, "
+                        "device_type_id, external_id, name) values (gen_random_uuid(), :t, "
+                        ":z, :g, :ty, 'other', 'Other')"
+                    ),
+                    {
+                        "t": acme.id,
+                        "z": zone.id,
+                        "g": gateway.id,
+                        "ty": device_type.id,
+                    },
+                ),
+                timeout=2,
+            )
+            await other.rollback()

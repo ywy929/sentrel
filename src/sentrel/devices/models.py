@@ -3,6 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -90,6 +91,7 @@ class Device(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     device_type_id: Mapped[UUID] = mapped_column(index=True)
     external_id: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
+    in_service: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 
 class Channel(IdMixin, Base):
