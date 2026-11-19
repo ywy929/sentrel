@@ -13,16 +13,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
-from sqlalchemy import select
 
 from sentrel.broker.credentials import secret_matches
+from sentrel.broker.gateways import find_live_broker_gateway
 from sentrel.broker.topics import FORWARDER_CLIENT_PREFIX, FORWARDER_USERNAME
 from sentrel.db.session import system_session
-from sentrel.devices.models import Gateway
-from sentrel.hierarchy.models import Site
 from sentrel.internal.auth import require_caller
 from sentrel.settings import Settings
-from sentrel.tenancy.models import Tenant
 
 router = APIRouter(
     prefix="/internal/broker",
@@ -55,22 +52,9 @@ async def _gateway_allowed(body: AuthRequest) -> bool:
     except ValueError:
         return False
     async with system_session() as db:
-        stored = (
-            await db.execute(
-                select(Gateway.broker_secret_hash)
-                .join(Site, Site.id == Gateway.site_id)
-                .join(Tenant, Tenant.id == Gateway.tenant_id)
-                .where(
-                    Gateway.id == gateway_id,
-                    Gateway.transport == "broker",
-                    Gateway.deleted_at.is_(None),
-                    Site.deleted_at.is_(None),
-                    Tenant.deleted_at.is_(None),
-                )
-            )
-        ).first()
-    found = stored is not None
-    matched = secret_matches(body.password, stored[0] if stored is not None else None)
+        gateway = await find_live_broker_gateway(db, gateway_id)
+    found = gateway is not None
+    matched = secret_matches(body.password, gateway.broker_secret_hash if gateway else None)
     return found and matched and body.clientid == body.username and str(gateway_id) == body.username
 
 

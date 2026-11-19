@@ -22,6 +22,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import DataType
 from sentrel.devices.models import Channel, Device
 from sentrel.telemetry.partitions import ensure_months, month_of
@@ -108,9 +109,19 @@ async def ingest_samples(
     not have touched ``telemetry`` earlier in its transaction (no earlier read, no earlier
     call to this function): a lock it holds on the parent would block partition creation,
     which then fails with ``503 telemetry_busy`` after ``partitions.LOCK_TIMEOUT_MS``.
+
+    The device's type row is read ``FOR SHARE`` first and stays locked until ``db`` commits.
+    A type change holds that row ``FOR UPDATE`` while it resyncs channels and deletes stale
+    latest values, so it waits for in-flight ingests (and they for it) at the type row,
+    rather than the two locking latest rows in opposite orders and deadlocking.
     """
     if now.tzinfo is None:
         raise ValueError("now must carry a time zone")
+    await db.execute(
+        select(DeviceType.id)
+        .where(DeviceType.id == device.device_type_id)
+        .with_for_update(read=True)
+    )
     channel_rows = await db.execute(
         select(Channel.key, Channel.data_type).where(Channel.device_id == device.id)
     )

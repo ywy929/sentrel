@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sentrel.broker.routes_auth import router as broker_auth_router
+from sentrel.broker.routes_push import router as broker_push_router
 from sentrel.catalogue.routes_device_types import router as device_types_router
 from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
@@ -155,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(telemetry_router, prefix="/api/v1")
 
     app.include_router(broker_auth_router)
+    app.include_router(broker_push_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

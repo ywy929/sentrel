@@ -253,3 +253,70 @@ async def test_changed_data_type_or_dropped_key_clears_latest_value(
     r = await client.get(f"{DEVICES}/{device.id}/telemetry/latest", headers=h)
     values = {x["key"]: x["value"] for x in r.json()["readings"]}
     assert values == {"air.humidity": 40.0, "air.temperature": None, "door.open": None}
+
+
+async def test_type_change_waits_for_ingest_instead_of_deadlocking(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    """An ingest share-locks the device's type before it reads channels or writes latest
+    values. A type change holds the type FOR UPDATE while it deletes stale latest values, so
+    it must wait at the type lock, before touching any latest row: the two can then never
+    lock latest rows in opposite orders."""
+    acme, zone, device_type, h = await _setup()
+    device = await make_device(zone, device_type)
+    readings = {"air.temperature": 21.5, "air.humidity": 40}
+    earlier = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=2)
+    async with tenant_session(acme.id) as db:
+        await ingest_samples(db, device=device, samples=[Sample(earlier, readings)], now=earlier)
+    kept = [c for c in DEFAULT_CHANNELS if c["key"] != "air.humidity"]
+
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with tenant_session(acme.id) as ingest:
+            ingest_pid = (await ingest.execute(text("select pg_backend_pid()"))).scalar_one()
+            later = earlier + timedelta(minutes=1)
+            result = await ingest_samples(
+                ingest, device=device, samples=[Sample(later, readings)], now=later
+            )
+            assert result.accepted == 2  # both keys' latest rows are now locked by this ingest
+            request = asyncio.create_task(
+                client.patch(f"{TYPES}/{device_type.id}", json={"channels": kept}, headers=h)
+            )
+            async with asyncio.timeout(TIMEOUT):
+                while True:
+                    blocked = await owner_conn.execute(
+                        text(
+                            "select pid from pg_stat_activity "
+                            "where :holder = any(pg_blocking_pids(pid))"
+                        ),
+                        {"holder": ingest_pid},
+                    )
+                    waiting = blocked.scalars().all()
+                    if waiting:
+                        break
+                    assert not request.done(), "the type change did not wait for the ingest"
+                    await asyncio.sleep(0.01)
+            # Query text of another role is hidden, so read the waiter's locks instead: it
+            # waits on the type row and has not yet touched any latest value.
+            [waiter] = waiting
+            locks = await owner_conn.execute(
+                text(
+                    "select locktype, relation::regclass::text as relation from pg_locks "
+                    "where pid = :pid and relation is not null"
+                ),
+                {"pid": waiter},
+            )
+            held = {(r.locktype, r.relation) for r in locks}
+            assert ("tuple", "device_types") in held, held
+            assert not any(relation.startswith("telemetry") for _, relation in held), held
+        response = await asyncio.wait_for(request, timeout=TIMEOUT)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+    assert response.status_code == 200, response.text
+    latest = await owner_conn.execute(
+        text("select channel_key from telemetry_latest where device_id = :d order by 1"),
+        {"d": device.id},
+    )
+    assert list(latest.scalars()) == ["air.temperature"]

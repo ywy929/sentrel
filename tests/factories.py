@@ -103,10 +103,11 @@ async def make_device_type(
     tenant: Tenant,
     name: str = "Room sensor",
     channels: list[dict[str, object]] = DEFAULT_CHANNELS,
+    decoder: str = "passthrough",
 ) -> DeviceType:
     async with system_session() as s:
         device_type = DeviceType(
-            tenant_id=tenant.id, name=name, decoder="passthrough", channels=list(channels)
+            tenant_id=tenant.id, name=name, decoder=decoder, channels=list(channels)
         )
         s.add(device_type)
     return device_type
