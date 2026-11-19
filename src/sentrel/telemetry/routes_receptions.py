@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime
 from sqlalchemy import select, tuple_
 
-from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor
+from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.routes_gateways import load_gateway
 from sentrel.errors import BadRequest
 from sentrel.identity.deps import TenantDb, require
@@ -103,9 +103,9 @@ async def list_receptions(
     cursor: Annotated[str | None, Query()] = None,
 ) -> Page[ReceptionOut]:
     gateway = await load_gateway(db, gateway_id)
-    end = to if to is not None else datetime.now(UTC)
+    end = utc_instant(to) if to is not None else datetime.now(UTC)
     try:
-        start = from_ if from_ is not None else end - DEFAULT_RANGE
+        start = utc_instant(from_) if from_ is not None else end - DEFAULT_RANGE
     except OverflowError:
         raise BadRequest("invalid_range", "to is too early") from None
     if start >= end:

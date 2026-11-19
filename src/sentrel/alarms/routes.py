@@ -25,7 +25,7 @@ from pydantic import AwareDatetime, Field
 from sqlalchemy import Select, func, join, select, tuple_
 
 from sentrel.alarms.models import SEVERITIES, Alarm
-from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor
+from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.models import Device, Gateway
 from sentrel.errors import AppError, Conflict, NotFound
 from sentrel.hierarchy.models import Zone
@@ -224,9 +224,9 @@ async def list_alarms(
     if site_id is not None:
         stmt = stmt.where(_SITE_ID == site_id)
     if from_ is not None:
-        stmt = stmt.where(Alarm.raised_at >= from_)
+        stmt = stmt.where(Alarm.raised_at >= utc_instant(from_))
     if to is not None:
-        stmt = stmt.where(Alarm.raised_at < to)
+        stmt = stmt.where(Alarm.raised_at < utc_instant(to))
     if cursor is not None:
         stmt = stmt.where(tuple_(Alarm.raised_at, Alarm.id) < tuple_(*_decode(cursor)))
     stmt = stmt.order_by(Alarm.raised_at.desc(), Alarm.id.desc()).limit(limit + 1)

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import httpx
+import pytest
 
 from sentrel.db.session import tenant_session
 from sentrel.devices.models import Gateway
@@ -183,3 +184,14 @@ async def test_receptions_range_at_the_datetime_floor_is_400(client: httpx.Async
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_range"
+
+
+@pytest.mark.parametrize("name", ["from", "to"])
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+async def test_extreme_range_bounds_are_400(
+    client: httpx.AsyncClient, name: str, value: str
+) -> None:
+    _, gateway, headers = await _setup()
+    r = await client.get(_url(gateway.id, f"?{name}={quote(value, safe='')}"), headers=headers)
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "invalid_range"

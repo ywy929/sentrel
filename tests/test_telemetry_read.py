@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -304,3 +305,16 @@ async def test_latest_orders_channels_by_codepoint_whatever_the_collation(
         await owner_conn.execute(
             text('alter table channels alter column key type text collate "default"')
         )
+
+
+@pytest.mark.parametrize("name", ["from", "to"])
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+async def test_history_extreme_range_bounds_are_400(
+    client: httpx.AsyncClient, name: str, value: str
+) -> None:
+    _, device, headers = await _setup()
+    other = f"&to={_q(_now())}" if name == "from" else f"&from={_q(_now() - timedelta(hours=1))}"
+    url = f"{DEVICES}/{device.id}/telemetry?key=air.temperature&{name}={quote(value, safe='')}"
+    r = await client.get(url + other, headers=headers)
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "invalid_range"

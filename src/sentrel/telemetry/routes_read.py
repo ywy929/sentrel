@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.catalogue.spec import DataType
-from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor
+from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.models import Channel, Device
 from sentrel.devices.routes_devices import load_device
 from sentrel.errors import BadRequest, NotFound
@@ -127,7 +127,8 @@ async def device_history(
     ).one_or_none()
     if channel is None:
         raise NotFound("Channel not found")
-    end = to if to is not None else datetime.now(UTC)
+    end = utc_instant(to) if to is not None else datetime.now(UTC)
+    from_ = utc_instant(from_)
     if from_ >= end:
         raise BadRequest("invalid_range", "from must be before to")
     if end - from_ > MAX_RANGE:

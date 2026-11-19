@@ -533,3 +533,14 @@ async def test_list_rejects_bad_filters(client: httpx.AsyncClient, bad: str) -> 
     e = await _env()
     r = await client.get(f"{URL}?{bad}", headers=e.viewer)
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("name", ["from", "to"])
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+async def test_extreme_range_bounds_are_400(
+    client: httpx.AsyncClient, name: str, value: str
+) -> None:
+    e = await _env()
+    r = await client.get(URL, params={name: value}, headers=e.viewer)
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "invalid_range"
