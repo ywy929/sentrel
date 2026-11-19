@@ -20,6 +20,9 @@ from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
 GatewayKind = Literal["physical", "vendor_cloud", "self_reporting"]
 Transport = Literal["broker", "vendor_api"]
 
+EXTERNAL_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+"""What a device calls itself: 1 to 100 characters, case-sensitive, no spaces."""
+
 
 class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     """What a device reports through. Keyed on ``tenant_id`` for RLS."""
@@ -48,6 +51,11 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     transport: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     hardware_id: Mapped[str | None] = mapped_column(Text, default=None)
+    # sha256 of the gateway's broker secret; the secret itself is shown once and never stored.
+    broker_secret_hash: Mapped[str | None] = mapped_column(Text, default=None)
+    broker_secret_issued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
 
 
 class Device(IdMixin, TimestampMixin, SoftDeleteMixin, Base):

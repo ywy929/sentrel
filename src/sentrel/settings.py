@@ -5,6 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Local-development defaults; identical to the values in .env.example.
 DEV_JWT_SECRET = "local-development-secret-change-me-0123456789"
+DEV_FORWARDER_SECRET = "local-development-forwarder-secret-0123456789"
+DEV_BROKER_AUTH_SECRET = "local-development-broker-auth-secret-0123456789"
+DEV_SCHEDULER_SECRET = "local-development-scheduler-secret-0123456789"
 MIN_SECRET_LENGTH = 32
 
 
@@ -18,9 +21,15 @@ class Settings(BaseSettings):
     jwt_secret: str = DEV_JWT_SECRET
     access_token_minutes: int = 60
     env: str = "local"
+    forwarder_secret: str = DEV_FORWARDER_SECRET
+    broker_auth_secret: str = DEV_BROKER_AUTH_SECRET
+    scheduler_secret: str = DEV_SCHEDULER_SECRET
+    api_url: str = "http://localhost:8000"
+    broker_url: str = "mqtt://localhost:1883"
+    dead_letter_path: str = "var/dead-letter.jsonl"
 
     @model_validator(mode="after")
-    def _reject_weak_secret_outside_local(self) -> Self:
+    def _reject_weak_secrets_outside_local(self) -> Self:
         if self.env != "local" and (
             len(self.jwt_secret) < MIN_SECRET_LENGTH or self.jwt_secret == DEV_JWT_SECRET
         ):
@@ -28,4 +37,20 @@ class Settings(BaseSettings):
                 f"jwt_secret must be at least {MIN_SECRET_LENGTH} characters and not the "
                 "development default when env is not 'local'"
             )
+        internal = {
+            "forwarder_secret": (self.forwarder_secret, DEV_FORWARDER_SECRET),
+            "broker_auth_secret": (self.broker_auth_secret, DEV_BROKER_AUTH_SECRET),
+            "scheduler_secret": (self.scheduler_secret, DEV_SCHEDULER_SECRET),
+        }
+        if self.env != "local":
+            for name, (value, default) in internal.items():
+                if len(value) < MIN_SECRET_LENGTH or value == default:
+                    raise ValueError(
+                        f"{name} must be at least {MIN_SECRET_LENGTH} characters and not the "
+                        "development default when env is not 'local'"
+                    )
+            if len({value for value, _ in internal.values()}) != len(internal):
+                raise ValueError(
+                    "forwarder_secret, broker_auth_secret and scheduler_secret must all differ"
+                )
         return self

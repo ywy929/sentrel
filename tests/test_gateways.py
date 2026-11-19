@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
-from tests.conftest import auth_headers
+from tests.conftest import TEST_BROKER_AUTH_SECRET, auth_headers
 from tests.factories import make_gateway, make_site, make_tenant, make_user
 
 SITES = "/api/v1/sites"
@@ -294,3 +294,78 @@ async def test_renaming_a_self_reporting_gateway_is_400(client: httpx.AsyncClien
     assert error["code"] == "self_reporting_gateway"
     assert "device" in error["message"]
     assert (await client.get(f"{GATEWAYS}/{gateway.id}", headers=h)).json()["name"] == "Sensor 1"
+
+
+async def test_issue_credentials_returns_secret_once(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme))
+    h = await _headers(acme)
+    before = await client.get(f"{GATEWAYS}/{gateway.id}", headers=h)
+    assert before.json()["brokerCredentialsIssuedAt"] is None
+    issued = await client.post(f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=h)
+    assert issued.status_code == 201
+    body = issued.json()
+    assert body["username"] == str(gateway.id)
+    assert body["password"].startswith("gk_") and len(body["password"]) == 46
+    assert body["topic"] == f"sentrel/gw/{gateway.id}/up/{{externalId}}"
+    shown = await client.get(f"{GATEWAYS}/{gateway.id}", headers=h)
+    assert shown.json()["brokerCredentialsIssuedAt"] == body["issuedAt"]
+    assert body["password"] not in shown.text
+    assert "brokerSecretHash" not in shown.json()
+
+
+async def test_reissue_invalidates_old_secret(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme))
+    h = await _headers(acme)
+    first = (await client.post(f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=h)).json()
+    second = (await client.post(f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=h)).json()
+    assert first["password"] != second["password"]
+    broker = {"Authorization": f"Bearer {TEST_BROKER_AUTH_SECRET}"}
+
+    async def result(password: str) -> str:
+        body = {"username": str(gateway.id), "password": password, "clientid": str(gateway.id)}
+        response = await client.post("/internal/broker/authenticate", json=body, headers=broker)
+        return str(response.json()["result"])
+
+    assert await result(first["password"]) == "deny"
+    assert await result(second["password"]) == "allow"
+
+
+async def test_vendor_cloud_gateway_refused(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme), kind="vendor_cloud")
+    response = await client.post(
+        f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=await _headers(acme)
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "not_broker_gateway"
+
+
+async def test_self_reporting_gateway_can_get_credentials(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme), kind="self_reporting")
+    response = await client.post(
+        f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=await _headers(acme)
+    )
+    assert response.status_code == 201
+
+
+async def test_other_tenant_gateway_404(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme))
+    other = await make_tenant("borealis")
+    response = await client.post(
+        f"{GATEWAYS}/{gateway.id}/broker-credentials", headers=await _headers(other)
+    )
+    assert response.status_code == 404
+
+
+async def test_issue_requires_hierarchy_write(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    gateway = await make_gateway(await make_site(acme))
+    response = await client.post(
+        f"{GATEWAYS}/{gateway.id}/broker-credentials",
+        headers=await _headers(acme, "viewer"),
+    )
+    assert response.status_code == 403

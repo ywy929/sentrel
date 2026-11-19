@@ -17,7 +17,7 @@ from sentrel.catalogue.routes_device_types import load_device_type
 from sentrel.catalogue.spec import ChannelSpec, DataType
 from sentrel.devices.cascade import soft_delete_devices
 from sentrel.devices.channels import create_channels
-from sentrel.devices.models import Channel, Device, Gateway
+from sentrel.devices.models import EXTERNAL_ID_PATTERN, Channel, Device, Gateway
 from sentrel.devices.routes_gateways import load_gateway
 from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
@@ -36,7 +36,7 @@ WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 _EXTERNAL_ID_UNIQUE = "uq_devices_tenant_id_external_id_live"
 _specs_adapter: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
 
-ExternalId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")]
+ExternalId = Annotated[str, StringConstraints(pattern=EXTERNAL_ID_PATTERN)]
 """What the device calls itself: 1 to 100 characters, case-sensitive, no spaces."""
 
 

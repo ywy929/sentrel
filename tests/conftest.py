@@ -40,6 +40,9 @@ SUPERUSER = "postgres"
 OWNER = ("sentrel_owner", "sentrel_owner")
 APP_ROLE = ("sentrel_app", "sentrel_app")
 TEST_JWT_SECRET = "test-secret-0123456789-0123456789-0123456789"
+TEST_FORWARDER_SECRET = "test-forwarder-secret-0123456789-abcdef"
+TEST_BROKER_AUTH_SECRET = "test-broker-auth-secret-0123456789-abcd"
+TEST_SCHEDULER_SECRET = "test-scheduler-secret-0123456789-abcde"
 
 
 def _clear_sentrel_env() -> None:
@@ -116,6 +119,9 @@ def test_settings(database: Database) -> Settings:
         migration_database_url=database.url(OWNER),
         env="test",
         jwt_secret=TEST_JWT_SECRET,
+        forwarder_secret=TEST_FORWARDER_SECRET,
+        broker_auth_secret=TEST_BROKER_AUTH_SECRET,
+        scheduler_secret=TEST_SCHEDULER_SECRET,
     )
 
 
@@ -214,7 +220,14 @@ def auth_headers(user: User, tenant: Tenant | None = None) -> dict[str, str]:
 
     Signed with the test secret, so the ``app`` fixture accepts it.
     """
-    settings = Settings(_env_file=None, env="test", jwt_secret=TEST_JWT_SECRET)
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        jwt_secret=TEST_JWT_SECRET,
+        forwarder_secret=TEST_FORWARDER_SECRET,
+        broker_auth_secret=TEST_BROKER_AUTH_SECRET,
+        scheduler_secret=TEST_SCHEDULER_SECRET,
+    )
     token, _ = issue_access_token(
         user_id=user.id, tenant_id=tenant.id if tenant is not None else None, settings=settings
     )

@@ -28,7 +28,7 @@ TENANT_HEADER = "X-Sentrel-Tenant"
 _NO_KEY_HASH = hash_key("sk_00000000_" + "0" * 43)
 
 
-def _bearer_credential(request: Request) -> str:
+def bearer_credential(request: Request) -> str:
     header = request.headers.get("authorization")
     if header is None:
         raise Unauthenticated()
@@ -126,7 +126,7 @@ async def current_principal(request: Request) -> Principal:
     The lookups run in one short, read-only system-scope transaction, separate from the
     handler's own session. ``X-Sentrel-Tenant`` is honoured only for platform admins.
     """
-    credential = _bearer_credential(request)
+    credential = bearer_credential(request)
     if credential.startswith(KEY_MARKER):
         async with system_session() as db:
             return await _service_principal(db, credential)

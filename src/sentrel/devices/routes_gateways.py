@@ -10,6 +10,8 @@ from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.broker.credentials import issue_secret
+from sentrel.broker.topics import uplink_topic
 from sentrel.devices.models import Device, Gateway, GatewayKind, Transport
 from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site
@@ -64,12 +66,23 @@ class GatewayOut(CamelModel):
     transport: Transport
     name: str
     hardware_id: str | None
+    broker_credentials_issued_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
 
 def _out(gateway: Gateway) -> GatewayOut:
-    return GatewayOut.model_validate(gateway, from_attributes=True)
+    return GatewayOut(
+        id=gateway.id,
+        site_id=gateway.site_id,
+        kind=gateway.kind,
+        transport=gateway.transport,
+        name=gateway.name,
+        hardware_id=gateway.hardware_id,
+        broker_credentials_issued_at=gateway.broker_secret_issued_at,
+        created_at=gateway.created_at,
+        updated_at=gateway.updated_at,
+    )
 
 
 async def load_gateway(
@@ -175,3 +188,40 @@ async def delete_gateway(gateway_id: UUID, principal: WriteHierarchy, db: Tenant
     gateway.deleted_at = datetime.now(UTC)
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class BrokerCredentials(CamelModel):
+    username: str
+    password: str
+    topic: str
+    issued_at: datetime
+
+
+@router.post(
+    "/gateways/{gateway_id}/broker-credentials",
+    status_code=status.HTTP_201_CREATED,
+    response_model=BrokerCredentials,
+)
+async def issue_broker_credentials(
+    gateway_id: UUID, principal: WriteHierarchy, db: TenantDb
+) -> BrokerCredentials:
+    """A new broker secret for the gateway, shown once; it replaces any earlier one.
+
+    Works for self_reporting gateways too, which are otherwise read-only.
+    """
+    gateway = await load_gateway(db, gateway_id, lock="update")
+    if gateway.transport != "broker":
+        raise BadRequest(
+            "not_broker_gateway", "Only gateways on the broker transport have broker credentials"
+        )
+    secret, secret_hash = issue_secret()
+    issued_at = datetime.now(UTC)
+    gateway.broker_secret_hash = secret_hash
+    gateway.broker_secret_issued_at = issued_at
+    await db.flush()
+    return BrokerCredentials(
+        username=str(gateway.id),
+        password=secret,
+        topic=uplink_topic(gateway.id, "{externalId}"),
+        issued_at=issued_at,
+    )

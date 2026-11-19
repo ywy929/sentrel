@@ -41,7 +41,9 @@ async def tenant_session(tenant_id: UUID) -> AsyncIterator[AsyncSession]:
 async def system_session() -> AsyncIterator[AsyncSession]:
     """One transaction that sees every tenant's rows.
 
-    Only for the identity module, the CLI, and tenant administration.
+    Only for the identity module, the CLI, tenant administration, and the broker
+    authentication route (the connecting client has no tenant yet; finding the gateway's
+    tenant is the point of the lookup).
     """
     async with _transaction() as session:
         await session.execute(_SYSTEM_CONTEXT)
