@@ -65,6 +65,8 @@ $fn$
 # pg_inherits) whose upper bound is at or before the cutoff, read as midnight UTC. The bound
 # is read back from the catalogue, not the name; its text carries an explicit offset, so the
 # session time zone cannot shift the comparison. Returns the dropped names, oldest first.
+# The app role can call it, so the cutoff is clamped to the server's UTC date minus the
+# retention: no argument can drop a month that is still inside the retention window.
 DROP_PARTITIONS = """
 CREATE FUNCTION sentrel_drop_reception_partitions(cutoff date) RETURNS SETOF text
 LANGUAGE plpgsql
@@ -74,6 +76,9 @@ AS $fn$
 DECLARE
     child record;
     upper_bound timestamptz;
+    effective_cutoff date := LEAST(
+        cutoff, (now() AT TIME ZONE 'UTC')::date - __RETENTION_DAYS__
+    );
 BEGIN
     PERFORM pg_advisory_xact_lock(__LOCK_KEY__);
     FOR child IN
@@ -86,7 +91,7 @@ BEGIN
     LOOP
         CONTINUE WHEN child.upper IS NULL;
         upper_bound := child.upper::timestamptz;
-        IF upper_bound <= (cutoff::timestamp AT TIME ZONE 'UTC') THEN
+        IF upper_bound <= (effective_cutoff::timestamp AT TIME ZONE 'UTC') THEN
             EXECUTE format('DROP TABLE public.%I', child.name);
             RETURN NEXT child.name;
         END IF;
@@ -95,6 +100,9 @@ BEGIN
 END;
 $fn$
 """
+
+# Matches partitions.RECEPTION_RETENTION; the drop function never goes below it.
+RETENTION_DAYS = 90
 
 CURRENT_MONTH = "date_trunc('month', now() AT TIME ZONE 'UTC')::date"
 
@@ -155,6 +163,7 @@ def upgrade() -> None:
             .replace("__POLICY_NAME__", POLICY_NAME)
             .replace("__APP_ROLE__", APP_ROLE)
             .replace("__LOCK_KEY__", LOCK_KEY)
+            .replace("__RETENTION_DAYS__", str(RETENTION_DAYS))
         )
     for signature in (
         "sentrel_ensure_reception_partition(date)",

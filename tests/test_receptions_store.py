@@ -229,3 +229,29 @@ async def test_ensure_months_keys_the_cache_by_table(owner_conn: AsyncConnection
 
 def test_retention_is_ninety_days() -> None:
     assert timedelta(days=90) == partitions.RECEPTION_RETENTION
+
+
+async def test_drop_function_clamps_a_future_cutoff_to_the_retention_window(
+    app_engine: AsyncEngine, owner_conn: AsyncConnection
+) -> None:
+    """The app role may call the function directly; no cutoff it passes can drop a month that
+    is still inside the retention window, current month included."""
+    server_today = await owner_conn.scalar(text("select (now() at time zone 'UTC')::date"))
+    assert isinstance(server_today, date)
+    current = server_today.replace(day=1)
+    following = partitions.next_month(current)
+    await partitions.ensure_months({current, following}, "receptions")
+    kept_from = server_today - partitions.RECEPTION_RETENTION
+
+    async with app_engine.begin() as conn:
+        dropped = (
+            await conn.scalars(
+                text("select name from sentrel_drop_reception_partitions('9999-01-01') as name")
+            )
+        ).all()
+
+    for name in dropped:
+        month = date(int(name[12:16]), int(name[17:19]), 1)
+        assert partitions.next_month(month) <= kept_from, f"{name} is inside retention"
+    assert await _exists(owner_conn, _name(current))
+    assert await _exists(owner_conn, _name(following))
