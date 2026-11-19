@@ -45,7 +45,9 @@ async def system_session() -> AsyncIterator[AsyncSession]:
     authentication route (the connecting client has no tenant yet; finding the gateway's
     tenant is the point of the lookup), and the broker push route's gateway lookup (a
     message names only its gateway; the tenant session for everything else is opened with
-    the tenant that lookup finds).
+    the tenant that lookup finds), and the alarm sweep's list of live tenants (it runs for
+    every tenant and no request names one; each tenant is then swept in its own tenant
+    sessions).
     """
     async with _transaction() as session:
         await session.execute(_SYSTEM_CONTEXT)

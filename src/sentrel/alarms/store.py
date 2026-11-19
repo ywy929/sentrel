@@ -1,4 +1,4 @@
-"""Alarm transitions: lock a target, raise or touch an alarm, clear open alarms.
+"""Alarm transitions: lock a target, raise or touch an alarm, clear open alarms, unshelve.
 
 Every function takes the caller's tenant session and never commits.
 
@@ -200,3 +200,18 @@ async def clear_for_targets(
         .returning(Alarm.id)
     )
     return len(result.all())
+
+
+def unshelve(alarm: Alarm) -> None:
+    """Return a shelved alarm (a row the caller holds ``FOR UPDATE``) to its prior status.
+
+    The prior status is ``acknowledged`` when an acknowledgement time survives, else
+    ``active``; the shelving fields are emptied. Used by a person's unshelve and by the
+    sweep when ``shelved_until`` has passed.
+    """
+    if alarm.status != "shelved":
+        raise ValueError("the alarm is not shelved")
+    alarm.status = "acknowledged" if alarm.acknowledged_at is not None else "active"
+    alarm.shelved_at = None
+    alarm.shelved_until = None
+    alarm.shelved_by = None

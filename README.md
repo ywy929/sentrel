@@ -209,7 +209,7 @@ docker compose up -d db broker
 uv run sentrel db upgrade
 uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-log   # the API
 uv run sentrel forwarder
-uv run sentrel scheduler            # partition maintenance, every 6 hours
+uv run sentrel scheduler            # partition maintenance every 6 hours, alarm sweep every minute
 SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --simulator-config var/simulator.json
 uv run sentrel simulate --config var/simulator.json            # a tick every 5 s; Ctrl-C stops
 uv run sentrel simulate --config var/simulator.json --once     # or a single tick

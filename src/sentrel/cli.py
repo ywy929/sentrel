@@ -192,14 +192,30 @@ def seed(
 
 @app.command("scheduler")
 def scheduler(
-    once: Annotated[bool, typer.Option(help="Run the jobs once and exit.")] = False,
-    interval: Annotated[
-        float, typer.Option(min=1, help="Seconds between runs.")
-    ] = scheduler_process.DEFAULT_INTERVAL_S,
+    once: Annotated[bool, typer.Option(help="Run each job once and exit.")] = False,
+    maintenance_interval: Annotated[
+        float,
+        typer.Option(
+            "--maintenance-interval",
+            "--interval",
+            min=1,
+            help="Seconds between partition maintenance runs (--interval is an alias).",
+        ),
+    ] = scheduler_process.DEFAULT_MAINTENANCE_INTERVAL_S,
+    sweep_interval: Annotated[
+        float, typer.Option(min=1, help="Seconds between alarm sweeps.")
+    ] = scheduler_process.DEFAULT_SWEEP_INTERVAL_S,
 ) -> None:
-    """Call the API's partition maintenance now and then every interval."""
+    """Call the API's partition maintenance and alarm sweep now, then each on its interval."""
     try:
-        ok = asyncio.run(scheduler_process.run(Settings(), once=once, interval_s=interval))
+        ok = asyncio.run(
+            scheduler_process.run(
+                Settings(),
+                once=once,
+                maintenance_interval_s=maintenance_interval,
+                sweep_interval_s=sweep_interval,
+            )
+        )
     except KeyboardInterrupt:
         return
     if not ok:

@@ -65,46 +65,104 @@ def _settings(app: ASGIApp) -> Settings:
     return settings
 
 
-async def test_scheduler_once_calls_maintenance(app: ASGIApp) -> None:
+class _Clock:
+    """A fake monotonic clock that the fake sleep advances."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+async def test_scheduler_once_calls_both_jobs(app: ASGIApp) -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json={"ensured": ["telemetry:2026-11"], "dropped": []})
+        return httpx.Response(200, json={})
 
-    sleeps: list[float] = []
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-
+    clock = _Clock()
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        await scheduler.run(_settings(app), once=True, client=http, sleep=fake_sleep)
-    assert len(seen) == 1
-    assert seen[0].method == "POST"
-    assert seen[0].url.path == "/internal/maintenance/partitions"
-    assert seen[0].headers["authorization"] == f"Bearer {TEST_SCHEDULER_SECRET}"
-    assert sleeps == []
+        ok = await scheduler.run(
+            _settings(app), once=True, client=http, sleep=clock.sleep, clock=clock
+        )
+    assert ok is True
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/internal/maintenance/partitions"),
+        ("POST", "/internal/alarms/sweep"),
+    ]
+    assert all(r.headers["authorization"] == f"Bearer {TEST_SCHEDULER_SECRET}" for r in seen)
+    assert clock.sleeps == []
 
 
-async def test_scheduler_survives_failure(app: ASGIApp) -> None:
-    calls = 0
+async def test_scheduler_once_reports_a_failed_job(app: ASGIApp) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/internal/alarms/sweep":
+            return httpx.Response(500, json={"error": {"code": "internal_error"}})
+        return httpx.Response(200, json={})
+
+    clock = _Clock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        ok = await scheduler.run(
+            _settings(app), once=True, client=http, sleep=clock.sleep, clock=clock
+        )
+    assert ok is False
+
+
+async def test_scheduler_runs_both_jobs_and_survives_one_failing(app: ASGIApp) -> None:
+    """Maintenance always fails, yet the sweep keeps its own cadence, and maintenance is
+    retried on its own interval (not every sweep)."""
+    calls: list[tuple[str, float]] = []
+    clock = _Clock()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
+        calls.append((request.url.path, clock.now - 1000.0))
+        if request.url.path == "/internal/maintenance/partitions":
             return httpx.Response(500, json={"error": {"code": "internal_error"}})
-        return httpx.Response(200, json={"ensured": [], "dropped": []})
+        return httpx.Response(200, json={"raised": 0})
 
-    sleeps: list[float] = []
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
+    async def sleep(seconds: float) -> None:
+        await clock.sleep(seconds)
+        if clock.now - 1000.0 > 250:
             raise _Stop
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         with pytest.raises(_Stop):
-            await scheduler.run(_settings(app), interval_s=5, client=http, sleep=fake_sleep)
-    assert calls == 2
-    assert sleeps == [5, 5]
+            await scheduler.run(
+                _settings(app),
+                maintenance_interval_s=100,
+                sweep_interval_s=60,
+                client=http,
+                sleep=sleep,
+                clock=clock,
+            )
+    maintenance = [t for path, t in calls if path == "/internal/maintenance/partitions"]
+    sweeps = [t for path, t in calls if path == "/internal/alarms/sweep"]
+    assert maintenance == [0, 100, 200]
+    assert sweeps == [0, 60, 120, 180, 240]
+    assert clock.sleeps == [60, 40, 20, 60, 20, 40, 60]
+
+
+async def test_scheduler_survives_a_raising_job(app: ASGIApp) -> None:
+    """A transport error (not an HTTP status) in one job is logged, and the other job runs."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/internal/maintenance/partitions":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={})
+
+    clock = _Clock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        ok = await scheduler.run(
+            _settings(app), once=True, client=http, sleep=clock.sleep, clock=clock
+        )
+    assert ok is False
+    assert seen == ["/internal/maintenance/partitions", "/internal/alarms/sweep"]

@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, Field
 from sqlalchemy import Select, func, join, select, tuple_
 
+from sentrel.alarms import store
 from sentrel.alarms.models import SEVERITIES, Alarm
 from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.models import Device, Gateway
@@ -361,11 +362,7 @@ async def unshelve(
     alarm = await _lock(db, alarm_id)
     if alarm.status != "shelved":
         raise Conflict("alarm_not_shelved", "The alarm is not shelved")
-    # The status it had before: acknowledged if an acknowledgement time survives, else active.
-    alarm.status = "acknowledged" if alarm.acknowledged_at is not None else "active"
-    alarm.shelved_at = None
-    alarm.shelved_until = None
-    alarm.shelved_by = None
+    store.unshelve(alarm)
     _append_note(alarm, body.notes if body else None, principal, datetime.now(UTC))
     await db.flush()
     return await _load_out(db, alarm_id)
