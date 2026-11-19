@@ -4,6 +4,9 @@ For each uplink it builds a Pub/Sub-push-shaped envelope and POSTs it to the API
 Delivery is bounded: a ``5xx`` or transport error is retried on a short ladder, then the
 envelope goes to a dead-letter file. A ``4xx`` means misconfiguration and dead-letters at once.
 Messages are auto-acknowledged, so a crash mid-retry loses that one message.
+A refused subscription (a SUBACK reason code of 0x80 or more, such as not authorized after an
+ACL regression) raises ``aiomqtt.MqttError``, which sends the run loop through its logged
+reconnect-and-retry path rather than leaving a forwarder that is connected but deaf.
 """
 
 import asyncio
@@ -131,6 +134,19 @@ def _user_properties(message: aiomqtt.Message) -> dict[str, str]:
     return {str(k): str(v) for k, v in pairs}
 
 
+SUBACK_FAILURE = 0x80
+
+
+async def subscribe_uplinks(client: aiomqtt.Client) -> None:
+    """Subscribe to the shared uplink filter; raise ``aiomqtt.MqttError`` if the broker refuses."""
+    granted = await client.subscribe(SHARED_UPLINK_FILTER, qos=1)
+    codes = [code if isinstance(code, int) else code.value for code in granted]
+    if not codes or any(code >= SUBACK_FAILURE for code in codes):
+        logger.error("subscription to %s refused (reason codes %s)", SHARED_UPLINK_FILTER, codes)
+        raise aiomqtt.MqttError(f"subscription refused (reason codes {codes})")
+    logger.info("subscribed to %s", SHARED_UPLINK_FILTER)
+
+
 async def _consume(settings: Settings, forwarder: Forwarder) -> None:
     broker = urlparse(settings.broker_url)
     client = aiomqtt.Client(
@@ -142,8 +158,7 @@ async def _consume(settings: Settings, forwarder: Forwarder) -> None:
         protocol=aiomqtt.ProtocolVersion.V5,
     )
     async with client:
-        await client.subscribe(SHARED_UPLINK_FILTER, qos=1)
-        logger.info("subscribed to %s", SHARED_UPLINK_FILTER)
+        await subscribe_uplinks(client)
         async for message in client.messages:
             payload = message.payload
             try:

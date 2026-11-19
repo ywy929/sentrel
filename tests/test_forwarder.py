@@ -6,13 +6,16 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import aiomqtt
 import httpx
 import pytest
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.reasoncodes import ReasonCode
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
-from sentrel.broker.forwarder import RETRY_DELAYS, Forwarder, build_envelope
+from sentrel.broker.forwarder import RETRY_DELAYS, Forwarder, build_envelope, subscribe_uplinks
 from sentrel.broker.topics import uplink_topic
 from sentrel.telemetry.decoders import encode_coldroom_v1
 from tests.conftest import TEST_FORWARDER_SECRET
@@ -256,3 +259,28 @@ async def test_unexpected_client_exception_is_retried_and_dead_lettered(tmp_path
     assert await fwd.deliver(_envelope()) == "exhausted"
     [line] = dead.read_text().splitlines()
     assert "boom" in json.loads(line)["error"]
+
+
+class _FakeClient:
+    def __init__(self, granted: list[object]) -> None:
+        self._granted = granted
+
+    async def subscribe(self, topic: str, qos: int = 0) -> list[object]:
+        return self._granted
+
+
+async def test_subscribe_failure_code_raises_and_is_not_logged_as_subscribed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger="sentrel.forwarder")
+    client = _FakeClient([ReasonCode(PacketTypes.SUBACK, identifier=0x87)])  # not authorized
+    with pytest.raises(aiomqtt.MqttError):
+        await subscribe_uplinks(client)  # type: ignore[arg-type]
+    assert not any("subscribed to" in r.getMessage() for r in caplog.records)
+    assert any(r.levelname == "ERROR" for r in caplog.records)
+
+
+async def test_subscribe_success_codes_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="sentrel.forwarder")
+    await subscribe_uplinks(_FakeClient([ReasonCode(PacketTypes.SUBACK, identifier=1)]))  # type: ignore[arg-type]
+    assert any("subscribed to" in r.getMessage() for r in caplog.records)

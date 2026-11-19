@@ -286,15 +286,17 @@ For example `01 01 F8 C6 02 6F` is door open, -18.50 °C, 62.3 %.
 
 The push route answers `200` for every outcome the message itself decides (`stored`,
 `dropped`, `duplicate`), `401` only for a bad caller secret, and `5xx` only for a transient
-failure (database error, `503 telemetry_busy`). The forwarder retries a `5xx` or transport error
-(after 0.5, 1, 2 and 4 s) and nothing else; it writes what it could not deliver to a dead-letter
-file (`SENTREL_DEAD_LETTER_PATH`, default `var/dead-letter.jsonl`).
+failure (database error, `503 telemetry_busy`). The forwarder retries any response that is not a
+`2xx` or `4xx` (so `5xx` and `3xx`) and any transport or other client exception, after 0.5, 1, 2
+and 4 s (five attempts in all). A `4xx` means misconfiguration and goes straight to the
+dead-letter file, as does a message whose attempts run out (`SENTREL_DEAD_LETTER_PATH`, default
+`var/dead-letter.jsonl`).
 
 Each message for a known gateway is logged as a reception: `stored` with its counts, or
 `dropped` with a reason (`unknown_device`, `payload_too_large`, `decode_error`). Messages with an
 unusable envelope or an unknown gateway are dropped without a reception (there is no gateway to
-file them under). A message already logged (same message id) is a `duplicate` and changes
-nothing. Receptions are kept at least 90 days: the scheduler drops a whole month once its last
+file them under). A message already logged (same gateway, message id and `receivedAt`) is a `duplicate` and
+changes nothing. Receptions are kept at least 90 days: the scheduler drops a whole month once its last
 day is more than 90 days old. Reads cover at most 31 days per request (default: the last 24 h).
 
 ### Known limits
@@ -306,3 +308,9 @@ day is more than 90 days old. Reads cover at most 31 days per request (default: 
 - Delivery from the broker into the forwarder is at most once (messages are acknowledged on
   receipt, so a forwarder crash loses what it held); from the forwarder to the API it is at
   least once, ending in the dead-letter file. There is no replay tool for that file yet.
+- A message whose topic ends in something that is not a valid external id passes the broker's
+  ACL (`+` matches any level) but the forwarder skips it with a log warning, so it leaves no
+  reception row. The same holds for any topic that is not an uplink topic.
+- The forwarder delivers one message at a time. A slow or failing API holds the queue for up
+  to five attempts, with backoff, per message. The incoming queue is unbounded and is lost if
+  the forwarder stops.
