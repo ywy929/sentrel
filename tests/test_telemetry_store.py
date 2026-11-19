@@ -462,12 +462,14 @@ async def test_app_startup_ensures_current_and_next_month(test_settings: Any) ->
     async with app.router.lifespan_context(app):
         assert partitions.is_ensured(current)
         assert partitions.is_ensured(following)
+        assert partitions.is_ensured(current, "receptions")
+        assert partitions.is_ensured(following, "receptions")
 
 
 async def test_app_startup_survives_a_failed_warm_up(
     test_settings: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def fail(_: set[date]) -> None:
+    async def fail(_: set[date], table: str = "telemetry") -> None:
         raise OSError("database not ready")
 
     monkeypatch.setattr(partitions, "ensure_months", fail)

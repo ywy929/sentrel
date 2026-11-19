@@ -15,9 +15,9 @@ from tests.conftest import OWNER, Database, alembic_config
 
 SNAPSHOT_QUERIES: dict[str, str] = {
     "tables": """
-        select c.relname, c.relrowsecurity, c.relforcerowsecurity
+        select c.relname, c.relkind::text, c.relrowsecurity, c.relforcerowsecurity
         from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = 'public' and c.relkind = 'r' order by 1""",
+        where n.nspname = 'public' and c.relkind in ('r', 'p') order by 1""",
     "columns": """
         select table_name, column_name, data_type, is_nullable, column_default
         from information_schema.columns where table_schema = 'public' order by 1, 2""",
@@ -33,6 +33,10 @@ SNAPSHOT_QUERIES: dict[str, str] = {
     "triggers": """
         select tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) from pg_trigger
         where not tgisinternal order by 1, 2""",
+    "functions": """
+        select p.proname, pg_get_function_identity_arguments(p.oid), p.prosecdef,
+            p.proconfig::text, p.proacl::text
+        from pg_proc p where p.pronamespace = 'public'::regnamespace order by 1, 2""",
     "grants": """
         select table_name, grantee, privilege_type from information_schema.role_table_grants
         where table_schema = 'public' order by 1, 2, 3""",
@@ -99,3 +103,28 @@ def test_memberships_user_id_is_indexed_in_database_and_metadata(database: Datab
     assert found[0][2].endswith("USING btree (user_id)")
     declared = {ix.name: [c.name for c in ix.columns] for ix in Membership.__table__.indexes}
     assert declared.get("ix_memberships_user_id") == ["user_id"]
+
+
+def test_receptions_table_partitions_indexes_and_functions(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("receptions", "p", True, True) in snapshot["tables"]
+    indexes = {row[1]: row[2] for row in snapshot["indexes"] if row[0] == "receptions"}
+    assert indexes["pk_receptions"].endswith("USING btree (gateway_id, message_id, received_at)")
+    assert indexes["ix_receptions_gateway_id_received_at"].endswith(
+        "USING btree (gateway_id, received_at DESC)"
+    )
+    assert indexes["ix_receptions_device_id_received_at"].endswith(
+        "USING btree (device_id, received_at DESC)"
+    )
+    assert indexes["ix_receptions_payload_sha256_received_at"].endswith(
+        "USING btree (payload_sha256, received_at DESC)"
+    )
+    constraints = {row[1] for row in snapshot["constraints"] if row[0] == "receptions"}
+    assert not any(name.startswith("fk_") for name in constraints)
+    functions = {row[0]: row for row in snapshot["functions"]}
+    for name in ("sentrel_ensure_reception_partition", "sentrel_drop_reception_partitions"):
+        _, _, secdef, config, acl = functions[name]
+        assert secdef, f"{name} is not SECURITY DEFINER"
+        assert "search_path=public, pg_temp" in config
+        assert "sentrel_app=X/" in acl
+        assert "{=X" not in acl and ",=X" not in acl, f"{name}: PUBLIC can execute"

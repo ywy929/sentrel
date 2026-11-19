@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
 from sentrel.db.session import tenant_session
+from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
 from tests.factories import (
     make_device,
@@ -112,7 +113,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
             )
         ).all()
     ) | {"tenants"}
-    assert {"sites", "zones", "memberships", "service_principals"} <= tables
+    assert {"sites", "zones", "memberships", "service_principals", "receptions"} <= tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -130,7 +131,9 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         assert row[2] >= 1, f"{table}: no policy"
 
 
-@pytest.mark.parametrize("table", ["service_principals", "sites", "zones", "memberships"])
+@pytest.mark.parametrize(
+    "table", ["service_principals", "sites", "zones", "memberships", "receptions"]
+)
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
     a = await make_tenant("acme")
     b = await make_tenant("borealis")
@@ -139,6 +142,22 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
         await make_zone(site)
         await make_service_key(tenant)
         await make_user(f"admin@{tenant.slug}.example", tenant=tenant)
+        gateway = await make_gateway(site)
+        async with tenant_session(tenant.id) as s:
+            await record_reception(
+                s,
+                tenant_id=tenant.id,
+                reception=Reception(
+                    gateway_id=gateway.id,
+                    received_at=datetime.now(UTC),
+                    message_id="m-1",
+                    device_id=None,
+                    external_id="dev-1",
+                    payload_sha256=bytes(32),
+                    payload_size=0,
+                    outcome="stored",
+                ),
+            )
     async with tenant_session(a.id) as s:
         rows = (await s.execute(text(f"select tenant_id from {table}"))).scalars().all()  # noqa: S608
     assert rows, f"{table}: expected tenant A's own row"

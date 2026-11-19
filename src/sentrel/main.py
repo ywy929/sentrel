@@ -101,16 +101,19 @@ WARM_UP_TIMEOUT_S = 10
 
 
 async def _warm_partitions() -> None:
-    """Ensure this month's and next month's telemetry partitions, so ingest finds them cached.
+    """Ensure this month's and next month's partitions of each partitioned table, so ingest
+    and the reception log find them cached.
 
-    Never fatal: the database may not be up yet, and ``/healthz`` must still answer. Ingest
-    ensures any missing month on demand.
+    Never fatal: the database may not be up yet, and ``/healthz`` must still answer. Writers
+    ensure any missing month on demand. Each table is tried on its own.
     """
-    try:
-        months = partitions.current_and_next_month(datetime.now(UTC).date())
-        await asyncio.wait_for(partitions.ensure_months(months), WARM_UP_TIMEOUT_S)
-    except Exception:
-        error_logger.error("telemetry partition warm-up failed", exc_info=True)
+    months = partitions.current_and_next_month(datetime.now(UTC).date())
+    tables: tuple[partitions.PartitionedTable, ...] = ("telemetry", "receptions")
+    for table in tables:
+        try:
+            await asyncio.wait_for(partitions.ensure_months(months, table), WARM_UP_TIMEOUT_S)
+        except Exception:
+            error_logger.error("%s partition warm-up failed", table, exc_info=True)
 
 
 @asynccontextmanager

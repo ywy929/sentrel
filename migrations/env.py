@@ -16,6 +16,7 @@ import sentrel.devices.models  # noqa: F401
 import sentrel.hierarchy.models  # noqa: F401
 import sentrel.identity.models  # noqa: F401
 import sentrel.telemetry.models  # noqa: F401
+import sentrel.telemetry.receptions  # noqa: F401
 import sentrel.tenancy.models  # noqa: F401
 from sentrel.db.base import Base
 from sentrel.settings import Settings
