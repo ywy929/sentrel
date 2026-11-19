@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
+from sentrel.alarms.store import raise_or_touch
 from sentrel.db.session import tenant_session
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
@@ -113,7 +114,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
             )
         ).all()
     ) | {"tenants"}
-    assert {"sites", "zones", "memberships", "service_principals", "receptions"} <= tables
+    assert {"sites", "zones", "memberships", "service_principals", "receptions", "alarms"} <= tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -132,7 +133,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
 
 
 @pytest.mark.parametrize(
-    "table", ["service_principals", "sites", "zones", "memberships", "receptions"]
+    "table", ["service_principals", "sites", "zones", "memberships", "receptions", "alarms"]
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
     a = await make_tenant("acme")
@@ -143,7 +144,21 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
         await make_service_key(tenant)
         await make_user(f"admin@{tenant.slug}.example", tenant=tenant)
         gateway = await make_gateway(site)
+        device = await make_device(
+            await make_zone(site, "Chiller"), await make_device_type(tenant), gateway=gateway
+        )
         async with tenant_session(tenant.id) as s:
+            await raise_or_touch(
+                s,
+                tenant_id=tenant.id,
+                device_id=device.id,
+                rule_key="threshold:too_warm",
+                kind="threshold",
+                severity="major",
+                condition="air.temperature > 8",
+                value=9.0,
+                now=datetime.now(UTC),
+            )
             await record_reception(
                 s,
                 tenant_id=tenant.id,

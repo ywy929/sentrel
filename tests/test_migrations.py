@@ -144,3 +144,41 @@ def test_alarm_rule_columns_and_checks(database: Database) -> None:
     assert "ck_device_types_stale_after_min" in checks
     assert "ck_device_types_stale_after_at_least_interval" in checks
     assert "ck_device_types_alarm_rules_array" in checks
+
+
+def test_alarms_table_indexes_and_checks(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("alarms", "r", True, True) in snapshot["tables"]
+    indexes = {row[1]: row[2] for row in snapshot["indexes"] if row[0] == "alarms"}
+    assert indexes["uq_alarms_device_id_rule_key_open"].endswith(
+        "USING btree (device_id, rule_key) WHERE ((status <> 'cleared'::text) "
+        "AND (device_id IS NOT NULL))"
+    )
+    assert indexes["uq_alarms_gateway_id_rule_key_open"].endswith(
+        "USING btree (gateway_id, rule_key) WHERE ((status <> 'cleared'::text) "
+        "AND (gateway_id IS NOT NULL))"
+    )
+    assert "UNIQUE INDEX" in indexes["uq_alarms_device_id_rule_key_open"]
+    assert "UNIQUE INDEX" in indexes["uq_alarms_gateway_id_rule_key_open"]
+    assert indexes["ix_alarms_tenant_id_status_raised_at"].endswith(
+        "USING btree (tenant_id, status, raised_at DESC)"
+    )
+    constraints = {row[1]: row[2] for row in snapshot["constraints"] if row[0] == "alarms"}
+    assert constraints["fk_alarms_tenant_id_device_id_devices"] == (
+        "FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)"
+    )
+    assert constraints["fk_alarms_tenant_id_gateway_id_gateways"] == (
+        "FOREIGN KEY (tenant_id, gateway_id) REFERENCES gateways(tenant_id, id)"
+    )
+    for name in (
+        "one_target",
+        "kind",
+        "rule_key_matches_kind",
+        "severity",
+        "status",
+        "clear_reason",
+        "cleared_fields",
+    ):
+        assert f"ck_alarms_{name}" in constraints, name
+    triggers = {row[1] for row in snapshot["triggers"] if row[0] == "alarms"}
+    assert triggers == {"alarms_set_updated_at"}

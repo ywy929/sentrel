@@ -156,14 +156,21 @@ async def delete_site(site_id: UUID, principal: WriteHierarchy, db: TenantDb) ->
         .values(deleted_at=now)
     )
     # Devices before gateways: the order every cascade locks them in.
-    await soft_delete_devices(
+    deleted = await soft_delete_devices(
         db, Device.zone_id.in_(select(Zone.id).where(Zone.site_id == site.id)), now
     )
-    await db.execute(
-        update(Gateway)
-        .where(Gateway.site_id == site.id, Gateway.deleted_at.is_(None))
-        .values(deleted_at=now)
+    deleted.gateway_ids |= set(
+        (
+            await db.scalars(
+                update(Gateway)
+                .where(Gateway.site_id == site.id, Gateway.deleted_at.is_(None))
+                .values(deleted_at=now)
+                .returning(Gateway.id)
+            )
+        ).all()
     )
     site.deleted_at = now
+    # Last, once every row this delete changes is locked: see clear_for_targets.
+    await deleted.clear_alarms(db, now)
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -265,5 +265,7 @@ async def update_device(
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_device(device_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     device = await load_device(db, device_id, lock="update")
-    await soft_delete_devices(db, Device.id == device.id, datetime.now(UTC))
+    now = datetime.now(UTC)
+    deleted = await soft_delete_devices(db, Device.id == device.id, now)
+    await deleted.clear_alarms(db, now)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

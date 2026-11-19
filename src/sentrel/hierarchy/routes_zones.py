@@ -146,7 +146,8 @@ async def update_zone(
 async def delete_zone(zone_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     zone = await load_zone(db, zone_id, lock="update")
     now = datetime.now(UTC)
-    await soft_delete_devices(db, Device.zone_id == zone.id, now)
+    deleted = await soft_delete_devices(db, Device.zone_id == zone.id, now)
     zone.deleted_at = now
+    await deleted.clear_alarms(db, now)
     await db.flush()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -10,6 +10,7 @@ from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.store import clear_for_targets
 from sentrel.broker.credentials import issue_secret
 from sentrel.broker.topics import uplink_topic
 from sentrel.devices.models import Device, Gateway, GatewayKind, Transport
@@ -185,8 +186,10 @@ async def delete_gateway(gateway_id: UUID, principal: WriteHierarchy, db: Tenant
     )
     if in_use:
         raise Conflict("gateway_in_use", "Devices still report through this gateway")
-    gateway.deleted_at = datetime.now(UTC)
+    now = datetime.now(UTC)
+    gateway.deleted_at = now
     await db.flush()
+    await clear_for_targets(db, gateway_ids=[gateway.id], reason="target_deleted", now=now)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
