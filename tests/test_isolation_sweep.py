@@ -199,6 +199,7 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
         f"{API}/devices/{device.id}/telemetry/latest",
         _history(device.id),
         f"{API}/telemetry/latest?deviceId={device.id}",
+        f"{API}/gateways/{gateway.id}/receptions",
     ]
     for path in paths + catalogue_paths:  # reachable before
         assert (await client.get(path, headers=headers_b)).status_code == 200, path
@@ -330,6 +331,7 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/devices/{device_b.id}",
         f"{API}/devices/{device_b.id}/telemetry/latest",
         _history(device_b.id),
+        f"{API}/gateways/{gateway_b.id}/receptions",
     ):
         assert (await client.get(path, headers=headers)).status_code == 404, path
     bulk = await client.get(f"{API}/telemetry/latest?deviceId={device_b.id}", headers=headers)

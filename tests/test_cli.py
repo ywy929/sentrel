@@ -1,4 +1,5 @@
 import httpx
+import pytest
 from sqlalchemy import select
 
 from sentrel.db.session import system_session
@@ -107,3 +108,18 @@ async def test_password_is_prompted_when_omitted(
 async def test_db_upgrade_at_head_succeeds(cli_runner: CliRunner) -> None:
     result = await cli_runner.invoke(["db", "upgrade"])
     assert result.exit_code == 0, result.output
+
+
+async def test_scheduler_command_passes_options(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[bool, float]] = []
+
+    async def fake_run(settings: object, *, once: bool, interval_s: float) -> bool:
+        calls.append((once, interval_s))
+        return True
+
+    monkeypatch.setattr("sentrel.scheduler.run", fake_run)
+    result = await cli_runner.invoke(["scheduler", "--once", "--interval", "30"])
+    assert result.exit_code == 0, result.output
+    assert calls == [(True, 30.0)]

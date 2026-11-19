@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from sentrel import scheduler as scheduler_process
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
 from sentrel.errors import AppError
@@ -150,3 +151,19 @@ def seed() -> None:
     typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
     for email in sign_ins:
         typer.echo(f"  {email}")
+
+
+@app.command("scheduler")
+def scheduler(
+    once: Annotated[bool, typer.Option(help="Run the jobs once and exit.")] = False,
+    interval: Annotated[
+        float, typer.Option(min=1, help="Seconds between runs.")
+    ] = scheduler_process.DEFAULT_INTERVAL_S,
+) -> None:
+    """Call the API's partition maintenance now and then every interval."""
+    try:
+        ok = asyncio.run(scheduler_process.run(Settings(), once=once, interval_s=interval))
+    except KeyboardInterrupt:
+        return
+    if not ok:
+        raise typer.Exit(code=1)

@@ -78,14 +78,20 @@ async def _ddl_transaction() -> AsyncIterator[AsyncConnection]:
         ) from exc
 
 
-async def ensure_months(months: set[date], table: PartitionedTable = "telemetry") -> None:
+async def ensure_months(
+    months: set[date], table: PartitionedTable = "telemetry", *, force: bool = False
+) -> None:
     """Make sure ``table`` has a partition for each month (any day in the month will do).
+
+    ``force`` skips the process cache (the maintenance route uses it, as another process may
+    have dropped a partition); the months are recorded as ensured either way.
 
     Must run before the caller's transaction has touched ``table``. Raises
     ``ServiceUnavailable("telemetry_busy")`` when the parent stays locked longer than
     ``LOCK_TIMEOUT_MS``; no month is then recorded as ensured.
     """
-    missing = sorted({month_of(m) for m in months} - {m for t, m in _ensured if t == table})
+    wanted = {month_of(m) for m in months}
+    missing = sorted(wanted if force else wanted - {m for t, m in _ensured if t == table})
     if not missing:
         return
     ensure = text(_ENSURE[table])

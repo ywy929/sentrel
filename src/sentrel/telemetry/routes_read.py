@@ -1,7 +1,5 @@
 """Telemetry reads: latest per device, history per channel, and bulk latest."""
 
-import base64
-import binascii
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, cast
 from uuid import UUID
@@ -12,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.catalogue.spec import DataType
+from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor
 from sentrel.devices.models import Channel, Device
 from sentrel.devices.routes_devices import load_device
 from sentrel.errors import BadRequest, NotFound
@@ -56,24 +55,19 @@ class HistoryPoint(CamelModel):
     value: Value | None
 
 
-def _invalid_cursor() -> BadRequest:
-    return BadRequest("invalid_cursor", "The cursor is not valid")
-
-
 def _encode_cursor(ts: datetime) -> str:
-    return base64.urlsafe_b64encode(ts.isoformat().encode()).decode("ascii")
+    return encode_cursor(ts.isoformat())
 
 
 def _decode_cursor(cursor: str) -> datetime:
     try:
-        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
-        ts = datetime.fromisoformat(raw)
+        ts = datetime.fromisoformat(decode_cursor(cursor))
         if ts.tzinfo is None:
             raise ValueError("naive timestamp")
         # Normalise here: an offset can push the instant outside datetime's range.
         return ts.astimezone(UTC)
-    except (ValueError, OverflowError, binascii.Error):  # UnicodeError is a ValueError
-        raise _invalid_cursor() from None
+    except (ValueError, OverflowError):
+        raise invalid_cursor() from None
 
 
 async def _readings(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, list[Reading]]:
