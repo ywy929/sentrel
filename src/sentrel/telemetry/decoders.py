@@ -36,7 +36,7 @@ class Passthrough:
     def decode(self, payload: bytes, received_at: datetime) -> list[Sample]:
         try:
             doc = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise DecodeError("payload is not UTF-8 JSON") from None
         if not isinstance(doc, dict):
             raise DecodeError("payload must be a JSON object")

@@ -53,6 +53,7 @@ def test_passthrough_single_sample_with_ts() -> None:
         _j({"readings": {}}),
         _j({"samples": [{"ts": "2026-05-01T10:00:00Z", "readings": {"a": 1}}] * 101}),
         _j({"readings": {"k" * 66: 1}}),
+        b'{"readings":{"a":' + b"[" * 30000 + b"]" * 30000 + b"}}",
     ],
     ids=[
         "empty",
@@ -64,6 +65,7 @@ def test_passthrough_single_sample_with_ts() -> None:
         "empty-readings",
         "101-samples",
         "long-key",
+        "deeply-nested",
     ],
 )
 def test_passthrough_rejects(payload: bytes) -> None:
