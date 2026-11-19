@@ -19,6 +19,8 @@ from tests.factories import make_service_key, make_tenant, make_user
 
 ME = "/api/v1/auth/me"
 ADMIN_SCOPES = [
+    "alarms:read",
+    "alarms:write",
     "hierarchy:read",
     "hierarchy:write",
     "members:manage",
@@ -60,7 +62,7 @@ async def test_me_for_viewer(client: httpx.AsyncClient) -> None:
         "kind": "user",
         "id": str(user.id),
         "tenant": {"id": str(acme.id), "slug": "acme"},
-        "scopes": ["hierarchy:read", "telemetry:read"],
+        "scopes": ["alarms:read", "hierarchy:read", "telemetry:read"],
         "platformAdmin": False,
     }
 
@@ -112,6 +114,7 @@ async def test_role_change_takes_effect_on_existing_token(client: httpx.AsyncCli
     user = await make_user("someone@cold.example", tenant=acme, role="viewer")
     headers = auth_headers(user, acme)
     assert (await client.get(ME, headers=headers)).json()["scopes"] == [
+        "alarms:read",
         "hierarchy:read",
         "telemetry:read",
     ]

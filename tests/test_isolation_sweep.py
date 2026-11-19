@@ -47,6 +47,7 @@ EXPECTED_PREFIXES = (
     f"{API}/gateways/{{gateway_id}}",
     f"{API}/devices",
     f"{API}/telemetry",
+    f"{API}/alarms",
 )
 
 
@@ -290,6 +291,22 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
     device_a = await make_device(zone_a, type_a, "dev-alpha", "Sensor Alpha", gateway_a)
     device_b = await make_device(zone_b, type_b, "dev-omega", "Sensor Omega", gateway_b)
 
+    async with tenant_session(b.id) as sess:
+        await raise_or_touch(
+            sess,
+            tenant_id=b.id,
+            device_id=device_b.id,
+            rule_key="threshold:too_warm",
+            kind="threshold",
+            severity="major",
+            condition="air.temperature > 8",
+            value=9.0,
+            now=datetime.now(UTC),
+        )
+    alarm_b = (await client.get(f"{API}/alarms", headers=auth_headers(admin_b, b))).json()["items"][
+        0
+    ]["id"]
+
     headers = auth_headers(admin_a, a)
     bodies = []
     for path in (
@@ -301,6 +318,8 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/sites/{site_a.id}/gateways",
         f"{API}/devices",
         f"{API}/devices/{device_a.id}/telemetry/latest",
+        f"{API}/alarms?status=active&status=acknowledged&status=shelved&status=cleared",
+        f"{API}/alarms/summary",
     ):
         response = await client.get(path, headers=headers)
         assert response.status_code == 200, path
@@ -313,6 +332,7 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
     assert "air.temperature" in bodies[7]
 
     forbidden = [
+        alarm_b,
         str(b.id),
         str(site_b.id),
         str(zone_b.id),
@@ -347,6 +367,7 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
         f"{API}/devices/{device_b.id}/telemetry/latest",
         _history(device_b.id),
         f"{API}/gateways/{gateway_b.id}/receptions",
+        f"{API}/alarms/{alarm_b}",
     ):
         assert (await client.get(path, headers=headers)).status_code == 404, path
     bulk = await client.get(f"{API}/telemetry/latest?deviceId={device_b.id}", headers=headers)

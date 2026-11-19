@@ -191,7 +191,7 @@ async def test_scopes_in_me_and_service_key_creation(client: httpx.AsyncClient) 
     assert "telemetry:read" in (await client.get(ME, headers=headers)).json()["scopes"]
     viewer = await make_user("viewer@acme.example", tenant=tenant, role="viewer")
     scopes = (await client.get(ME, headers=auth_headers(viewer, tenant))).json()["scopes"]
-    assert scopes == ["hierarchy:read", "telemetry:read"]
+    assert scopes == ["alarms:read", "hierarchy:read", "telemetry:read"]
     r = await client.post(
         SP,
         json={"name": "feeder", "scopes": ["telemetry:write", "telemetry:read"]},

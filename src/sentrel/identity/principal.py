@@ -4,13 +4,15 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-_READ = frozenset({"hierarchy:read", "telemetry:read"})
+_READ = frozenset({"alarms:read", "hierarchy:read", "telemetry:read"})
 
 ROLE_SCOPES: dict[str, frozenset[str]] = {
     "viewer": _READ,
-    "operator": _READ,
+    "operator": _READ | {"alarms:write"},
     "admin": frozenset(
         {
+            "alarms:read",
+            "alarms:write",
             "hierarchy:read",
             "hierarchy:write",
             "members:manage",
@@ -22,7 +24,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
 
 # Scopes a service key may hold. Later phases extend this set.
 SERVICE_SCOPES = frozenset(
-    {"hierarchy:read", "hierarchy:write", "telemetry:read", "telemetry:write"}
+    {"alarms:read", "hierarchy:read", "hierarchy:write", "telemetry:read", "telemetry:write"}
 )
 
 # Granted to every platform admin, in addition to any tenant scopes.
