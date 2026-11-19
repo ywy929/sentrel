@@ -223,3 +223,36 @@ async def test_forwarder_to_real_app(
     )
     assert count == 3
     assert not (tmp_path / "dead.jsonl").exists()
+
+
+async def test_unwritable_dead_letter_does_not_raise(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")  # a file where the dead-letter directory should be
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    sleeps = Sleeps()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    fwd = Forwarder(
+        api_url="http://api",
+        secret="s",
+        client=client,
+        dead_letter=blocker / "dead.jsonl",
+        sleep=sleeps,
+    )
+    assert await fwd.deliver(_envelope()) == "exhausted"
+    assert any("abc" in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+
+
+async def test_unexpected_client_exception_is_retried_and_dead_lettered(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("boom")
+
+    sleeps = Sleeps()
+    fwd, dead = _forwarder(httpx.MockTransport(handler), tmp_path, sleeps)
+    assert await fwd.deliver(_envelope()) == "exhausted"
+    [line] = dead.read_text().splitlines()
+    assert "boom" in json.loads(line)["error"]

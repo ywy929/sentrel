@@ -92,7 +92,7 @@ class Forwarder:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 response = await self._client.post(self._url, json=envelope, headers=self._headers)
-            except httpx.HTTPError as exc:
+            except Exception as exc:  # transport or unexpected; CancelledError still propagates
                 error = f"transport error: {exc!r}"
             else:
                 status = response.status_code
@@ -117,9 +117,13 @@ class Forwarder:
             "error": error,
             "envelope": envelope,
         }
-        self._dead_letter.parent.mkdir(parents=True, exist_ok=True)
-        with self._dead_letter.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+        try:
+            self._dead_letter.parent.mkdir(parents=True, exist_ok=True)
+            with self._dead_letter.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+        except OSError:
+            # Last resort: keep the envelope recoverable from the log, never kill the process.
+            logger.error("dead-letter write failed; record: %s", json.dumps(record), exc_info=True)
 
 
 def _user_properties(message: aiomqtt.Message) -> dict[str, str]:
@@ -142,15 +146,18 @@ async def _consume(settings: Settings, forwarder: Forwarder) -> None:
         logger.info("subscribed to %s", SHARED_UPLINK_FILTER)
         async for message in client.messages:
             payload = message.payload
-            envelope = build_envelope(
-                topic=message.topic.value,
-                payload=bytes(payload) if isinstance(payload, bytes | bytearray) else b"",
-                received_at=datetime.now(UTC),
-                user_properties=_user_properties(message),
-                message_id=uuid4().hex,
-            )
-            if envelope is not None:
-                await forwarder.deliver(envelope)
+            try:
+                envelope = build_envelope(
+                    topic=message.topic.value,
+                    payload=bytes(payload) if isinstance(payload, bytes | bytearray) else b"",
+                    received_at=datetime.now(UTC),
+                    user_properties=_user_properties(message),
+                    message_id=uuid4().hex,
+                )
+                if envelope is not None:
+                    await forwarder.deliver(envelope)
+            except Exception:  # one bad message must not drop the ones queued behind it
+                logger.error("failed to forward message on %s", message.topic, exc_info=True)
 
 
 async def run_forwarder(settings: Settings) -> None:
