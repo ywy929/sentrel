@@ -134,10 +134,18 @@ async def test_unknown_decoder_is_422_and_default_is_passthrough(
     h = await _headers(await make_tenant("acme"))
     r = await client.post(TYPES, json=_new(decoder="nope"), headers=h)
     assert r.status_code == 422
+    assert "coldroom_v1" in r.text and "passthrough" in r.text
     ok = await client.post(TYPES, json=_new(), headers=h)
     assert ok.json()["decoder"] == "passthrough"
     r = await client.patch(f"{TYPES}/{ok.json()['id']}", json={"decoder": "nope"}, headers=h)
     assert r.status_code == 422
+
+
+async def test_coldroom_v1_decoder_is_accepted(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(decoder="coldroom_v1"), headers=h)
+    assert r.status_code == 201
+    assert r.json()["decoder"] == "coldroom_v1"
 
 
 async def test_duplicate_name_is_409_case_insensitive_and_reusable_after_delete(

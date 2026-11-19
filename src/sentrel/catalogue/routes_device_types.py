@@ -10,7 +10,6 @@ from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.catalogue.decoders import DECODERS
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
 from sentrel.devices.channels import resync_channels
@@ -20,6 +19,7 @@ from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.telemetry.decoders import DECODERS
 
 router = APIRouter(prefix="/device-types", tags=["device types"])
 
