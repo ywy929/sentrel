@@ -25,7 +25,7 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
         CheckConstraint(
             "reporting_interval_seconds BETWEEN 10 AND 86400", name="reporting_interval_range"
         ),
-        CheckConstraint("stale_after_seconds > 0", name="stale_after_positive"),
+        CheckConstraint("stale_after_seconds >= 10", name="stale_after_min"),
         CheckConstraint(
             "stale_after_seconds IS NULL OR reporting_interval_seconds IS NULL "
             "OR stale_after_seconds >= reporting_interval_seconds",

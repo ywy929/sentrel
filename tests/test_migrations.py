@@ -141,6 +141,6 @@ def test_alarm_rule_columns_and_checks(database: Database) -> None:
     assert in_service[2:4] == ("boolean", "NO") and in_service[4] == "true"
     checks = {r[1]: r[2] for r in snapshot["constraints"] if r[0] == "device_types"}
     assert ">= 10" in checks["ck_device_types_reporting_interval_range"]
-    assert "ck_device_types_stale_after_positive" in checks
+    assert "ck_device_types_stale_after_min" in checks
     assert "ck_device_types_stale_after_at_least_interval" in checks
     assert "ck_device_types_alarm_rules_array" in checks

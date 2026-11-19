@@ -274,7 +274,7 @@ async def test_type_rejects_stale_after_below_interval(client: httpx.AsyncClient
 
 
 @pytest.mark.parametrize("field", ["reportingIntervalSeconds", "staleAfterSeconds"])
-@pytest.mark.parametrize("value", [0, -5, 9, 86401])
+@pytest.mark.parametrize("value", [0, -5, 9])
 async def test_type_rejects_out_of_range_interval(
     client: httpx.AsyncClient, field: str, value: int
 ) -> None:
@@ -333,3 +333,20 @@ async def test_patch_rules_only(client: httpx.AsyncClient) -> None:
     assert r.status_code == 422
     r = await client.patch(f"{TYPES}/{made['id']}", json={"alarmRules": []}, headers=h)
     assert r.status_code == 200 and r.json()["alarmRules"] == []
+
+
+async def test_interval_upper_bound_but_stale_after_has_none(
+    client: httpx.AsyncClient,
+) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(reportingIntervalSeconds=86401), headers=h)
+    assert r.status_code == 422
+    r = await client.post(TYPES, json=_new(staleAfterSeconds=172800), headers=h)
+    assert r.status_code == 201 and r.json()["staleAfterSeconds"] == 172800
+    r = await client.post(
+        TYPES,
+        json=_new(name="Hourly", reportingIntervalSeconds=3600, staleAfterSeconds=172800),
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["staleAfterSeconds"] == 172800

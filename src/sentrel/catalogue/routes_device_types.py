@@ -31,6 +31,9 @@ _NAME_UNIQUE = "uq_device_types_tenant_id_name_live"
 _channels_adapter: TypeAdapter[Channels] = TypeAdapter(Channels)
 _rules_adapter: TypeAdapter[list[AlarmRuleSpec]] = TypeAdapter(list[AlarmRuleSpec])
 
+StaleAfter = Annotated[int, Field(ge=10)]
+"""How long a device may stay silent, in seconds: at least 10, no upper bound."""
+
 Interval = Annotated[int, Field(ge=10, le=86400)]
 """Seconds between a device's reports, or how long it may stay silent: 10 to 86 400."""
 
@@ -53,7 +56,7 @@ class DeviceTypeCreate(CamelModel):
     channels: Channels
     alarm_rules: list[AlarmRuleSpec] = []
     reporting_interval_seconds: Interval | None = None
-    stale_after_seconds: Interval | None = None
+    stale_after_seconds: StaleAfter | None = None
 
     _decoder = field_validator("decoder")(_known_decoder)
 
@@ -71,7 +74,7 @@ class DeviceTypeUpdate(CamelPatchModel):
     channels: Channels | None = None
     alarm_rules: list[AlarmRuleSpec] | None = None
     reporting_interval_seconds: Interval | None = None
-    stale_after_seconds: Interval | None = None
+    stale_after_seconds: StaleAfter | None = None
 
     @field_validator("decoder")
     @classmethod

@@ -32,9 +32,9 @@ def upgrade() -> None:
         "reporting_interval_seconds BETWEEN 10 AND 86400",
     )
     op.create_check_constraint(
-        op.f("ck_device_types_stale_after_positive"),
+        op.f("ck_device_types_stale_after_min"),
         "device_types",
-        "stale_after_seconds > 0",
+        "stale_after_seconds >= 10",
     )
     op.create_check_constraint(
         op.f("ck_device_types_stale_after_at_least_interval"),
@@ -58,7 +58,7 @@ def downgrade() -> None:
     for name in (
         "alarm_rules_array",
         "stale_after_at_least_interval",
-        "stale_after_positive",
+        "stale_after_min",
         "reporting_interval_range",
     ):
         op.drop_constraint(op.f(f"ck_device_types_{name}"), "device_types", type_="check")
