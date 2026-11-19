@@ -1,0 +1,163 @@
+"""The MQTT simulator's pure parts: value generation, payloads, radio properties, config."""
+
+import json
+import random
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner as TyperRunner
+
+from sentrel.cli import app as cli_app
+from sentrel.simulator import (
+    SimChannel,
+    SimDevice,
+    SimGateway,
+    SimulatorConfig,
+    build_payload,
+    device_readings,
+    generate_value,
+    radio_properties,
+)
+from sentrel.telemetry.decoders import DECODERS
+
+NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+ROOM = SimDevice(
+    external_id="rs-1",
+    decoder="coldroom_v1",
+    channels=[
+        SimChannel(key="air.temperature", data_type="number"),
+        SimChannel(key="air.humidity", data_type="number"),
+        SimChannel(key="door.open", data_type="boolean"),
+    ],
+)
+MIXED = SimDevice(
+    external_id="pt-1",
+    decoder="passthrough",
+    channels=[
+        SimChannel(key="control.setpoint", data_type="number"),
+        SimChannel(key="cycle.count", data_type="integer"),
+        SimChannel(key="defrost.active", data_type="boolean"),
+        SimChannel(key="firmware", data_type="string"),
+    ],
+)
+
+
+def _walk(data_type: str, key: str, steps: int, seed: int = 7) -> list[object]:
+    rng = random.Random(seed)
+    values: list[object] = []
+    previous: object | None = None
+    for _ in range(steps):
+        previous = generate_value(data_type, key, previous, rng)
+        values.append(previous)
+    return values
+
+
+def test_simulator_payloads() -> None:
+    # Seeded: the same seed gives the same sequence.
+    assert _walk("number", "air.temperature", 50) == _walk("number", "air.temperature", 50)
+    assert _walk("number", "air.temperature", 50) != _walk("number", "air.temperature", 50, 8)
+
+    # A number walks within 0.3 of a per-key base, and actually moves.
+    numbers = _walk("number", "air.temperature", 500)
+    assert all(isinstance(v, float) for v in numbers)
+    floats = [float(v) for v in numbers]  # type: ignore[arg-type]
+    assert max(floats) - min(floats) <= 0.6 + 1e-9
+    assert len(set(floats)) > 10
+    other = [float(v) for v in _walk("number", "air.humidity", 50)]  # type: ignore[arg-type]
+    assert abs(sum(other) / len(other) - sum(floats) / len(floats)) > 1  # per-key base
+
+    # A boolean flips with p = 0.02: some flips over 2000 ticks, but rarely.
+    flags = _walk("boolean", "door.open", 2000)
+    assert all(isinstance(v, bool) for v in flags)
+    flips = sum(1 for a, b in zip(flags, flags[1:], strict=False) if a != b)
+    assert 10 <= flips <= 90
+
+    # An integer walks by exactly 1; a string is fixed.
+    ints = _walk("integer", "cycle.count", 200)
+    assert all(isinstance(v, int) and not isinstance(v, bool) for v in ints)
+    assert all(abs(int(b) - int(a)) == 1 for a, b in zip(ints, ints[1:], strict=False))  # type: ignore[call-overload]
+    assert len(set(_walk("string", "firmware", 20))) == 1
+
+    # coldroom_v1: six bytes that decode back to the generated readings.
+    rng = random.Random(3)
+    readings = device_readings(ROOM, {}, rng)
+    payload = build_payload(ROOM, readings)
+    assert len(payload) == 6
+    (sample,) = DECODERS["coldroom_v1"].decode(payload, NOW)
+    assert sample.readings["door.open"] == readings["door.open"]
+    assert sample.readings["air.temperature"] == pytest.approx(
+        readings["air.temperature"], abs=0.01
+    )
+    assert sample.readings["air.humidity"] == pytest.approx(readings["air.humidity"], abs=0.1)
+
+    # passthrough: the single-sample JSON, one value per channel of the type.
+    readings = device_readings(MIXED, {}, random.Random(3))
+    doc = json.loads(build_payload(MIXED, readings))
+    assert doc == {"readings": readings}
+    assert set(doc["readings"]) == {"control.setpoint", "cycle.count", "defrost.active", "firmware"}
+    (sample,) = DECODERS["passthrough"].decode(build_payload(MIXED, readings), NOW)
+    assert sample.ts == NOW
+
+    # Readings continue from the previous tick's values.
+    later = device_readings(MIXED, readings, random.Random(4))
+    assert abs(int(later["cycle.count"]) - int(readings["cycle.count"])) == 1  # type: ignore[call-overload]
+
+    # Radio properties of a physical gateway: rssi -110..-60, snr -5..12, as strings.
+    for seed in range(200):
+        props = radio_properties(random.Random(seed))
+        assert set(props) == {"rssi", "snr"}
+        assert -110 <= int(props["rssi"]) <= -60
+        assert -5 <= float(props["snr"]) <= 12
+
+
+def test_simulator_config_round_trips(tmp_path: Path) -> None:
+    gateway_id = uuid.uuid4()
+    doc = {
+        "brokerUrl": "mqtt://localhost:1883",
+        "gateways": [
+            {
+                "gatewayId": str(gateway_id),
+                "kind": "physical",
+                "password": "gk_x",
+                "devices": [
+                    {
+                        "externalId": "rs-1",
+                        "decoder": "coldroom_v1",
+                        "channels": [{"key": "air.temperature", "dataType": "number"}],
+                    }
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "sim.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    config = SimulatorConfig.load(path)
+    assert config.gateways == [
+        SimGateway(
+            gateway_id=gateway_id,
+            kind="physical",
+            password="gk_x",
+            devices=[
+                SimDevice(
+                    external_id="rs-1",
+                    decoder="coldroom_v1",
+                    channels=[SimChannel(key="air.temperature", data_type="number")],
+                )
+            ],
+        )
+    ]
+    assert json.loads(config.model_dump_json(by_alias=True)) == doc
+
+
+def test_simulate_cli_rejects_a_missing_or_invalid_config(tmp_path: Path) -> None:
+    missing = TyperRunner().invoke(cli_app, ["simulate", "--config", str(tmp_path / "nope.json")])
+    assert missing.exit_code == 1
+    assert "Cannot read" in missing.output
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"brokerUrl": 1}', encoding="utf-8")
+    invalid = TyperRunner().invoke(cli_app, ["simulate", "--config", str(bad)])
+    assert invalid.exit_code == 1
+    assert "not a simulator config" in invalid.output

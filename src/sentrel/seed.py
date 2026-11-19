@@ -2,20 +2,26 @@
 
 Idempotent by natural key (tenant slug, user email, site slug within a tenant, zone name within
 a site, device type name, gateway hardware id, device external id): each row is looked up and
-created only when missing, never updated. Everything runs in one system-scope transaction, so a
-failure leaves nothing half-seeded.
+created only when missing, never updated, with one exception: a "Room sensor" type still on the
+phase 2 seed decoder (``passthrough``) moves to ``coldroom_v1``. Everything runs in one
+system-scope transaction, so a failure leaves nothing half-seeded.
 
 Per site: one physical gateway ``gw-<site-slug>``. Per zone (numbered from 1 in the order listed
 below): a room sensor ``<site-slug>-<n>-rs`` through that gateway, and a refrigeration
 controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reporting gateway).
+
+``simulator_config`` rotates the broker credentials of every broker gateway of the demo tenants
+and returns them, with each gateway's devices, in the simulator's config shape.
 """
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.broker.credentials import issue_secret
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import ChannelSpec
 from sentrel.devices.channels import create_channels
@@ -80,6 +86,11 @@ DEVICE_TYPES: dict[str, list[dict[str, object]]] = {
         {"key": "defrost.active", "dataType": "boolean"},
     ],
 }
+
+# device type name -> decoder; types not listed use passthrough
+DEVICE_DECODERS: dict[str, str] = {"Room sensor": "coldroom_v1"}
+# The decoder every seeded type had before the broker lane; only that one is ever replaced.
+_PHASE_2_DECODER = "passthrough"
 
 _specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
 
@@ -152,13 +163,15 @@ async def _get_or_create_device_type(
             )
         )
     ).one_or_none()
+    decoder = DEVICE_DECODERS.get(name, "passthrough")
     if device_type is None:
-        device_type = DeviceType(
-            tenant_id=tenant.id, name=name, decoder="passthrough", channels=channels
-        )
+        device_type = DeviceType(tenant_id=tenant.id, name=name, decoder=decoder, channels=channels)
         session.add(device_type)
         await session.flush()
         summary.created["device_types"] += 1
+    elif device_type.decoder == _PHASE_2_DECODER and decoder != _PHASE_2_DECODER:
+        device_type.decoder = decoder
+        await session.flush()
     return device_type
 
 
@@ -322,3 +335,61 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                 )
     await session.flush()
     return summary
+
+
+async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, object]:
+    """Issue a new broker secret to every live broker gateway of the demo tenants (the old one
+    stops working) and return the simulator config: ``{brokerUrl, gateways: [...]}``.
+
+    Run in ``session`` (system scope), after ``seed_demo``. The result holds the passwords.
+    """
+    tenant_ids = (
+        await session.scalars(
+            select(Tenant.id).where(Tenant.slug.in_(DEMO), Tenant.deleted_at.is_(None))
+        )
+    ).all()
+    gateways = (
+        await session.scalars(
+            select(Gateway)
+            .where(
+                Gateway.tenant_id.in_(tenant_ids),
+                Gateway.transport == "broker",
+                Gateway.deleted_at.is_(None),
+            )
+            .order_by(Gateway.kind, Gateway.name, Gateway.id)
+            .with_for_update()
+        )
+    ).all()
+    rows = (
+        await session.execute(
+            select(Device.gateway_id, Device.external_id, DeviceType.decoder, DeviceType.channels)
+            .join(DeviceType, DeviceType.id == Device.device_type_id)
+            .where(Device.gateway_id.in_([g.id for g in gateways]), Device.deleted_at.is_(None))
+            .order_by(Device.external_id)
+        )
+    ).all()
+    devices: dict[object, list[dict[str, object]]] = {}
+    for gateway_id, external_id, decoder, channels in rows:
+        devices.setdefault(gateway_id, []).append(
+            {
+                "externalId": external_id,
+                "decoder": decoder,
+                "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],
+            }
+        )
+    issued_at = datetime.now(UTC)
+    out: list[dict[str, object]] = []
+    for gateway in gateways:
+        secret, secret_hash = issue_secret()
+        gateway.broker_secret_hash = secret_hash
+        gateway.broker_secret_issued_at = issued_at
+        out.append(
+            {
+                "gatewayId": str(gateway.id),
+                "kind": gateway.kind,
+                "password": secret,
+                "devices": devices.get(gateway.id, []),
+            }
+        )
+    await session.flush()
+    return {"brokerUrl": broker_url, "gateways": out}

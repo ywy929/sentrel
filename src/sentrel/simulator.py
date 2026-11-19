@@ -1,0 +1,195 @@
+"""MQTT simulator: one client per gateway, one uplink per device per tick.
+
+The config file (written by ``sentrel seed --simulator-config``) holds each gateway's broker
+password, so it lives under the git-ignored ``var/``.
+
+Values are a gentle random walk per channel: a number stays within 0.3 of a per-key base, a
+boolean flips with probability 0.02, an integer moves by 1, a string is fixed. ``coldroom_v1``
+devices send its six-byte binary frame; every other device sends the single-sample JSON
+``{"readings": {...}}``. Physical gateways add ``rssi`` and ``snr`` user properties, as a radio
+gateway would. Value generation and payload building are pure, given a seeded ``Random``.
+"""
+
+import asyncio
+import json
+import logging
+import random
+import zlib
+from collections.abc import Mapping
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
+from uuid import UUID
+
+import aiomqtt
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.properties import Properties
+
+from sentrel.broker.topics import uplink_topic
+from sentrel.catalogue.spec import DataType
+from sentrel.schemas import CamelModel
+from sentrel.telemetry.decoders import encode_coldroom_v1
+
+logger = logging.getLogger("sentrel.simulator")
+
+Value = bool | int | float | str
+
+NUMBER_SPREAD = 0.3
+NUMBER_STEP = 0.1
+FLIP_PROBABILITY = 0.02
+FIXED_STRING = "sim-1.0"
+# Per-key bases for the demo channels; any other number key gets one derived from its name.
+NUMBER_BASES: Mapping[str, float] = {
+    "air.temperature": 3.5,
+    "air.humidity": 62.0,
+    "control.setpoint": -20.0,
+    "evaporator.temperature": -24.0,
+}
+
+
+class SimChannel(CamelModel):
+    key: str
+    data_type: DataType
+
+
+class SimDevice(CamelModel):
+    external_id: str
+    decoder: str
+    channels: list[SimChannel]
+
+
+class SimGateway(CamelModel):
+    gateway_id: UUID
+    kind: Literal["physical", "self_reporting"]
+    password: str
+    devices: list[SimDevice]
+
+
+class SimulatorConfig(CamelModel):
+    broker_url: str
+    gateways: list[SimGateway]
+
+    @classmethod
+    def load(cls, path: Path) -> "SimulatorConfig":
+        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def number_base(key: str) -> float:
+    """The value a number channel wanders around: known keys have one, others hash to 0..40."""
+    if key in NUMBER_BASES:
+        return NUMBER_BASES[key]
+    return float(zlib.crc32(key.encode("utf-8")) % 41)
+
+
+def generate_value(
+    data_type: DataType, key: str, previous: object | None, rng: random.Random
+) -> Value:
+    """The channel's next value after ``previous`` (``None`` on the first tick)."""
+    if data_type == "number":
+        base = number_base(key)
+        start = previous if isinstance(previous, float) else base
+        step = start + rng.uniform(-NUMBER_STEP, NUMBER_STEP)
+        return round(min(base + NUMBER_SPREAD, max(base - NUMBER_SPREAD, step)), 2)
+    if data_type == "boolean":
+        current = previous if isinstance(previous, bool) else False
+        return not current if rng.random() < FLIP_PROBABILITY else current
+    if data_type == "integer":
+        count = previous if type(previous) is int else 0
+        return count + rng.choice((-1, 1))
+    return FIXED_STRING
+
+
+def device_readings(
+    device: SimDevice, previous: Mapping[str, object], rng: random.Random
+) -> dict[str, Value]:
+    """One value per channel of the device, each continuing from ``previous``."""
+    return {
+        c.key: generate_value(c.data_type, c.key, previous.get(c.key), rng) for c in device.channels
+    }
+
+
+def build_payload(device: SimDevice, readings: Mapping[str, Value]) -> bytes:
+    """The device's uplink payload: ``coldroom_v1`` binary, else single-sample JSON."""
+    if device.decoder == "coldroom_v1":
+        temperature = readings.get("air.temperature")
+        humidity = readings.get("air.humidity", 0.0)
+        return encode_coldroom_v1(
+            temperature=float(temperature) if temperature is not None else None,
+            humidity=float(humidity),
+            door_open=bool(readings.get("door.open", False)),
+        )
+    return json.dumps({"readings": dict(readings)}).encode("utf-8")
+
+
+def radio_properties(rng: random.Random) -> dict[str, str]:
+    """What a radio gateway reports with each uplink: rssi -110..-60 dBm, snr -5..12 dB."""
+    return {"rssi": str(rng.randint(-110, -60)), "snr": str(round(rng.uniform(-5, 12), 1))}
+
+
+def _publish_properties(radio: Mapping[str, str]) -> Properties:
+    properties = Properties(PacketTypes.PUBLISH)  # type: ignore[no-untyped-call]
+    properties.UserProperty = list(radio.items())
+    return properties
+
+
+async def _tick(
+    clients: Mapping[UUID, aiomqtt.Client],
+    config: SimulatorConfig,
+    state: dict[tuple[UUID, str], dict[str, Value]],
+    rng: random.Random,
+) -> int:
+    sent = 0
+    for gateway in config.gateways:
+        client = clients[gateway.gateway_id]
+        for device in gateway.devices:
+            key = (gateway.gateway_id, device.external_id)
+            readings = device_readings(device, state.get(key, {}), rng)
+            state[key] = readings
+            properties = (
+                _publish_properties(radio_properties(rng)) if gateway.kind == "physical" else None
+            )
+            await client.publish(
+                uplink_topic(gateway.gateway_id, device.external_id),
+                build_payload(device, readings),
+                qos=1,
+                properties=properties,
+            )
+            sent += 1
+    return sent
+
+
+async def run(
+    config: SimulatorConfig,
+    *,
+    interval_s: float = 5,
+    once: bool = False,
+    seed: int | None = None,
+) -> None:
+    """Connect every gateway, then publish a tick every ``interval_s`` (one tick with ``once``).
+
+    A refused connection or a lost link raises ``aiomqtt.MqttError``.
+    """
+    broker = urlparse(config.broker_url)
+    rng = random.Random(seed)
+    state: dict[tuple[UUID, str], dict[str, Value]] = {}
+    async with AsyncExitStack() as stack:
+        clients: dict[UUID, aiomqtt.Client] = {}
+        for gateway in config.gateways:
+            username = str(gateway.gateway_id)
+            clients[gateway.gateway_id] = await stack.enter_async_context(
+                aiomqtt.Client(
+                    hostname=broker.hostname or "localhost",
+                    port=broker.port or 1883,
+                    identifier=username,  # the broker requires client id == username
+                    username=username,
+                    password=gateway.password,
+                    protocol=aiomqtt.ProtocolVersion.V5,
+                )
+            )
+        while True:
+            sent = await _tick(clients, config, state, rng)
+            logger.info("published %d uplinks from %d gateways", sent, len(clients))
+            if once:
+                return
+            await asyncio.sleep(interval_s)

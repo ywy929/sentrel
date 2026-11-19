@@ -1,14 +1,17 @@
-"""Command line: ``sentrel admin create-user``, ``sentrel db upgrade`` and ``sentrel seed``.
+"""Command line: administration (``admin``, ``db``, ``seed``) and the broker lane's processes
+(``forwarder``, ``scheduler``, ``simulate``).
 
 Settings come from the environment (``SENTREL_*``), read when a command runs, never at import.
 """
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
 from typing import Annotated
 
+import aiomqtt
 import typer
 from alembic import command
 from alembic.config import Config
@@ -17,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from sentrel import scheduler as scheduler_process
+from sentrel import simulator
 from sentrel.broker.forwarder import run_forwarder
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
@@ -29,7 +33,7 @@ from sentrel.identity.passwords import (
     validate_new_password,
 )
 from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
-from sentrel.seed import seed_demo
+from sentrel.seed import seed_demo, simulator_config
 from sentrel.settings import Settings
 
 app = typer.Typer(no_args_is_help=True, help="sentrel administration.")
@@ -125,18 +129,44 @@ def upgrade() -> None:
     typer.echo("Database is at head")
 
 
-async def _seed(password: str) -> tuple[dict[str, int], list[str]]:
-    db_engine.configure(Settings().database_url)
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path``, readable by the owner only where the OS supports it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+async def _seed(
+    password: str, simulator_path: Path | None
+) -> tuple[dict[str, int], list[str], int]:
+    settings = Settings()
+    db_engine.configure(settings.database_url)
+    gateways = 0
     try:
         async with system_session() as session:
             summary = await seed_demo(session, password)
+            if simulator_path is not None:
+                config = await simulator_config(session, settings.broker_url)
+                gateways = len(config["gateways"])  # type: ignore[arg-type]
+                # Written before the commit: a failed write rolls the rotation back.
+                _write_private(simulator_path, json.dumps(config, indent=2) + "\n")
     finally:
         await db_engine.dispose_engines()
-    return summary.created, summary.sign_ins
+    return summary.created, summary.sign_ins, gateways
 
 
 @app.command("seed")
-def seed() -> None:
+def seed(
+    simulator_config_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--simulator-config",
+            help="Also rotate every demo broker gateway's credentials and write the simulator "
+            "config (with the passwords) to this file. Keep it out of version control.",
+        ),
+    ] = None,
+) -> None:
     """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
 
     Every seeded user gets the password in SENTREL_SEED_PASSWORD. Existing rows are left alone.
@@ -148,11 +178,16 @@ def seed() -> None:
         validate_new_password(password)
     except AppError as exc:
         raise _fail(exc.message) from None
-    created, sign_ins = asyncio.run(_seed(password))
+    created, sign_ins, gateways = asyncio.run(_seed(password, simulator_config_path))
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
     typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
     for email in sign_ins:
         typer.echo(f"  {email}")
+    if simulator_config_path is not None:
+        typer.echo(
+            f"Rotated broker credentials of {gateways} gateways; simulator config written to "
+            f"{simulator_config_path} (it holds their passwords)"
+        )
 
 
 @app.command("scheduler")
@@ -174,9 +209,40 @@ def scheduler(
 @app.command("forwarder")
 def forwarder() -> None:
     """Subscribe to the broker's uplink topics and forward each message to the API."""
-    # aiomqtt needs add_reader, which the default Windows Proactor loop lacks.
-    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     try:
-        asyncio.run(run_forwarder(Settings()), loop_factory=loop_factory)
+        asyncio.run(run_forwarder(Settings()), loop_factory=_selector_loop())
     except KeyboardInterrupt:
         return
+
+
+def _selector_loop() -> type[asyncio.AbstractEventLoop] | None:
+    # aiomqtt needs add_reader, which the default Windows Proactor loop lacks.
+    return asyncio.SelectorEventLoop if sys.platform == "win32" else None
+
+
+@app.command("simulate")
+def simulate(
+    config: Annotated[
+        Path, typer.Option(help="Simulator config written by `sentrel seed --simulator-config`.")
+    ],
+    interval: Annotated[float, typer.Option(min=0.1, help="Seconds between ticks.")] = 5,
+    once: Annotated[bool, typer.Option(help="Publish one tick and exit.")] = False,
+) -> None:
+    """Publish one uplink per simulated device per tick, one MQTT client per gateway."""
+    try:
+        loaded = simulator.SimulatorConfig.load(config)
+    except OSError as exc:
+        raise _fail(f"Cannot read {config}: {exc.strerror}") from None
+    except ValidationError:
+        raise _fail(f"{config} is not a simulator config") from None
+    try:
+        asyncio.run(
+            simulator.run(loaded, interval_s=interval, once=once), loop_factory=_selector_loop()
+        )
+    except KeyboardInterrupt:
+        return
+    except aiomqtt.MqttError as exc:
+        raise _fail(f"Broker error: {exc}") from None
+    if once:
+        devices = sum(len(g.devices) for g in loaded.gateways)
+        typer.echo(f"Published {devices} uplinks from {len(loaded.gateways)} gateways")

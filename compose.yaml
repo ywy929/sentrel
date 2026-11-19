@@ -16,5 +16,22 @@ services:
       timeout: 3s
       retries: 20
 
+  broker:
+    image: emqx/emqx:5.8.9
+    environment:
+      # The API's authentication route and the secret EMQX presents to it. The API runs on the
+      # host (not in compose), so the broker reaches it as host.docker.internal.
+      EMQX_AUTHENTICATION__1__URL: "${SENTREL_BROKER_AUTH_URL:-http://host.docker.internal:8000/internal/broker/authenticate}"
+      EMQX_AUTHENTICATION__1__HEADERS: >-
+        {"content-type" = "application/json",
+        "authorization" = "Bearer ${SENTREL_BROKER_AUTH_SECRET:-local-development-broker-auth-secret-0123456789}"}
+    ports:
+      - "${SENTREL_BROKER_PORT:-1883}:1883"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./docker/emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./docker/emqx/acl.conf:/opt/emqx/etc/acl.conf:ro
+
 volumes:
   pgdata:

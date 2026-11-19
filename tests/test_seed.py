@@ -1,8 +1,12 @@
+import json
+from pathlib import Path
+
 import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from sentrel.broker.credentials import secret_matches
 from tests.conftest import CliRunner
 
 PASSWORD = "seed-password-for-tests"
@@ -169,3 +173,85 @@ async def test_seed_twice_is_still_a_no_op(
     second = await cli_runner.invoke(["seed"])
     assert second.exit_code == 0, second.output
     assert await _catalogue(owner_conn) == before
+
+
+async def test_seed_writes_simulator_config_and_rotates(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SENTREL_BROKER_URL", "mqtt://broker.test:1999")
+    path = tmp_path / "var" / "simulator.json"
+    result = await cli_runner.invoke(["seed", "--simulator-config", str(path)])
+    assert result.exit_code == 0, result.output
+    assert str(path) in result.output
+    first = json.loads(path.read_text(encoding="utf-8"))
+    for gateway in first["gateways"]:
+        assert gateway["password"] not in result.output
+
+    assert first["brokerUrl"] == "mqtt://broker.test:1999"
+    gateways = first["gateways"]
+    assert len(gateways) == 16
+    assert sorted(g["kind"] for g in gateways).count("physical") == 4
+    assert sum(len(g["devices"]) for g in gateways) == 24
+    rows = {
+        str(r.id): r
+        for r in (
+            await owner_conn.execute(text("select id, kind, broker_secret_hash from gateways"))
+        ).all()
+    }
+    for gateway in gateways:
+        row = rows[gateway["gatewayId"]]
+        assert gateway["kind"] == row.kind
+        assert gateway["password"].startswith("gk_") and len(gateway["password"]) == 46
+        assert secret_matches(gateway["password"], row.broker_secret_hash)
+    by_device = {d["externalId"]: d for g in gateways for d in g["devices"]}
+    assert by_device["quayside-hub-1-rs"] == {
+        "externalId": "quayside-hub-1-rs",
+        "decoder": "coldroom_v1",
+        "channels": [
+            {"key": "air.temperature", "dataType": "number"},
+            {"key": "air.humidity", "dataType": "number"},
+            {"key": "door.open", "dataType": "boolean"},
+        ],
+    }
+    assert by_device["quayside-hub-1-rc"]["decoder"] == "passthrough"
+    assert len(by_device["quayside-hub-1-rc"]["channels"]) == 4
+    decoders = dict(
+        (await owner_conn.execute(text("select distinct name, decoder from device_types"))).all()
+    )
+    assert decoders == {"Room sensor": "coldroom_v1", "Refrigeration controller": "passthrough"}
+
+    # Running it again rotates every credential: the old passwords stop matching.
+    again = await cli_runner.invoke(["seed", "--simulator-config", str(path)])
+    assert again.exit_code == 0, again.output
+    second = {
+        g["gatewayId"]: g["password"] for g in json.loads(path.read_text("utf-8"))["gateways"]
+    }
+    hashes = dict(
+        (await owner_conn.execute(text("select id::text, broker_secret_hash from gateways"))).all()
+    )
+    for gateway in gateways:
+        new = second[gateway["gatewayId"]]
+        assert new != gateway["password"]
+        assert secret_matches(new, hashes[gateway["gatewayId"]])
+        assert not secret_matches(gateway["password"], hashes[gateway["gatewayId"]])
+
+
+async def test_seed_moves_a_phase_2_room_sensor_type_to_coldroom_v1(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    await owner_conn.execute(text("update device_types set decoder = 'passthrough'"))
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    decoders = set(
+        (
+            await owner_conn.execute(
+                text("select decoder from device_types where name = 'Room sensor'")
+            )
+        ).scalars()
+    )
+    assert decoders == {"coldroom_v1"}
