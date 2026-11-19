@@ -447,6 +447,16 @@ GARBAGE = [
     pytest.param("passthrough", b"\xff\xfe\xfd secret", id="passthrough-invalid-utf8"),
     pytest.param("passthrough", b'["secret-array"]', id="passthrough-json-array"),
     pytest.param("passthrough", b'{"secret": 1}', id="passthrough-no-readings"),
+    pytest.param(
+        "passthrough",
+        b'{"readings": {"\\ud800": 1, "air.humidity": 40}}',
+        id="passthrough-lone-surrogate-key",
+    ),
+    pytest.param(
+        "passthrough",
+        b'{"readings": {"a\\u0000b": 1, "air.humidity": 40}}',
+        id="passthrough-nul-key",
+    ),
 ]
 
 

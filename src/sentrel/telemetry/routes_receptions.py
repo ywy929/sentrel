@@ -25,6 +25,7 @@ MAX_RANGE = timedelta(days=31)
 DEFAULT_RANGE = timedelta(hours=24)
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
+MAX_MESSAGE_ID_LENGTH = 128
 
 
 class ReceptionOut(CamelModel):
@@ -77,11 +78,15 @@ def _decode(cursor: str) -> tuple[datetime, str]:
             and isinstance(raw[1], str)
         ):
             raise ValueError("bad shape")
+        message_id = raw[1]
+        if not 1 <= len(message_id) <= MAX_MESSAGE_ID_LENGTH or "\x00" in message_id:
+            raise ValueError("bad message id")
+        message_id.encode("utf-8")  # a lone surrogate raises UnicodeEncodeError, a ValueError
         ts = datetime.fromisoformat(raw[0])
         if ts.tzinfo is None:
             raise ValueError("naive timestamp")
-        return ts.astimezone(UTC), raw[1]
-    except (ValueError, OverflowError):  # JSONDecodeError is a ValueError
+        return ts.astimezone(UTC), message_id
+    except (ValueError, OverflowError, RecursionError):  # JSONDecodeError is a ValueError
         raise invalid_cursor() from None
 
 
@@ -99,7 +104,10 @@ async def list_receptions(
 ) -> Page[ReceptionOut]:
     gateway = await load_gateway(db, gateway_id)
     end = to if to is not None else datetime.now(UTC)
-    start = from_ if from_ is not None else end - DEFAULT_RANGE
+    try:
+        start = from_ if from_ is not None else end - DEFAULT_RANGE
+    except OverflowError:
+        raise BadRequest("invalid_range", "to is too early") from None
     if start >= end:
         raise BadRequest("invalid_range", "from must be before to")
     if end - start > MAX_RANGE:

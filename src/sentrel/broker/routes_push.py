@@ -50,7 +50,7 @@ from sentrel.telemetry.decoders import DECODERS, DecodeError
 from sentrel.telemetry.ingest import FUTURE_SKEW, MAX_AGE, ingest_samples
 from sentrel.telemetry.partitions import ensure_months, month_of
 from sentrel.telemetry.receptions import Outcome, Reception, ReceptionRow, record_reception
-from sentrel.telemetry.routes_ingest import DroppedOut
+from sentrel.telemetry.schemas import DroppedOut
 
 logger = logging.getLogger("sentrel.broker")
 

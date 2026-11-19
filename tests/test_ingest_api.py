@@ -216,3 +216,17 @@ async def test_reading_key_longer_than_any_channel_key_is_422(client: httpx.Asyn
     assert r.status_code == 422, r.text
     assert r.json()["error"]["code"] == "validation_error"
     assert longest not in r.text and huge not in r.text  # the 422 does not echo them either
+
+
+async def test_reading_keys_that_cannot_be_echoed_are_422(client: httpx.AsyncClient) -> None:
+    """A lone surrogate or a NUL cannot be rendered back (or stored), so the body is refused."""
+    _, device, headers = await _setup()
+    for key in ("\ud800", "a\x00b"):
+        body = {"samples": [{"ts": _ts(minutes=1), "readings": {key: 1, "air.humidity": 40}}]}
+        r = await client.post(
+            _url(device),
+            content=json.dumps(body),  # ensure_ascii escapes the surrogate
+            headers={**headers, "Content-Type": "application/json"},
+        )
+        assert r.status_code == 422, (key, r.text)
+        assert r.json()["error"]["code"] == "validation_error"

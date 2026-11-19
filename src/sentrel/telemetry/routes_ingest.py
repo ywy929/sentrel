@@ -10,18 +10,12 @@ from sentrel.devices.routes_devices import load_device
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.schemas import CamelModel
-from sentrel.telemetry.ingest import Dropped, DropReason, Sample, ingest_samples
-from sentrel.telemetry.schemas import IngestBody
+from sentrel.telemetry.ingest import Dropped, Sample, ingest_samples
+from sentrel.telemetry.schemas import DroppedOut, IngestBody
 
 router = APIRouter(prefix="/devices", tags=["telemetry"])
 
 WriteTelemetry = Annotated[Principal, Depends(require("telemetry:write"))]
-
-
-class DroppedOut(CamelModel):
-    ts: datetime
-    key: str | None
-    reason: DropReason
 
 
 class IngestOut(CamelModel):

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -153,3 +154,32 @@ async def test_viewer_can_read(client: httpx.AsyncClient) -> None:
     response = await client.get(_url(gateway.id), headers=headers)
     assert response.status_code == 200
     assert len(response.json()["items"]) == 1
+
+
+def _cursor(raw: str) -> str:
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+async def test_receptions_malformed_cursors_are_400_not_500(client: httpx.AsyncClient) -> None:
+    _, gateway, headers = await _setup()
+    ts = "2026-01-01T00:00:00+00:00"
+    cursors = {
+        "deeply-nested": _cursor("[" * 3000),
+        "nul-message-id": _cursor(json.dumps([ts, "a\x00b"])),
+        "lone-surrogate-message-id": _cursor(r'["' + ts + r'", "\ud800"]'),
+        "empty-message-id": _cursor(json.dumps([ts, ""])),
+        "overlong-message-id": _cursor(json.dumps([ts, "m" * 129])),
+    }
+    for name, cursor in cursors.items():
+        response = await client.get(_url(gateway.id, f"?cursor={cursor}"), headers=headers)
+        assert response.status_code == 400, name
+        assert response.json()["error"]["code"] == "invalid_cursor", name
+
+
+async def test_receptions_range_at_the_datetime_floor_is_400(client: httpx.AsyncClient) -> None:
+    _, gateway, headers = await _setup()
+    response = await client.get(
+        _url(gateway.id, f"?to={_q(datetime(1, 1, 1, tzinfo=UTC))}"), headers=headers
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_range"
