@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
+from sentrel.alarms.thresholds import evaluate_device
 from sentrel.devices.routes_devices import load_device
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -34,12 +35,16 @@ async def post_telemetry(
 ) -> IngestOut:
     # No telemetry read before ingest_samples: it ensures partitions on its own connection.
     device = await load_device(db, device_id)
+    now = datetime.now(UTC)
     result = await ingest_samples(
         db,
         device=device,
         samples=[Sample(ts=s.ts, readings=s.readings) for s in body.samples],
-        now=datetime.now(UTC),
+        now=now,
     )
+    # After the latest values are written, in this transaction; nothing stored, nothing to do.
+    if result.accepted > 0:
+        await evaluate_device(db, device=device, now=now)
     return IngestOut(
         accepted=result.accepted,
         duplicates=result.duplicates,

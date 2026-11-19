@@ -14,8 +14,9 @@ The order of work is the contract:
    tenant. Otherwise ``dropped unknown_gateway``, no reception.
 3. Ensure the reception month's partition, then in one ``tenant_session``: a message
    already logged is a ``duplicate`` and nothing else happens.
-4. to 7. Find the device under that gateway, check the size, decode, ingest, and log the
-   reception (``dropped`` with a reason, or ``stored`` with counts).
+4. to 7. Find the device under that gateway, check the size, decode, ingest, evaluate the
+   device's threshold rules if anything was stored, and log the reception (``dropped`` with
+   a reason, or ``stored`` with counts).
 
 The device and its tenant come from the attributes the forwarder copied from the topic,
 never from the payload.
@@ -39,6 +40,7 @@ from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.thresholds import evaluate_device
 from sentrel.broker.gateways import find_live_broker_gateway
 from sentrel.catalogue.models import DeviceType
 from sentrel.db.session import system_session, tenant_session
@@ -278,7 +280,10 @@ async def _deliver(db: AsyncSession, tenant_id: UUID, message: _Message) -> Push
         detail = str(error)[:MAX_DETAIL_LENGTH]
         return await _drop(db, tenant_id, message, device.id, "decode_error", detail)
 
-    result = await ingest_samples(db, device=device, samples=samples, now=datetime.now(UTC))
+    now = datetime.now(UTC)
+    result = await ingest_samples(db, device=device, samples=samples, now=now)
+    if result.accepted > 0:
+        await evaluate_device(db, device=device, now=now)
     reception = _reception(
         message,
         device.id,

@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.store import clear_open, lock_target
 from sentrel.catalogue.routes_device_types import load_device_type
 from sentrel.catalogue.spec import ChannelSpec, DataType
 from sentrel.devices.cascade import soft_delete_devices
@@ -247,6 +248,7 @@ async def update_device(
         if gateway_site != zone.site_id:
             raise _site_mismatch()
         device.zone_id = zone.id
+    leaving_service = body.in_service is False and device.in_service
     if body.in_service is not None:
         device.in_service = body.in_service
     if body.name is not None and body.name != device.name:
@@ -259,6 +261,13 @@ async def update_device(
             .values(name=body.name)
         )
     await db.flush()
+    if leaving_service:
+        # Last, after every row lock (device, then its gateway): the alarm lock comes after
+        # row locks. An evaluation waiting on it re-reads the device and raises nothing.
+        await lock_target(db, device.id)
+        await clear_open(
+            db, device_id=device.id, rule_keys=None, reason="not_in_service", now=datetime.now(UTC)
+        )
     return await _device_out(db, device)
 
 

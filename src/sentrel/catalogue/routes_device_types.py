@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
+from sentrel.alarms.thresholds import evaluate_device
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
 from sentrel.devices.channels import resync_channels
@@ -251,7 +252,30 @@ async def update_device_type(
     await _flush(db)
     if body.channels is not None:
         await resync_channels(db, device_type.id, body.channels)
+    if needs_lock:
+        await _reevaluate(db, device_type.id)
     return _out(device_type)
+
+
+async def _reevaluate(db: AsyncSession, device_type_id: UUID) -> None:
+    """Evaluate every live, in-service device of the type against the rules and channels this
+    PATCH leaves behind, so a changed threshold or a removed rule takes effect at once.
+
+    The type row is held ``FOR UPDATE`` (a row lock), then each device's alarm lock is taken
+    in ascending id order: the store's order, row locks before target locks.
+    """
+    devices = await db.scalars(
+        select(Device)
+        .where(
+            Device.device_type_id == device_type_id,
+            Device.deleted_at.is_(None),
+            Device.in_service.is_(True),
+        )
+        .order_by(Device.id)
+    )
+    now = datetime.now(UTC)
+    for device in devices.all():
+        await evaluate_device(db, device=device, now=now)
 
 
 @router.delete("/{device_type_id}", status_code=status.HTTP_204_NO_CONTENT)
