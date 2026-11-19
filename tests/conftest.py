@@ -7,6 +7,7 @@ code connects as ``sentrel_app`` (NOSUPERUSER NOBYPASSRLS), so row-level securit
 
 import asyncio
 import os
+import sys
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -33,6 +34,9 @@ from sentrel.settings import Settings
 from sentrel.telemetry import partitions
 from sentrel.tenancy.models import Tenant
 from tests.factories import make_tenant, make_user
+
+if sys.platform == "win32":  # aiomqtt needs add_reader, which the Proactor loop lacks
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 ROOT = Path(__file__).resolve().parent.parent
 PG_IMAGE = "postgres:16-alpine"

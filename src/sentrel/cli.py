@@ -5,6 +5,7 @@ Settings come from the environment (``SENTREL_*``), read when a command runs, ne
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from sentrel import scheduler as scheduler_process
+from sentrel.broker.forwarder import run_forwarder
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
 from sentrel.errors import AppError
@@ -167,3 +169,14 @@ def scheduler(
         return
     if not ok:
         raise typer.Exit(code=1)
+
+
+@app.command("forwarder")
+def forwarder() -> None:
+    """Subscribe to the broker's uplink topics and forward each message to the API."""
+    # aiomqtt needs add_reader, which the default Windows Proactor loop lacks.
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    try:
+        asyncio.run(run_forwarder(Settings()), loop_factory=loop_factory)
+    except KeyboardInterrupt:
+        return
