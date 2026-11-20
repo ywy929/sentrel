@@ -76,6 +76,8 @@ class VendorHttp:
             response = await self._client.request(method, url, headers=headers, params=params)
         except httpx.TimeoutException:
             raise VendorTransientError(None, "vendor request timed out") from None
+        except httpx.InvalidURL:
+            raise VendorPermanentError("vendor request could not be built") from None
         except httpx.HTTPError:
             raise VendorTransientError(None, "vendor request failed") from None
         status = response.status_code

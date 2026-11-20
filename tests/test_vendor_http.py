@@ -145,3 +145,23 @@ async def test_http_error_message_has_no_url_or_secret(status: int) -> None:
     for forbidden in ("hunter2", "secret-host", "example", "/v1/things", "leaked"):
         assert forbidden not in text
     assert info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://secret-host.example:99999999/x\x00hunter2",
+        "https://secret-host.example:abc/hunter2",
+    ],
+)
+async def test_http_invalid_url_is_permanent_and_sanitised(bad: str) -> None:
+    http, sleeps, calls = _make(lambda r: httpx.Response(200, json={}))
+    with pytest.raises(VendorPermanentError) as info:
+        await http.request("GET", bad)
+    assert type(info.value) is VendorPermanentError
+    assert str(info.value) == "vendor request could not be built"
+    text = str(info.value) + repr(info.value)
+    for forbidden in ("hunter2", "secret-host", "99999999"):
+        assert forbidden not in text
+    assert info.value.__cause__ is None
+    assert calls == [] and sleeps == []
