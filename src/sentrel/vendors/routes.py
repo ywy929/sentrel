@@ -49,7 +49,7 @@ _http_url: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
 def _valid_base_url(value: str) -> str:
     """The URL as written (stripped), if it is a plain http(s) URL of at most 300 characters."""
-    value = value.strip()
+    value = storable_text(value.strip())
     if len(value) > BASE_URL_MAX_LENGTH:
         raise ValueError(f"must be at most {BASE_URL_MAX_LENGTH} characters")
     # Exactly the database check (base_url ~ '^https?://'), so nothing accepted here can fail it.

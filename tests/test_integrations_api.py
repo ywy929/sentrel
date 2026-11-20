@@ -165,6 +165,8 @@ async def test_integration_rejects_unknown_vendor_bad_ref_bad_url_interval_bound
         {"baseUrl": "http:example.test"},
         {"baseUrl": "https:/x.test"},
         {"baseUrl": "https://x.test/a b"},
+        {"baseUrl": "https://x.test/\u0000a"},
+        {"baseUrl": "https:\\x.test"},
         {"baseUrl": "https://x.test/a	b"},
         {"baseUrl": "https://example.test/" + "a" * 300},
         {"baseUrl": "https://user:pw@example.test/"},
@@ -183,7 +185,12 @@ async def test_integration_rejects_unknown_vendor_bad_ref_bad_url_interval_bound
         assert r.status_code == 201, ok
     assert r.json()["pullIntervalSeconds"] == 3600
     patch_url = f"{INTEGRATIONS}/{r.json()['id']}"
-    for bad in ({"baseUrl": "gopher://x"}, {"pullIntervalSeconds": 5}, {"credentialRef": "x"}):
+    for bad in (
+        {"baseUrl": "gopher://x"},
+        {"baseUrl": "https://x.test/\u0000a"},
+        {"pullIntervalSeconds": 5},
+        {"credentialRef": "x"},
+    ):
         assert (await client.patch(patch_url, json=bad, headers=h)).status_code == 422, bad
 
 
@@ -356,3 +363,12 @@ async def test_feed_failure_alarm_kind_check(owner_conn: AsyncConnection) -> Non
         await insert("gateway_silence", "gateway_silence", device_id=device.id, gateway_id=None)
     with pytest.raises(IntegrityError, match="ck_alarms_kind"):
         await insert("bogus", "bogus", device_id=None, gateway_id=gateway.id)
+
+
+def test_valid_base_url_function_rejects_nul_and_backslash() -> None:
+    from sentrel.vendors.routes import _valid_base_url
+
+    for bad in ("https://x.test/\u0000a", "https:\\x.test", "HTTPS://x.test", "https://x.test/a b"):
+        with pytest.raises(ValueError):
+            _valid_base_url(bad)
+    assert _valid_base_url(" https://x.test/a ") == "https://x.test/a"
