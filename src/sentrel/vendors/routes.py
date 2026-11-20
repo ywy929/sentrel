@@ -1,5 +1,6 @@
 """The vendor catalog and a tenant's vendor integrations."""
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Self
 from uuid import UUID
@@ -42,6 +43,7 @@ ManageIntegrations = Annotated[Principal, Depends(require("integrations:manage")
 
 CredentialRef = Annotated[str, StringConstraints(pattern=CREDENTIAL_REF_PATTERN)]
 PullInterval = Annotated[int, Field(ge=PULL_INTERVAL_MIN, le=PULL_INTERVAL_MAX)]
+_SCHEME = re.compile(r"^https?://")
 _http_url: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
 
@@ -50,6 +52,9 @@ def _valid_base_url(value: str) -> str:
     value = value.strip()
     if len(value) > BASE_URL_MAX_LENGTH:
         raise ValueError(f"must be at most {BASE_URL_MAX_LENGTH} characters")
+    # Exactly the database check (base_url ~ '^https?://'), so nothing accepted here can fail it.
+    if not _SCHEME.match(value) or any(c.isspace() for c in value):
+        raise ValueError("must be an http or https URL without whitespace")
     try:
         parsed = _http_url.validate_python(value)
     except ValueError:
