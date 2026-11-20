@@ -363,8 +363,10 @@ threshold among its live, in-service devices that have one (no such device: not 
 reception inside the 90-day retention window: not evaluated). Its rule key is
 `gateway_silence`. While a gateway is silent its devices' silence alarms are suppressed: not
 raised, not cleared, not touched, because every device behind it would be silent for the same
-reason. If a gateway (or the device's threshold) stops being evaluable, the open silence alarm
-is cleared with reason `rule_removed` rather than left stranded. Self-reporting gateways are
+reason. If a device's type loses its silence settings, or a gateway is left with no live,
+in-service device that has a threshold, the open silence alarm is cleared with reason
+`rule_removed` rather than left stranded. (A gateway that has a threshold but no reception in
+the retention window is left as it is.) Self-reporting gateways are
 never evaluated for silence; their device is.
 
 A device with `inService: false` is skipped everywhere: setting it clears the device's open
@@ -407,8 +409,9 @@ with `SENTREL_SCHEDULER_SECRET`.
 
 `sentrel seed` gives "Room sensor" the three rules above plus `reportingIntervalSeconds: 60`,
 and "Refrigeration controller" `evaporator_warm: evaporator.temperature > -5` (major) plus the
-same interval. It does this only to a seeded type that has no rules yet, so it never overwrites
-a type you have edited. To raise an alarm on demand:
+same interval. It adds the rules only to a seeded type that has none, and the interval only when the
+type has neither `reportingIntervalSeconds` nor `staleAfterSeconds`, so it never overwrites
+rules or silence settings you set. To raise an alarm on demand:
 
 ```bash
 uv run sentrel simulate --config var/simulator.json --once --excursion quayside-hub-1-rs

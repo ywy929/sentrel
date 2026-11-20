@@ -4,8 +4,9 @@ Idempotent by natural key (tenant slug, user email, site slug within a tenant, z
 a site, device type name, gateway hardware id, device external id): each row is looked up and
 created only when missing, never updated, with one exception: a "Room sensor" type still on the
 phase 2 seed decoder (``passthrough``) moves to ``coldroom_v1``, and a seeded type with no
-alarm rules yet gains the rules and reporting interval below (rules already there are never
-replaced). Everything runs in one
+alarm rules yet gains the rules below, and the reporting interval too when it has neither a
+reporting interval nor a stale-after of its own (rules already there are never replaced, silence
+settings an operator set are never touched). Everything runs in one
 system-scope transaction, so a failure leaves nothing half-seeded.
 
 Per site: one physical gateway ``gw-<site-slug>``. Per zone (numbered from 1 in the order listed
@@ -205,7 +206,11 @@ async def _get_or_create_device_type(
             _specs.validate_python(device_type.channels),
         )
         device_type.alarm_rules = [dict(r) for r in rules]
-        device_type.reporting_interval_seconds = interval
+        if (
+            device_type.reporting_interval_seconds is None
+            and device_type.stale_after_seconds is None
+        ):
+            device_type.reporting_interval_seconds = interval
         await session.flush()
     return device_type
 

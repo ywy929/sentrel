@@ -313,3 +313,52 @@ async def test_seed_adds_rules_idempotently(
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
     kept = await _type_settings(owner_conn)
     assert all(v == {f"{_canon(json.loads(custom))}|60|900"} for v in kept.values()), kept
+
+
+async def test_seed_leaves_operator_silence_settings_alone(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    # Rules removed, silence tuned by an operator (stale 30 s, no interval: an interval of 60
+    # would break stale_after >= interval).
+    await owner_conn.execute(
+        text(
+            "update device_types set alarm_rules = '[]', reporting_interval_seconds = null, "
+            "stale_after_seconds = 30 where name = 'Room sensor'"
+        )
+    )
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    row = (
+        await owner_conn.execute(
+            text(
+                "select alarm_rules::text, reporting_interval_seconds, stale_after_seconds "
+                "from device_types where name = 'Room sensor' order by id"
+            )
+        )
+    ).first()
+    assert json.loads(row[0]) == ROOM_RULES or sorted(
+        json.loads(row[0]), key=lambda r: r["key"]
+    ) == sorted(ROOM_RULES, key=lambda r: r["key"])
+    assert (row[1], row[2]) == (None, 30)
+
+    # A type with an interval of its own keeps it too.
+    await owner_conn.execute(
+        text(
+            "update device_types set alarm_rules = '[]', reporting_interval_seconds = 120, "
+            "stale_after_seconds = null where name = 'Room sensor'"
+        )
+    )
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    interval = (
+        (
+            await owner_conn.execute(
+                text(
+                    "select reporting_interval_seconds from device_types where name = 'Room sensor'"
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    assert interval == 120
