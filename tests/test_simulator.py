@@ -113,6 +113,49 @@ def test_simulator_payloads() -> None:
         assert -5 <= float(props["snr"]) <= 12
 
 
+def test_simulator_excursion_payload() -> None:
+    rng = random.Random(5)
+    readings = device_readings(ROOM, {}, rng, excursion=True)
+    assert readings["air.temperature"] == 12.0
+    assert readings["air.humidity"] != 12.0
+    (sample,) = DECODERS["coldroom_v1"].decode(build_payload(ROOM, readings), NOW)
+    assert sample.readings["air.temperature"] == 12.0
+
+    # The excursion holds on later ticks, whatever the walk would do.
+    later = device_readings(ROOM, readings, rng, excursion=True)
+    assert later["air.temperature"] == 12.0
+
+    # A JSON device with the channel gets it too; one without it is left alone.
+    json_room = ROOM.model_copy(update={"decoder": "passthrough"})
+    doc = json.loads(build_payload(json_room, device_readings(json_room, {}, rng, excursion=True)))
+    assert doc["readings"]["air.temperature"] == 12.0
+    assert "air.temperature" not in device_readings(MIXED, {}, rng, excursion=True)
+
+    # Without the flag the walk stays near its base.
+    assert device_readings(ROOM, {}, random.Random(5))["air.temperature"] < 4
+
+
+def test_simulate_cli_rejects_an_unknown_excursion_device(tmp_path: Path) -> None:
+    doc = {
+        "brokerUrl": "mqtt://localhost:1883",
+        "gateways": [
+            {
+                "gatewayId": str(uuid.uuid4()),
+                "kind": "physical",
+                "password": "gk_x",
+                "devices": [{"externalId": "rs-1", "decoder": "coldroom_v1", "channels": []}],
+            }
+        ],
+    }
+    path = tmp_path / "sim.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    result = TyperRunner().invoke(
+        cli_app, ["simulate", "--config", str(path), "--once", "--excursion", "nope"]
+    )
+    assert result.exit_code == 1
+    assert "nope" in result.output
+
+
 def test_simulator_config_round_trips(tmp_path: Path) -> None:
     gateway_id = uuid.uuid4()
     doc = {

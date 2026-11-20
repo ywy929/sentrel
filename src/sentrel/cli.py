@@ -243,6 +243,10 @@ def simulate(
     ],
     interval: Annotated[float, typer.Option(min=0.1, help="Seconds between ticks.")] = 5,
     once: Annotated[bool, typer.Option(help="Publish one tick and exit.")] = False,
+    excursion: Annotated[
+        str | None,
+        typer.Option(help="External id of a device to hold at 12.0 C air temperature (an alarm)."),
+    ] = None,
 ) -> None:
     """Publish one uplink per simulated device per tick, one MQTT client per gateway."""
     try:
@@ -251,9 +255,14 @@ def simulate(
         raise _fail(f"Cannot read {config}: {exc.strerror}") from None
     except ValidationError:
         raise _fail(f"{config} is not a simulator config") from None
+    if excursion is not None and not any(
+        d.external_id == excursion for g in loaded.gateways for d in g.devices
+    ):
+        raise _fail(f"No simulated device with external id {excursion}")
     try:
         asyncio.run(
-            simulator.run(loaded, interval_s=interval, once=once), loop_factory=_selector_loop()
+            simulator.run(loaded, interval_s=interval, once=once, excursion=excursion),
+            loop_factory=_selector_loop(),
         )
     except KeyboardInterrupt:
         return

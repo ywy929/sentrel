@@ -3,7 +3,9 @@
 Idempotent by natural key (tenant slug, user email, site slug within a tenant, zone name within
 a site, device type name, gateway hardware id, device external id): each row is looked up and
 created only when missing, never updated, with one exception: a "Room sensor" type still on the
-phase 2 seed decoder (``passthrough``) moves to ``coldroom_v1``. Everything runs in one
+phase 2 seed decoder (``passthrough``) moves to ``coldroom_v1``, and a seeded type with no
+alarm rules yet gains the rules and reporting interval below (rules already there are never
+replaced). Everything runs in one
 system-scope transaction, so a failure leaves nothing half-seeded.
 
 Per site: one physical gateway ``gw-<site-slug>``. Per zone (numbered from 1 in the order listed
@@ -21,6 +23,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.broker.credentials import issue_secret
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import ChannelSpec
@@ -91,6 +94,28 @@ DEVICE_TYPES: dict[str, list[dict[str, object]]] = {
 DEVICE_DECODERS: dict[str, str] = {"Room sensor": "coldroom_v1"}
 # The decoder every seeded type had before the broker lane; only that one is ever replaced.
 _PHASE_2_DECODER = "passthrough"
+
+# device type name -> (alarm rules in the API's shape, reportingIntervalSeconds)
+DEVICE_ALARMS: dict[str, tuple[list[dict[str, str]], int]] = {
+    "Room sensor": (
+        [
+            {"key": "temp_high", "condition": "air.temperature > 8", "severity": "major"},
+            {"key": "temp_low", "condition": "air.temperature < 0", "severity": "minor"},
+            {"key": "door_open", "condition": "door.open == true", "severity": "warning"},
+        ],
+        60,
+    ),
+    "Refrigeration controller": (
+        [
+            {
+                "key": "evaporator_warm",
+                "condition": "evaporator.temperature > -5",
+                "severity": "major",
+            }
+        ],
+        60,
+    ),
+}
 
 _specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
 
@@ -171,6 +196,16 @@ async def _get_or_create_device_type(
         summary.created["device_types"] += 1
     elif device_type.decoder == _PHASE_2_DECODER and decoder != _PHASE_2_DECODER:
         device_type.decoder = decoder
+        await session.flush()
+    alarms = DEVICE_ALARMS.get(name)
+    if alarms is not None and not device_type.alarm_rules:
+        rules, interval = alarms
+        validate_rules(
+            [AlarmRuleSpec.model_validate(r) for r in rules],
+            _specs.validate_python(device_type.channels),
+        )
+        device_type.alarm_rules = [dict(r) for r in rules]
+        device_type.reporting_interval_seconds = interval
         await session.flush()
     return device_type
 

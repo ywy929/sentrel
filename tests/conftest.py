@@ -33,6 +33,7 @@ from sentrel.main import create_asgi_app
 from sentrel.settings import Settings
 from sentrel.telemetry import partitions
 from sentrel.tenancy.models import Tenant
+from tests.emqx import broker as broker  # noqa: F401  (session fixture, see tests/emqx.py)
 from tests.factories import make_tenant, make_user
 
 if sys.platform == "win32":  # aiomqtt needs add_reader, which the Proactor loop lacks

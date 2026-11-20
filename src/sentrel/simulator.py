@@ -39,6 +39,7 @@ NUMBER_SPREAD = 0.3
 NUMBER_STEP = 0.1
 FLIP_PROBABILITY = 0.02
 FIXED_STRING = "sim-1.0"
+EXCURSION_TEMPERATURE = 12.0  # deg C; above the seeded room sensor's temp_high (8)
 # Per-key bases for the demo channels; any other number key gets one derived from its name.
 NUMBER_BASES: Mapping[str, float] = {
     "air.temperature": 3.5,
@@ -101,12 +102,22 @@ def generate_value(
 
 
 def device_readings(
-    device: SimDevice, previous: Mapping[str, object], rng: random.Random
+    device: SimDevice,
+    previous: Mapping[str, object],
+    rng: random.Random,
+    *,
+    excursion: bool = False,
 ) -> dict[str, Value]:
-    """One value per channel of the device, each continuing from ``previous``."""
-    return {
+    """One value per channel of the device, each continuing from ``previous``.
+
+    With ``excursion``, ``air.temperature`` (if the device has it) is ``EXCURSION_TEMPERATURE``.
+    """
+    readings = {
         c.key: generate_value(c.data_type, c.key, previous.get(c.key), rng) for c in device.channels
     }
+    if excursion and "air.temperature" in readings:
+        readings["air.temperature"] = EXCURSION_TEMPERATURE
+    return readings
 
 
 def build_payload(device: SimDevice, readings: Mapping[str, Value]) -> bytes:
@@ -138,13 +149,16 @@ async def _tick(
     config: SimulatorConfig,
     state: dict[tuple[UUID, str], dict[str, Value]],
     rng: random.Random,
+    excursion: str | None = None,
 ) -> int:
     sent = 0
     for gateway in config.gateways:
         client = clients[gateway.gateway_id]
         for device in gateway.devices:
             key = (gateway.gateway_id, device.external_id)
-            readings = device_readings(device, state.get(key, {}), rng)
+            readings = device_readings(
+                device, state.get(key, {}), rng, excursion=device.external_id == excursion
+            )
             state[key] = readings
             properties = (
                 _publish_properties(radio_properties(rng)) if gateway.kind == "physical" else None
@@ -165,8 +179,11 @@ async def run(
     interval_s: float = 5,
     once: bool = False,
     seed: int | None = None,
+    excursion: str | None = None,
 ) -> None:
     """Connect every gateway, then publish a tick every ``interval_s`` (one tick with ``once``).
+
+    ``excursion`` names a device (external id) whose ``air.temperature`` reads 12.0 throughout.
 
     A refused connection or a lost link raises ``aiomqtt.MqttError``.
     """
@@ -188,7 +205,7 @@ async def run(
                 )
             )
         while True:
-            sent = await _tick(clients, config, state, rng)
+            sent = await _tick(clients, config, state, rng, excursion)
             logger.info("published %d uplinks from %d gateways", sent, len(clients))
             if once:
                 return

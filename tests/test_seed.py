@@ -255,3 +255,61 @@ async def test_seed_moves_a_phase_2_room_sensor_type_to_coldroom_v1(
         ).scalars()
     )
     assert decoders == {"coldroom_v1"}
+
+
+ROOM_RULES = [
+    {"key": "temp_high", "condition": "air.temperature > 8", "severity": "major"},
+    {"key": "temp_low", "condition": "air.temperature < 0", "severity": "minor"},
+    {"key": "door_open", "condition": "door.open == true", "severity": "warning"},
+]
+CONTROLLER_RULES = [
+    {"key": "evaporator_warm", "condition": "evaporator.temperature > -5", "severity": "major"}
+]
+
+
+def _canon(rules: object) -> str:
+    return json.dumps(rules, sort_keys=True)
+
+
+async def _type_settings(conn: AsyncConnection) -> dict[str, set[str]]:
+    rows = await conn.execute(
+        text(
+            "select name, alarm_rules::text, reporting_interval_seconds, stale_after_seconds "
+            "from device_types"
+        )
+    )
+    out: dict[str, set[str]] = {}
+    for name, rules, interval, stale in rows:
+        out.setdefault(name, set()).add(f"{_canon(json.loads(rules))}|{interval}|{stale}")
+    return out
+
+
+async def test_seed_adds_rules_idempotently(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    expected = {
+        "Room sensor": {f"{_canon(ROOM_RULES)}|60|None"},
+        "Refrigeration controller": {f"{_canon(CONTROLLER_RULES)}|60|None"},
+    }
+    assert await _type_settings(owner_conn) == expected
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert await _type_settings(owner_conn) == expected
+
+    # A seeded type that predates the rules (no rules, no interval) gains them on the next run.
+    await owner_conn.execute(
+        text("update device_types set alarm_rules = '[]', reporting_interval_seconds = null")
+    )
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert await _type_settings(owner_conn) == expected
+
+    # An operator's own rules (or a type they already tuned) are never clobbered.
+    custom = '[{"key": "mine", "condition": "air.temperature > 20", "severity": "critical"}]'
+    await owner_conn.execute(
+        text("update device_types set alarm_rules = cast(:r as jsonb), stale_after_seconds = 900"),
+        {"r": custom},
+    )
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    kept = await _type_settings(owner_conn)
+    assert all(v == {f"{_canon(json.loads(custom))}|60|900"} for v in kept.values()), kept
