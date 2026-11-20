@@ -46,7 +46,7 @@ MAX_SHELVE = timedelta(days=7)
 
 Status = Literal["active", "acknowledged", "shelved", "cleared"]
 Severity = Literal["critical", "major", "minor", "warning"]
-Kind = Literal["threshold", "silence", "gateway_silence"]
+Kind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
 DEFAULT_STATUSES: tuple[Status, ...] = ("active", "acknowledged")
 
 

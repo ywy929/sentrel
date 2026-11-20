@@ -37,6 +37,7 @@ from sentrel.telemetry.routes_read import bulk_router as telemetry_router
 from sentrel.telemetry.routes_read import device_router as telemetry_device_router
 from sentrel.telemetry.routes_receptions import router as receptions_router
 from sentrel.tenancy.routes_tenants import router as tenants_router
+from sentrel.vendors.routes import router as vendors_router
 
 logger = logging.getLogger("sentrel.access")
 error_logger = logging.getLogger("sentrel.error")
@@ -160,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(telemetry_router, prefix="/api/v1")
     app.include_router(receptions_router, prefix="/api/v1")
     app.include_router(alarms_router, prefix="/api/v1")
+    app.include_router(vendors_router, prefix="/api/v1")
 
     app.include_router(broker_auth_router)
     app.include_router(broker_push_router)

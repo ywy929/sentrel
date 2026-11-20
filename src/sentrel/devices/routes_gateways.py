@@ -1,7 +1,7 @@
 """Gateways: how readings reach the platform. Created directly only as physical or vendor_cloud."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -21,6 +21,7 @@ from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.vendors.routes import load_integration
 
 router = APIRouter(tags=["gateways"])
 
@@ -37,9 +38,12 @@ class GatewayCreate(CamelModel):
     name: Name
     transport: Transport | None = None
     hardware_id: HardwareId | None = None
+    integration_id: UUID | None = None
 
     @model_validator(mode="after")
     def _transport_matches_kind(self) -> Self:
+        if (self.kind == "vendor_cloud") != (self.integration_id is not None):
+            raise ValueError("integrationId is required for, and only for, a vendor_cloud gateway")
         expected = _DEFAULT_TRANSPORT[self.kind]
         if self.transport is None:
             self.transport = expected
@@ -60,6 +64,13 @@ class GatewayUpdate(CamelPatchModel):
         return self
 
 
+class PullMarkers(CamelModel):
+    last_pulled_at: datetime | None
+    last_attempt_at: datetime | None
+    consecutive_failures: int
+    last_error: dict[str, Any] | None
+
+
 class GatewayOut(CamelModel):
     id: UUID
     site_id: UUID
@@ -68,6 +79,8 @@ class GatewayOut(CamelModel):
     name: str
     hardware_id: str | None
     broker_credentials_issued_at: datetime | None
+    integration_id: UUID | None
+    pull: PullMarkers | None
     created_at: datetime
     updated_at: datetime
 
@@ -81,6 +94,17 @@ def _out(gateway: Gateway) -> GatewayOut:
         name=gateway.name,
         hardware_id=gateway.hardware_id,
         broker_credentials_issued_at=gateway.broker_secret_issued_at,
+        integration_id=gateway.integration_id,
+        pull=(
+            PullMarkers(
+                last_pulled_at=gateway.last_pulled_at,
+                last_attempt_at=gateway.last_pull_attempt_at,
+                consecutive_failures=gateway.consecutive_pull_failures,
+                last_error=gateway.last_pull_error,
+            )
+            if gateway.kind == "vendor_cloud"
+            else None
+        ),
         created_at=gateway.created_at,
         updated_at=gateway.updated_at,
     )
@@ -126,6 +150,8 @@ async def create_gateway(
 ) -> GatewayOut:
     site = await load_site(db, site_id, lock="share")
     assert body.transport is not None  # filled in by the validator
+    if body.integration_id is not None:
+        await load_integration(db, body.integration_id, lock="share")
     gateway = Gateway(
         tenant_id=site.tenant_id,
         site_id=site.id,
@@ -133,6 +159,7 @@ async def create_gateway(
         transport=body.transport,
         name=body.name,
         hardware_id=body.hardware_id,
+        integration_id=body.integration_id,
     )
     db.add(gateway)
     await _flush(db)

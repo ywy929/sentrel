@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -9,11 +9,13 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
@@ -32,6 +34,14 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
         ForeignKeyConstraint(["tenant_id", "site_id"], ["sites.tenant_id", "sites.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "integration_id"],
+            ["vendor_integrations.tenant_id", "vendor_integrations.id"],
+        ),
+        CheckConstraint(
+            "(kind = 'vendor_cloud') = (integration_id IS NOT NULL)",
+            name="integration_iff_vendor_cloud",
+        ),
         CheckConstraint("kind IN ('physical', 'vendor_cloud', 'self_reporting')", name="kind"),
         CheckConstraint("transport IN ('broker', 'vendor_api')", name="transport"),
         CheckConstraint(
@@ -57,6 +67,17 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     broker_secret_issued_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    # vendor_cloud gateways only: the integration they pull through, and the pull markers.
+    integration_id: Mapped[UUID | None] = mapped_column(default=None)
+    pull_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_pulled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_pull_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    consecutive_pull_failures: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0")
+    )
+    last_pull_error: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True), default=None)
 
 
 class Device(IdMixin, TimestampMixin, SoftDeleteMixin, Base):

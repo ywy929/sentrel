@@ -1,5 +1,7 @@
 """Test data factories. They write through system_session(), the way tenant administration does."""
 
+from uuid import UUID
+
 from pydantic import TypeAdapter
 
 from sentrel.catalogue.models import DeviceType
@@ -12,6 +14,7 @@ from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
 from sentrel.identity.service_keys import generate_key
 from sentrel.tenancy.models import Tenant
+from sentrel.vendors.models import VendorIntegration
 
 
 async def make_tenant(slug: str = "acme", name: str | None = None) -> Tenant:
@@ -113,14 +116,63 @@ async def make_device_type(
     return device_type
 
 
+async def make_integration(
+    tenant: Tenant,
+    name: str = "Cloud 1",
+    vendor: str = "dummy",
+    base_url: str = "https://vendor.example.test",
+    credential_ref: str | None = "DUMMY_KEY",
+    pull_interval_seconds: int = 300,
+    enabled: bool = True,
+) -> VendorIntegration:
+    return await _insert_integration(
+        tenant.id,
+        name=name,
+        vendor=vendor,
+        base_url=base_url,
+        credential_ref=credential_ref,
+        pull_interval_seconds=pull_interval_seconds,
+        enabled=enabled,
+    )
+
+
+async def _insert_integration(
+    tenant_id: UUID,
+    *,
+    name: str,
+    vendor: str = "dummy",
+    base_url: str = "https://vendor.example.test",
+    credential_ref: str | None = "DUMMY_KEY",
+    pull_interval_seconds: int = 300,
+    enabled: bool = True,
+) -> VendorIntegration:
+    async with system_session() as s:
+        integration = VendorIntegration(
+            tenant_id=tenant_id,
+            vendor=vendor,
+            name=name,
+            base_url=base_url,
+            credential_ref=credential_ref,
+            pull_interval_seconds=pull_interval_seconds,
+            enabled=enabled,
+        )
+        s.add(integration)
+    return integration
+
+
 async def make_gateway(
     site: Site,
     name: str = "Gateway 1",
     kind: str = "physical",
     hardware_id: str | None = None,
+    integration: VendorIntegration | None = None,
 ) -> Gateway:
+    """A vendor_cloud gateway without ``integration`` gets a fresh integration of its own."""
+    if kind == "vendor_cloud" and integration is None:
+        integration = await _insert_integration(site.tenant_id, name=f"Integration for {name}")
     async with system_session() as s:
         gateway = Gateway(
+            integration_id=integration.id if integration is not None else None,
             tenant_id=site.tenant_id,
             site_id=site.id,
             kind=kind,

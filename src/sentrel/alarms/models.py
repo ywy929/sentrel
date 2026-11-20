@@ -23,11 +23,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base, IdMixin, TimestampMixin
 
-AlarmKind = Literal["threshold", "silence", "gateway_silence"]
+AlarmKind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
 AlarmStatus = Literal["active", "acknowledged", "shelved", "cleared"]
 ClearReason = Literal["recovered", "manual", "rule_removed", "not_in_service", "target_deleted"]
 
-KINDS: Final = ("threshold", "silence", "gateway_silence")
+KINDS: Final = ("threshold", "silence", "gateway_silence", "feed_failure")
 STATUSES: Final = ("active", "acknowledged", "shelved", "cleared")
 CLEAR_REASONS: Final = ("recovered", "manual", "rule_removed", "not_in_service", "target_deleted")
 SEVERITIES: Final = ("critical", "major", "minor", "warning")
@@ -55,6 +55,10 @@ class Alarm(IdMixin, TimestampMixin, Base):
             "(kind = 'threshold' AND rule_key LIKE 'threshold:_%') "
             "OR (kind <> 'threshold' AND rule_key = kind)",
             name="rule_key_matches_kind",
+        ),
+        CheckConstraint(
+            "kind NOT IN ('gateway_silence', 'feed_failure') OR gateway_id IS NOT NULL",
+            name="gateway_kinds_have_gateway",
         ),
         CheckConstraint(f"severity IN ({_in(SEVERITIES)})", name="severity"),
         CheckConstraint(f"status IN ({_in(STATUSES)})", name="status"),

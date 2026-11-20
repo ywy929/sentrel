@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.tenancy.models import Tenant
 from tests.conftest import TEST_BROKER_AUTH_SECRET, auth_headers
-from tests.factories import make_gateway, make_site, make_tenant, make_user
+from tests.factories import make_gateway, make_integration, make_site, make_tenant, make_user
 
 SITES = "/api/v1/sites"
 GATEWAYS = "/api/v1/gateways"
@@ -59,7 +59,12 @@ async def test_transport_defaults_by_kind(client: httpx.AsyncClient) -> None:
     h = await _headers(acme)
     url = f"{SITES}/{site.id}/gateways"
     physical = await client.post(url, json={"kind": "physical", "name": "P"}, headers=h)
-    cloud = await client.post(url, json={"kind": "vendor_cloud", "name": "V"}, headers=h)
+    integration = await make_integration(acme)
+    cloud = await client.post(
+        url,
+        json={"kind": "vendor_cloud", "name": "V", "integrationId": str(integration.id)},
+        headers=h,
+    )
     assert physical.json()["transport"] == "broker"
     assert cloud.json()["transport"] == "vendor_api"
     explicit = await client.post(
@@ -72,10 +77,18 @@ async def test_mismatched_kind_and_transport_is_422(client: httpx.AsyncClient) -
     acme = await make_tenant("acme")
     site = await make_site(acme)
     h = await _headers(acme)
+    integration = await make_integration(acme)
     url = f"{SITES}/{site.id}/gateways"
     for kind, transport in (("vendor_cloud", "broker"), ("physical", "vendor_api")):
         r = await client.post(
-            url, json={"kind": kind, "name": "X", "transport": transport}, headers=h
+            url,
+            json={
+                "kind": kind,
+                "name": "X",
+                "transport": transport,
+                "integrationId": str(integration.id) if kind == "vendor_cloud" else None,
+            },
+            headers=h,
         )
         assert r.status_code == 422, (kind, transport)
 

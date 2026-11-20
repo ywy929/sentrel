@@ -182,3 +182,33 @@ def test_alarms_table_indexes_and_checks(database: Database) -> None:
         assert f"ck_alarms_{name}" in constraints, name
     triggers = {row[1] for row in snapshot["triggers"] if row[0] == "alarms"}
     assert triggers == {"alarms_set_updated_at"}
+
+
+def test_vendor_integrations_table_and_gateway_linkage(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("vendor_integrations", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("vendor_integrations", "pull_interval_seconds")][4] == "300"
+    assert columns[("vendor_integrations", "status")][3] == "NO"
+    assert columns[("gateways", "integration_id")][3] == "YES"
+    assert columns[("gateways", "consecutive_pull_failures")][4] == "0"
+    assert columns[("gateways", "last_pull_error")][2] == "jsonb"
+    indexes = {row[1]: row[2] for row in snapshot["indexes"] if row[0] == "vendor_integrations"}
+    assert indexes["uq_vendor_integrations_tenant_id_name_live"].endswith(
+        "USING btree (tenant_id, lower(name)) WHERE (deleted_at IS NULL)"
+    )
+    constraints = {row[1]: row[2] for row in snapshot["constraints"] if row[0] == "gateways"}
+    assert constraints["fk_gateways_tenant_id_integration_id_vendor_integrations"] == (
+        "FOREIGN KEY (tenant_id, integration_id) REFERENCES vendor_integrations(tenant_id, id)"
+    )
+    assert "ck_gateways_integration_iff_vendor_cloud" in constraints
+    own = {row[1] for row in snapshot["constraints"] if row[0] == "vendor_integrations"}
+    assert {
+        "ck_vendor_integrations_base_url",
+        "ck_vendor_integrations_credential_ref",
+        "ck_vendor_integrations_pull_interval_range",
+        "ck_vendor_integrations_status",
+        "uq_vendor_integrations_tenant_id_id",
+    } <= own
+    triggers = {row[1] for row in snapshot["triggers"] if row[0] == "vendor_integrations"}
+    assert triggers == {"vendor_integrations_set_updated_at"}

@@ -22,6 +22,7 @@ from tests.factories import (
     make_device,
     make_device_type,
     make_gateway,
+    make_integration,
     make_service_key,
     make_site,
     make_tenant,
@@ -48,6 +49,8 @@ EXPECTED_PREFIXES = (
     f"{API}/devices",
     f"{API}/telemetry",
     f"{API}/alarms",
+    f"{API}/vendors",
+    f"{API}/integrations",
 )
 
 
@@ -116,6 +119,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         ).all()
     ) | {"tenants"}
     assert {"sites", "zones", "memberships", "service_principals", "receptions", "alarms"} <= tables
+    assert "vendor_integrations" in tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -134,7 +138,16 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
 
 
 @pytest.mark.parametrize(
-    "table", ["service_principals", "sites", "zones", "memberships", "receptions", "alarms"]
+    "table",
+    [
+        "service_principals",
+        "sites",
+        "zones",
+        "memberships",
+        "receptions",
+        "alarms",
+        "vendor_integrations",
+    ],
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
     a = await make_tenant("acme")
@@ -144,6 +157,7 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
         await make_zone(site)
         await make_service_key(tenant)
         await make_user(f"admin@{tenant.slug}.example", tenant=tenant)
+        await make_integration(tenant)
         gateway = await make_gateway(site)
         device = await make_device(
             await make_zone(site, "Chiller"), await make_device_type(tenant), gateway=gateway
