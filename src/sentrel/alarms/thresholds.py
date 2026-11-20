@@ -27,9 +27,10 @@ from sentrel.alarms.models import THRESHOLD_PREFIX, Alarm
 from sentrel.alarms.rules import AlarmRuleSpec, ParsedCondition, matches, parse_condition
 from sentrel.alarms.store import clear_open, lock_target, raise_or_touch
 from sentrel.catalogue.models import DeviceType
-from sentrel.catalogue.spec import ChannelSpec
+from sentrel.catalogue.spec import ChannelSpec, DataType
 from sentrel.devices.models import Device
 from sentrel.telemetry.models import LatestRow
+from sentrel.telemetry.values import from_columns
 
 _rules_adapter: TypeAdapter[list[AlarmRuleSpec]] = TypeAdapter(list[AlarmRuleSpec])
 _channels_adapter: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
@@ -49,7 +50,7 @@ class _Rule:
     condition: str
     severity: str
     parsed: ParsedCondition
-    data_type: str
+    data_type: DataType
 
 
 def _usable_rules(rules: list[AlarmRuleSpec], channels: list[ChannelSpec]) -> list[_Rule]:
@@ -64,23 +65,19 @@ def _usable_rules(rules: list[AlarmRuleSpec], channels: list[ChannelSpec]) -> li
         except ValueError:
             continue
         data_type = by_key.get(parsed.channel)
-        if data_type in ("number", "integer", "boolean"):
+        if data_type is not None and data_type != "string":
             usable.append(_Rule(rule.key, rule.condition, rule.severity, parsed, data_type))
     return usable
 
 
 def _value(rule: _Rule, row: LatestRow | None) -> float | int | bool | None:
-    """The latest value the rule compares, or None. A value in the wrong column (the channel's
-    data type changed) counts as no value."""
+    """The latest value the rule compares, or None: read exactly as the telemetry API reads it
+    (``from_columns``). A value in the wrong column (the channel's data type changed), or a
+    non-integral number under an integer channel, counts as no value."""
     if row is None:
         return None
-    if rule.data_type == "boolean":
-        return row.val_bool
-    if row.val_num is None:
-        return None
-    if rule.data_type == "integer" and float(row.val_num).is_integer():
-        return int(row.val_num)
-    return row.val_num
+    value = from_columns(row.val_num, row.val_bool, row.val_str, rule.data_type)
+    return None if isinstance(value, str) else value
 
 
 async def evaluate_device(db: AsyncSession, *, device: Device, now: datetime) -> ThresholdOutcome:
@@ -89,7 +86,10 @@ async def evaluate_device(db: AsyncSession, *, device: Device, now: datetime) ->
     1. Lock the device's alarms. 2. Skip a device that is deleted or not in service.
     3. Load the type's rules. 4. Read the latest values of their channels. 5. Per rule with a
     latest value: raise or touch if it matches, else clear it (``recovered``). 6. Clear open
-    threshold alarms whose rule is no longer declared (``rule_removed``).
+    threshold alarms whose rule is no longer declared, and those of a rule with no latest value
+    whose stored condition is not the declared one (the rule was retargeted, so the alarm
+    stands for a condition nobody declares), as ``rule_removed``. A rule that was evaluated
+    has already moved its alarm's condition on through the touch.
     """
     await lock_target(db, device.id)
     current = (
@@ -122,15 +122,16 @@ async def evaluate_device(db: AsyncSession, *, device: Device, now: datetime) ->
         )
         latest = {row.channel_key: row for row in rows}
 
-    raised = touched = skipped = 0
+    raised = touched = 0
     recovered: list[str] = []
+    skipped: dict[str, str] = {}  # rule key -> declared condition, for rules with no value
     for rule in rules:
+        rule_key = THRESHOLD_PREFIX + rule.key
         row = latest.get(rule.parsed.channel)
         value = _value(rule, row)
         if row is None or value is None:
-            skipped += 1
+            skipped[rule_key] = rule.condition
             continue
-        rule_key = THRESHOLD_PREFIX + rule.key
         if not matches(rule.parsed, value):
             recovered.append(rule_key)
             continue
@@ -163,19 +164,23 @@ async def evaluate_device(db: AsyncSession, *, device: Device, now: datetime) ->
 
     # Every declared rule counts as declared here, usable or not: removal is about the type.
     declared_keys = {THRESHOLD_PREFIX + spec.key for spec in specs}
-    open_keys = (
-        await db.scalars(
-            select(Alarm.rule_key).where(
+    open_alarms = (
+        await db.execute(
+            select(Alarm.rule_key, Alarm.condition).where(
                 Alarm.device_id == device.id,
                 Alarm.kind == "threshold",
                 Alarm.status != "cleared",
             )
         )
     ).all()
-    removed = sorted(set(open_keys) - declared_keys)
+    removed = sorted(
+        key
+        for key, condition in open_alarms
+        if key not in declared_keys or (key in skipped and condition != skipped[key])
+    )
     if removed:
         cleared += await clear_open(
             db, device_id=device.id, rule_keys=removed, reason="rule_removed", now=now
         )
 
-    return ThresholdOutcome(raised=raised, touched=touched, cleared=cleared, skipped=skipped)
+    return ThresholdOutcome(raised=raised, touched=touched, cleared=cleared, skipped=len(skipped))

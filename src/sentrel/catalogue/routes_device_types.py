@@ -32,8 +32,11 @@ _NAME_UNIQUE = "uq_device_types_tenant_id_name_live"
 _channels_adapter: TypeAdapter[Channels] = TypeAdapter(Channels)
 _rules_adapter: TypeAdapter[list[AlarmRuleSpec]] = TypeAdapter(list[AlarmRuleSpec])
 
-StaleAfter = Annotated[int, Field(ge=10)]
-"""How long a device may stay silent, in seconds: at least 10, no upper bound."""
+INT4_MAX = 2_147_483_647
+
+StaleAfter = Annotated[int, Field(ge=10, le=INT4_MAX)]
+"""How long a device may stay silent, in seconds: at least 10. The upper bound is the
+column's (a 4-byte integer), not a product limit."""
 
 Interval = Annotated[int, Field(ge=10, le=86400)]
 """Seconds between a device's reports, or how long it may stay silent: 10 to 86 400."""
@@ -209,8 +212,14 @@ async def update_device_type(
 ) -> DeviceTypeOut:
     # Rules are checked against the channels this PATCH leaves behind, so the stored rules are
     # re-checked when only the channels change; the channels are read under the lock for that.
-    needs_lock = body.channels is not None or body.alarm_rules is not None
-    lock: Literal["update"] | None = "update" if needs_lock else None
+    # The silence pair is checked the same way (staleAfter >= interval, one field against the
+    # stored other), so a PATCH of either takes the lock too: two such PATCHes queue on the row
+    # and the second checks what the first committed.
+    rules_change = body.channels is not None or body.alarm_rules is not None
+    silence_change = bool(
+        {"reporting_interval_seconds", "stale_after_seconds"} & body.model_fields_set
+    )
+    lock: Literal["update"] | None = "update" if rules_change or silence_change else None
     device_type = await load_device_type(db, device_type_id, lock=lock)
     channels = body.channels or _channels_adapter.validate_python(device_type.channels)
     rules = (
@@ -218,7 +227,7 @@ async def update_device_type(
         if body.alarm_rules is not None
         else _rules_adapter.validate_python(device_type.alarm_rules)
     )
-    if body.channels is not None or body.alarm_rules is not None:
+    if rules_change:
         try:
             validate_rules(rules, channels)
         except ValueError as exc:
@@ -252,7 +261,7 @@ async def update_device_type(
     await _flush(db)
     if body.channels is not None:
         await resync_channels(db, device_type.id, body.channels)
-    if needs_lock:
+    if rules_change:
         await _reevaluate(db, device_type.id)
     return _out(device_type)
 

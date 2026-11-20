@@ -1,3 +1,5 @@
+import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -6,6 +8,10 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from sentrel.catalogue.routes_device_types import DeviceTypeUpdate, update_device_type
+from sentrel.db.session import tenant_session
+from sentrel.errors import AppError
+from sentrel.identity.principal import ROLE_SCOPES, Principal
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
 from tests.factories import DEFAULT_CHANNELS, make_device_type, make_tenant, make_user
@@ -350,3 +356,101 @@ async def test_interval_upper_bound_but_stale_after_has_none(
     )
     assert r.status_code == 201, r.text
     assert r.json()["staleAfterSeconds"] == 172800
+
+
+def _raw(body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    """Send ``body`` with ASCII escapes, so a lone surrogate reaches the server as JSON."""
+    return {"content": json.dumps(body), "headers": {**headers, "content-type": "application/json"}}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "air.temperature > \ud800",
+        "air.temperature > \u0663",
+        "air.temperature > 8\x00",
+        "air.temperature" + " " * 190 + "> 8",
+    ],
+)
+async def test_bad_condition_text_is_422_on_create_and_patch(
+    client: httpx.AsyncClient, condition: str
+) -> None:
+    h = await _headers(await make_tenant("acme"))
+    bad = [{"key": "broken", "condition": condition}]
+    r = await client.post(TYPES, **_raw(_new(alarmRules=bad), h))
+    assert r.status_code == 422, r.text
+    made = (await client.post(TYPES, json=_new(), headers=h)).json()
+    r = await client.patch(f"{TYPES}/{made['id']}", **_raw({"alarmRules": bad}, h))
+    assert r.status_code == 422, r.text
+    got = (await client.get(f"{TYPES}/{made['id']}", headers=h)).json()
+    assert got["alarmRules"] == []
+
+
+async def test_stale_after_has_a_storage_upper_bound(client: httpx.AsyncClient) -> None:
+    h = await _headers(await make_tenant("acme"))
+    r = await client.post(TYPES, json=_new(staleAfterSeconds=2**31), headers=h)
+    assert r.status_code == 422, r.text
+    r = await client.post(TYPES, json=_new(staleAfterSeconds=2**31 - 1), headers=h)
+    assert r.status_code == 201, r.text
+    made = r.json()["id"]
+    r = await client.patch(f"{TYPES}/{made}", json={"staleAfterSeconds": 2**31}, headers=h)
+    assert r.status_code == 422, r.text
+
+
+async def test_silence_only_patch_locks_the_type(owner_conn: AsyncConnection) -> None:
+    """Two silence-only PATCHes on one type queue on its row, so the second checks the interval
+    against staleAfter as the first committed them (a 422, not a constraint violation)."""
+    tenant = await make_tenant("acme")
+    device_type = await make_device_type(tenant)
+    await owner_conn.execute(
+        text(
+            "update device_types set reporting_interval_seconds = 60, stale_after_seconds = 900 "
+            "where id = :t"
+        ),
+        {"t": device_type.id},
+    )
+    principal = Principal(
+        kind="user",
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        scopes=ROLE_SCOPES["admin"],
+        platform_admin=False,
+    )
+
+    async def second(pid_ready: asyncio.Future[int]) -> Any:
+        async with tenant_session(tenant.id) as db:
+            pid = (await db.execute(text("select pg_backend_pid()"))).scalar_one()
+            pid_ready.set_result(int(pid))
+            body = DeviceTypeUpdate.model_validate({"staleAfterSeconds": 300})
+            return await update_device_type(device_type.id, body, principal, db)
+
+    async with tenant_session(tenant.id) as t1:
+        body = DeviceTypeUpdate.model_validate({"reportingIntervalSeconds": 600})
+        await update_device_type(device_type.id, body, principal, t1)
+        ready: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(second(ready))
+        async with asyncio.timeout(10):
+            pid = await ready
+            while True:
+                waiting = await owner_conn.execute(
+                    text("select exists(select 1 from pg_locks where pid = :p and not granted)"),
+                    {"p": pid},
+                )
+                if waiting.scalar_one():
+                    break
+                assert not task.done(), "the second PATCH finished without waiting for the first"
+                await asyncio.sleep(0)
+    async with asyncio.timeout(10):
+        with pytest.raises(AppError) as caught:
+            await task
+    assert caught.value.status == 422
+    row = (
+        await owner_conn.execute(
+            text(
+                "select reporting_interval_seconds, stale_after_seconds from device_types "
+                "where id = :t"
+            ),
+            {"t": device_type.id},
+        )
+    ).one()
+    assert tuple(row) == (600, 900)

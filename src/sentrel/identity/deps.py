@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sentrel.db.session import system_session, tenant_session
 from sentrel.errors import BadRequest, Forbidden, NotFound, Unauthenticated
 from sentrel.identity.models import Membership, ServicePrincipal, User
-from sentrel.identity.principal import PLATFORM_SCOPE, ROLE_SCOPES, Principal
+from sentrel.identity.principal import PLATFORM_SCOPE, ROLE_SCOPES, SERVICE_SCOPES, Principal
 from sentrel.identity.service_keys import KEY_MARKER, hash_key, key_matches, key_prefix
 from sentrel.identity.tokens import decode_access_token
 from sentrel.settings import Settings
@@ -60,7 +60,9 @@ async def _service_principal(db: AsyncSession, credential: str) -> Principal:
         kind="service",
         id=row.id,
         tenant_id=row.tenant_id,
-        scopes=frozenset(row.scopes),
+        # Cut to what a key may hold, whatever the row says: a write path that skipped the
+        # create-time check cannot hand a key a people-only scope.
+        scopes=frozenset(row.scopes) & SERVICE_SCOPES,
         platform_admin=False,
     )
 

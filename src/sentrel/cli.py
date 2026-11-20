@@ -139,7 +139,7 @@ def _write_private(path: Path, text: str) -> None:
 
 async def _seed(
     password: str, simulator_path: Path | None
-) -> tuple[dict[str, int], list[str], int]:
+) -> tuple[dict[str, int], list[str], int, list[str]]:
     settings = Settings()
     db_engine.configure(settings.database_url)
     gateways = 0
@@ -153,7 +153,7 @@ async def _seed(
                 _write_private(simulator_path, json.dumps(config, indent=2) + "\n")
     finally:
         await db_engine.dispose_engines()
-    return summary.created, summary.sign_ins, gateways
+    return summary.created, summary.sign_ins, gateways, summary.notes
 
 
 @app.command("seed")
@@ -178,8 +178,10 @@ def seed(
         validate_new_password(password)
     except AppError as exc:
         raise _fail(exc.message) from None
-    created, sign_ins, gateways = asyncio.run(_seed(password, simulator_config_path))
+    created, sign_ins, gateways, notes = asyncio.run(_seed(password, simulator_config_path))
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
+    for note in notes:
+        typer.echo(f"Note: {note}")
     typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
     for email in sign_ins:
         typer.echo(f"  {email}")

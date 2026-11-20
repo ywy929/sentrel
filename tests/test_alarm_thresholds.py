@@ -11,11 +11,15 @@ import httpx
 from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from sentrel.alarms.rules import AlarmRuleSpec
+from sentrel.alarms.thresholds import _usable_rules, _value
 from sentrel.catalogue.models import DeviceType
+from sentrel.catalogue.spec import ChannelSpec
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Zone
 from sentrel.telemetry.decoders import encode_coldroom_v1
+from sentrel.telemetry.models import LatestRow
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
 from tests.factories import (
@@ -392,3 +396,54 @@ async def test_ingest_with_all_readings_dropped_does_not_evaluate(
     assert result["accepted"] == 0
     assert len(result["dropped"]) == 2
     assert await _alarms(owner_conn, w.device.id) == []
+
+
+async def test_threshold_change_while_alarming_refreshes_condition(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    w = await _world()
+    await _ingest(client, w, {"air.temperature": 10.0})
+    lower = {**TOO_WARM, "condition": "air.temperature > 5"}
+    r = await client.patch(
+        f"{API}/device-types/{w.device_type.id}",
+        json={"alarmRules": [lower]},
+        headers=await _admin(w.tenant),
+    )
+    assert r.status_code == 200, r.text
+    rows = await _alarms(owner_conn, w.device.id)
+    assert [(r["status"], r["condition"]) for r in rows] == [("active", "air.temperature > 5")]
+
+
+async def test_rule_retargeted_to_unreported_channel_clears_old_alarm(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    w = await _world()
+    await _ingest(client, w, {"air.temperature": 10.0})
+    retargeted = {**TOO_WARM, "condition": "air.humidity > 90"}
+    r = await client.patch(
+        f"{API}/device-types/{w.device_type.id}",
+        json={"alarmRules": [retargeted]},
+        headers=await _admin(w.tenant),
+    )
+    assert r.status_code == 200, r.text
+    rows = await _alarms(owner_conn, w.device.id)
+    assert [(r["status"], r["clear_reason"]) for r in rows] == [("cleared", "rule_removed")]
+    # The retargeted rule raises afresh once its channel reports.
+    await _ingest(client, w, {"air.humidity": 95.0})
+    rows = _open(await _alarms(owner_conn, w.device.id))
+    assert [(r["status"], r["condition"]) for r in rows] == [("active", "air.humidity > 90")]
+
+
+def test_value_agrees_with_telemetry_reader_on_integer_channels() -> None:
+    """A non-integral number under an integer channel is no value, as the telemetry API reads it."""
+    rule = _usable_rules(
+        [AlarmRuleSpec(key="r", condition="compressor.state > 2")],
+        [ChannelSpec(key="compressor.state", data_type="integer")],
+    )[0]
+
+    def row(val: float) -> LatestRow:
+        return LatestRow(channel_key="compressor.state", ts=datetime.now(UTC), val_num=val)
+
+    assert _value(rule, row(3.5)) is None
+    assert _value(rule, row(float("inf"))) is None
+    assert _value(rule, row(3.0)) == 3 and isinstance(_value(rule, row(3.0)), int)

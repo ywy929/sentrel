@@ -5,6 +5,7 @@
 ``== false`` and nothing else. ``string`` channels take no rules.
 """
 
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -13,22 +14,24 @@ from typing import Annotated, Literal, cast
 from pydantic import Field
 
 from sentrel.catalogue.spec import ChannelSpec
-from sentrel.schemas import CamelModel
+from sentrel.schemas import CamelModel, StorableText
 
 Severity = Literal["critical", "major", "minor", "warning"]
 Operator = Literal["<", "<=", ">", ">=", "=="]
 
 RULE_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
 MAX_RULES = 50
+MAX_CONDITION_LENGTH = 200
 
-_CONDITION = re.compile(r"^\s*([A-Za-z0-9_.]+)\s*(<=|>=|==|<|>)\s*(\S+)\s*$")
-_INTEGER = re.compile(r"-?\d+")
-_DECIMAL = re.compile(r"-?\d+(\.\d+)?")
+# re.ASCII: ``\d`` and ``\s`` match ASCII digits and whitespace only.
+_CONDITION = re.compile(r"^\s*([A-Za-z0-9_.]+)\s*(<=|>=|==|<|>)\s*(\S+)\s*$", re.ASCII)
+_INTEGER = re.compile(r"-?\d+", re.ASCII)
+_DECIMAL = re.compile(r"-?\d+(\.\d+)?", re.ASCII)
 
 
 class AlarmRuleSpec(CamelModel):
     key: Annotated[str, Field(pattern=RULE_KEY_PATTERN)]
-    condition: str
+    condition: Annotated[StorableText, Field(max_length=MAX_CONDITION_LENGTH)]
     severity: Severity = "warning"
 
 
@@ -44,7 +47,10 @@ def parse_condition(text: str) -> ParsedCondition:
 
     The channel's type is not known here, so this refuses only what is wrong whatever the
     channel is; ``validate_rules`` checks the operator and literal against the channel.
+    Messages never echo the literal (it may not even be encodable).
     """
+    if not text.isascii():
+        raise ValueError("a condition must be ASCII text")
     found = _CONDITION.match(text)
     if found is None:
         raise ValueError("expected '<channel> <op> <value>' with op one of < <= > >= ==")
@@ -60,8 +66,10 @@ def parse_condition(text: str) -> ParsedCondition:
         if op == "==":
             raise ValueError("== takes an integer literal")
         value = float(literal)
+        if not math.isfinite(value):
+            raise ValueError("the number is too large")
     else:
-        raise ValueError(f"'{literal}' is not a decimal number, true or false")
+        raise ValueError("the value is not a decimal number, true or false")
     return ParsedCondition(channel, cast(Operator, op), value)
 
 

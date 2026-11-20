@@ -130,6 +130,7 @@ class SeedSummary:
         )
     )
     sign_ins: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
 
 async def _get_or_create_user(
@@ -201,10 +202,15 @@ async def _get_or_create_device_type(
     alarms = DEVICE_ALARMS.get(name)
     if alarms is not None and not device_type.alarm_rules:
         rules, interval = alarms
-        validate_rules(
-            [AlarmRuleSpec.model_validate(r) for r in rules],
-            _specs.validate_python(device_type.channels),
-        )
+        try:
+            validate_rules(
+                [AlarmRuleSpec.model_validate(r) for r in rules],
+                _specs.validate_python(device_type.channels),
+            )
+        except ValueError as exc:
+            # An operator changed the type's channels; their type, their call. Leave it as is.
+            summary.notes.append(f"{tenant.slug}: left the alarm rules of '{name}' unset ({exc})")
+            return device_type
         device_type.alarm_rules = [dict(r) for r in rules]
         if (
             device_type.reporting_interval_seconds is None

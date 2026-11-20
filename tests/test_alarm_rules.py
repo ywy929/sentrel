@@ -122,3 +122,40 @@ def test_matches_booleans() -> None:
     off = ParsedCondition("door.open", "==", False)
     assert matches(on, True) and not matches(on, False)
     assert matches(off, False) and not matches(off, True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "air.temperature > \ud800",
+        "air.temperature > \u0663",  # an Arabic-Indic digit three: \d alone would take it
+        "air.temperature\u00a0> 8",  # a no-break space: \s alone would take it
+        "air.temp\u00e9rature > 8",
+    ],
+)
+def test_non_ascii_condition_refused_without_echo(text: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        parse_condition(text)
+    message = str(caught.value)
+    message.encode("utf-8")  # never echoes an unencodable literal
+    assert all(ch.isascii() for ch in message)
+
+
+def test_overlong_literal_refused_not_infinite() -> None:
+    with pytest.raises(ValueError):
+        parse_condition("air.temperature > " + "1" * 400 + ".5")
+
+
+def test_condition_max_length() -> None:
+    padded = "air.temperature" + " " * 180 + "> 8"
+    assert len(padded) <= 200
+    AlarmRuleSpec(key="r", condition=padded)
+    with pytest.raises(ValueError):
+        AlarmRuleSpec(key="r", condition=padded + " " * (201 - len(padded)))
+
+
+@pytest.mark.parametrize("text", ["air.temperature > \ud800", "air.temperature > 8\x00"])
+def test_condition_must_be_storable_text(text: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        AlarmRuleSpec(key="r", condition=text)
+    str(caught.value).encode("utf-8")

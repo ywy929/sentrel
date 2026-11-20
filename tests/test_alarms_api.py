@@ -1,6 +1,7 @@
 """The alarm workflow API: list, summary, get, acknowledge, shelve, unshelve, clear."""
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from tests.factories import (
     make_device,
     make_device_type,
     make_gateway,
+    make_service_key,
     make_site,
     make_tenant,
     make_user,
@@ -544,3 +546,40 @@ async def test_extreme_range_bounds_are_400(
     r = await client.get(URL, params={name: value}, headers=e.viewer)
     assert r.status_code == 400, r.text
     assert r.json()["error"]["code"] == "invalid_range"
+
+
+@pytest.mark.parametrize("notes", ["door\x00repair", "door \ud800 repair"])
+async def test_notes_must_be_storable_text_422(client: httpx.AsyncClient, notes: str) -> None:
+    e = await _env()
+    a = await _raise(e.tenant, device=e.device)
+    for action, body in (
+        ("acknowledge", {"notes": notes}),
+        ("shelve", {"until": _until(1), "notes": notes}),
+        ("clear", {"notes": notes}),
+    ):
+        r = await client.post(
+            f"{URL}/{a}/{action}",
+            content=json.dumps(body),
+            headers={**e.operator, "content-type": "application/json"},
+        )
+        assert r.status_code == 422, (action, r.text)
+    got = await _get(client, e, a)
+    assert (got["status"], got["notes"]) == ("active", None)
+
+
+async def test_service_key_with_stored_write_scope_still_403(client: httpx.AsyncClient) -> None:
+    """The scopes a key carries are cut to what a key may hold, whatever the row says."""
+    e = await _env()
+    a = await _raise(e.tenant, device=e.device)
+    _, key = await make_service_key(e.tenant, scopes=("alarms:read", "alarms:write"))
+    headers = {"Authorization": f"Bearer {key}"}
+    assert (await client.get(URL, headers=headers)).status_code == 200
+    for action, body in (
+        ("acknowledge", None),
+        ("shelve", {"until": _until(1)}),
+        ("unshelve", None),
+        ("clear", None),
+    ):
+        r = await _post(client, e, a, action, body, headers=headers)
+        assert r.status_code == 403, action
+    assert (await _get(client, e, a))["status"] == "active"

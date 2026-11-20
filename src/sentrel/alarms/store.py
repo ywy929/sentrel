@@ -77,8 +77,9 @@ async def raise_or_touch(
 
     The conflict target names the partial unique index's columns and repeats its predicate,
     which is how Postgres infers a partial index for ``ON CONFLICT``. A touch moves only
-    ``last_evaluated_at``, ``last_value`` and ``severity``: the status, ``raised_at`` and the
-    workflow columns stay, so an acknowledged or shelved alarm keeps its status.
+    ``last_evaluated_at``, ``last_value``, ``severity`` and ``condition`` (so a changed
+    threshold shows at once): the status, ``raised_at`` and the workflow columns stay, so an
+    acknowledged or shelved alarm keeps its status.
 
     "Raised" or "touched" comes from ``RETURNING (xmax = 0)``: a freshly inserted row version
     has no deleting or locking transaction, so its ``xmax`` is 0; the version an ``ON
@@ -111,6 +112,7 @@ async def raise_or_touch(
             "last_evaluated_at": row.excluded.last_evaluated_at,
             "last_value": row.excluded.last_value,
             "severity": row.excluded.severity,
+            "condition": row.excluded.condition,
         },
     ).returning(literal_column("(xmax = 0)", Boolean))
     inserted = (await db.execute(stmt)).scalar_one()

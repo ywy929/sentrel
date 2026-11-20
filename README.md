@@ -342,18 +342,20 @@ is allowed only on `integer` channels, with an integer. A `boolean` channel take
 `major`, `minor` or `warning` (the default). A rule key matches `^[a-z][a-z0-9_]{0,31}$` and is
 unique within the type. A rule that breaks any of this is a `422` naming the rule.
 
-Rules are checked against the committed latest values right after every ingest (REST, broker
-and push alike, in the same transaction as the write), not against the incoming message. A
+Rules are checked against the committed latest values right after every ingest (on both
+lanes, REST and broker, in the same transaction as the write), not against the incoming message. A
 rule whose channel has no value yet neither raises nor clears. The alarm's rule key is
 `threshold:<key>`. When the condition stops holding, the alarm is cleared with reason
 `recovered`. Changing a type's rules or channels re-evaluates every live, in-service device of
-that type inside the `PATCH`, so a new threshold applies at once and a removed rule clears its
-alarms at once (reason `rule_removed`).
+that type inside the `PATCH`, so a new threshold applies at once (an open alarm shows the new
+condition) and a removed rule clears its alarms at once (reason `rule_removed`). A rule whose
+condition changed and whose channel has no value yet clears its open alarm the same way, since
+that alarm stands for a condition no longer declared.
 
 ### Silence
 
 A type can declare `reportingIntervalSeconds` (10 to 86 400) and `staleAfterSeconds` (at least
-the interval when both are set). A device is silent when its newest reading is older than the
+10, and at least the interval when both are set; the column caps it at 2 147 483 647). A device is silent when its newest reading is older than the
 threshold: `staleAfterSeconds` if set, else three times `reportingIntervalSeconds`, else none
 (the device is never alarmed). A device that has never reported raises nothing. The alarm's
 rule key is `silence`, and a fresh reading clears it as `recovered`.
@@ -381,13 +383,18 @@ Statuses are `active`, `acknowledged`, `shelved` and `cleared`; open means not c
 |---|---|---|---|
 | acknowledge | `POST /alarms/{id}/acknowledge` | `active` | `acknowledged` |
 | shelve | `POST /alarms/{id}/shelve` with `until` | `active`, `acknowledged` | `shelved` |
+| shelve again | `POST /alarms/{id}/shelve` with `until` | `shelved` | `shelved`, with the new `until` |
 | unshelve | `POST /alarms/{id}/unshelve` | `shelved` | `active`, or `acknowledged` if it had been |
 | clear | `POST /alarms/{id}/clear` | any open | `cleared` (reason `manual`) |
 
 `until` must be in the future and at most 7 days ahead. A shelved alarm is still evaluated
 and keeps its latest value; when `until` passes, the sweep returns it to its prior status. A
-recovery or a removed rule clears a shelved alarm too. Every action takes an optional `notes`
-and records the acting user. `GET /alarms` lists `active` and `acknowledged` alarms by default (repeat
+recovery or a removed rule clears a shelved alarm too. Shelving an alarm that is already
+shelved moves its `until` and records the new shelver. Every action takes an optional `notes`
+(each note is stamped with the time and the user's id). Acknowledge, shelve and clear record
+the acting user (`acknowledgedBy`, `shelvedBy`, `clearedBy`); unshelve records no one and sets
+`shelvedBy` back to null. Acknowledging an alarm that is already acknowledged, or clearing one
+that is already cleared, changes nothing, and any `notes` sent with it are ignored. `GET /alarms` lists `active` and `acknowledged` alarms by default (repeat
 `status=` to select, e.g. `shelved` or `cleared` for history) with `severity`, `kind`, `deviceId`, `gatewayId`, `zoneId`,
 `siteId`, `from`, `to`, `limit` and `cursor` filters.
 
@@ -418,8 +425,8 @@ uv run sentrel simulate --config var/simulator.json --once --excursion quayside-
 ```
 
 `--excursion <externalId>` holds that device's `air.temperature` at 12.0 for the run, so
-`temp_high` raises. Stop the simulator and, after three minutes without a reading, the sweep
-raises `silence`.
+`temp_high` raises. Stop the simulator and, about three to four minutes after the last reading
+(the three-minute threshold plus up to one 60-second sweep), the sweep raises `silence`.
 
 ### Known limits
 

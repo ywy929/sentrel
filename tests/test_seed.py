@@ -362,3 +362,25 @@ async def test_seed_leaves_operator_silence_settings_alone(
         .first()
     )
     assert interval == 120
+
+
+async def test_seed_skips_rules_whose_channel_an_operator_removed(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    # An operator removed every rule and the door channel from the room sensor type.
+    await owner_conn.execute(
+        text(
+            "update device_types set alarm_rules = '[]', channels = ("
+            "  select jsonb_agg(c) from jsonb_array_elements(channels) c"
+            "  where c->>'key' <> 'door.open'"
+            ") where name = 'Room sensor'"
+        )
+    )
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    assert "Room sensor" in result.output and "door.open" in result.output
+    settings = await _type_settings(owner_conn)
+    assert all(v.startswith("[]|") for v in settings["Room sensor"]), settings
+    assert settings["Refrigeration controller"] == {f"{_canon(CONTROLLER_RULES)}|60|None"}

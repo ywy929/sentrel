@@ -32,7 +32,7 @@ from sentrel.errors import AppError, Conflict, NotFound
 from sentrel.hierarchy.models import Zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
-from sentrel.schemas import CamelModel, Page
+from sentrel.schemas import CamelModel, Page, StorableText
 
 router = APIRouter(prefix="/alarms", tags=["alarms"])
 
@@ -82,7 +82,7 @@ class AlarmOut(CamelModel):
 
 
 class Note(CamelModel):
-    notes: Annotated[str, Field(min_length=1, max_length=MAX_NOTE_LENGTH)] | None = None
+    notes: Annotated[StorableText, Field(min_length=1, max_length=MAX_NOTE_LENGTH)] | None = None
 
 
 class ShelveBody(Note):

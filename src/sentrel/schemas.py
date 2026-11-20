@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 
@@ -30,6 +30,28 @@ Name = Annotated[
 
 name_adapter: TypeAdapter[str] = TypeAdapter(Name)
 """Validates a ``Name`` outside a request body (the CLI)."""
+
+STORABLE_TEXT_MESSAGE = "must not contain NUL characters or unpaired surrogates"
+
+
+def storable_text(value: str) -> str:
+    """``value`` if Postgres can store it as text, else ``ValueError``.
+
+    Postgres text holds no NUL and only valid UTF-8, yet a JSON string can carry a NUL or an
+    unpaired surrogate escape. The message is fixed and never echoes the input, which may
+    itself be unencodable.
+    """
+    if "\x00" in value:
+        raise ValueError(STORABLE_TEXT_MESSAGE)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(STORABLE_TEXT_MESSAGE) from None
+    return value
+
+
+StorableText = Annotated[str, AfterValidator(storable_text)]
+"""Free text that is stored as is: no NUL, no unpaired surrogate."""
 
 
 class Page[T](CamelModel):
