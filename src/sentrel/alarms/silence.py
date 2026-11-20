@@ -29,6 +29,12 @@ of them first (sorted). Keep it to one target per transaction.
 Both orders follow the store's rule: row locks on devices/gateways before the target lock,
 nothing stronger than ``FOR KEY SHARE`` after it.
 
+**Targets that stop being evaluable.** A device whose type lost its silence settings, and a
+gateway left with no live, in-service device that has a threshold, have their open silence
+alarm (shelved ones too) cleared with reason ``rule_removed``: there is no rule left that
+could ever clear it as ``recovered``. A gateway that has a threshold but no reception in the
+retention window is still left as it is.
+
 **Suppression.** Gateways are swept before devices. A device whose gateway this sweep found
 silent is counted as ``suppressed`` and its silence alarm is left exactly as it is (not
 raised, touched or cleared). If a gateway's own evaluation failed, its devices are
@@ -42,7 +48,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 
 from sentrel.alarms import store
 from sentrel.alarms.models import Alarm
@@ -170,6 +176,16 @@ async def sweep_gateway(tenant_id: UUID, gateway_id: UUID, *, now: datetime) -> 
                 Device.in_service.is_(True),
             )
         )
+        if threshold is None:
+            # No device behind it has a threshold any more: an open alarm has lost its rule.
+            cleared = await store.clear_open(
+                db,
+                gateway_id=gateway_id,
+                rule_keys=[GATEWAY_SILENCE],
+                reason="rule_removed",
+                now=now,
+            )
+            return TargetOutcome("skipped", cleared)
         stale = is_stale(last_heard, threshold, now)
         if stale is None:
             return TargetOutcome("skipped")
@@ -221,10 +237,16 @@ async def sweep_device(
                 .where(Device.id == device_id)
             )
         ).one_or_none()
-        if row is None or row.deleted_at is not None or not row.in_service:
+        if row is None or row.deleted_at is not None:
             return TargetOutcome("skipped")
         threshold = silence_threshold(row.reporting_interval_seconds, row.stale_after_seconds)
         if threshold is None:
+            # The type lost its silence settings: an open alarm (shelved too) lost its rule.
+            cleared = await store.clear_open(
+                db, device_id=device_id, rule_keys=[SILENCE], reason="rule_removed", now=now
+            )
+            return TargetOutcome("skipped", cleared)
+        if not row.in_service:
             return TargetOutcome("skipped")
         if row.gateway_id in silent_gateways:
             return TargetOutcome("suppressed")
@@ -286,7 +308,8 @@ def _tally(counts: SweepCounts, outcome: TargetOutcome) -> None:
 
 
 async def _targets(tenant_id: UUID, now: datetime) -> tuple[list[UUID], list[UUID], list[UUID]]:
-    """The expired shelves, live physical gateways and live devices with a threshold. Each is
+    """The expired shelves, live physical gateways, and live devices with a threshold or an
+    open silence alarm (to clear when the threshold is gone). Each is
     re-checked in its own transaction; this listing only says what to look at."""
     async with tenant_session(tenant_id) as db:
         shelves = (
@@ -307,7 +330,18 @@ async def _targets(tenant_id: UUID, now: datetime) -> tuple[list[UUID], list[UUI
             await db.scalars(
                 select(Device.id)
                 .join(DeviceType, DeviceType.id == Device.device_type_id)
-                .where(Device.deleted_at.is_(None), _THRESHOLD_SQL.is_not(None))
+                .where(
+                    Device.deleted_at.is_(None),
+                    or_(
+                        _THRESHOLD_SQL.is_not(None),
+                        # No threshold any more, but an open alarm to clear (rule_removed).
+                        exists().where(
+                            Alarm.device_id == Device.id,
+                            Alarm.rule_key == SILENCE,
+                            Alarm.status != "cleared",
+                        ),
+                    ),
+                )
                 .order_by(Device.id)
             )
         ).all()

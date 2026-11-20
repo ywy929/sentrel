@@ -441,3 +441,51 @@ async def test_sweep_requires_scheduler_secret(client: httpx.AsyncClient) -> Non
         "errored": 0,
     }
     assert {a.tenant_id for a in await _open()} == {w.tenant.id, other.tenant.id}
+
+
+# ---- targets that stop being evaluable ------------------------------------------------
+
+
+async def test_type_losing_threshold_clears_silence_alarms() -> None:
+    w = await _world()
+    open_one, shelved = await _device(w, 1), await _device(w, 2)
+    for device in (open_one, shelved):
+        await _seen(device, _ago(500))
+    await silence.sweep_tenant(w.tenant.id, NOW)
+    async with system_session() as s:
+        await s.execute(
+            update(Alarm)
+            .where(Alarm.device_id == shelved.id)
+            .values(status="shelved", shelved_at=NOW, shelved_until=NOW + timedelta(hours=1))
+        )
+        await s.execute(
+            update(DeviceType)
+            .where(DeviceType.id == w.device_type.id)
+            .values(reporting_interval_seconds=None, stale_after_seconds=None)
+        )
+
+    counts = await silence.sweep_tenant(w.tenant.id, NOW + timedelta(seconds=60))
+    assert (counts.cleared, counts.raised, counts.touched) == (2, 0, 0)
+    for device in (open_one, shelved):
+        [alarm] = await _alarms(device_id=device.id)
+        assert (alarm.status, alarm.clear_reason) == ("cleared", "rule_removed")
+    # Nothing left to look at on the next sweep.
+    counts = await silence.sweep_tenant(w.tenant.id, NOW + timedelta(seconds=120))
+    assert (counts.cleared, counts.skipped) == (0, 0)
+
+
+async def test_gateway_losing_last_thresholded_device_clears_gateway_silence() -> None:
+    w = await _world()
+    gateway = await _gateway(w)
+    device = await _device(w, 1, gateway)
+    await _seen(device, _ago(900))
+    await _heard(gateway, _ago(900))
+    await silence.sweep_tenant(w.tenant.id, NOW)
+    assert len(await _open(gateway_id=gateway.id)) == 1
+
+    async with system_session() as s:
+        await s.execute(update(Device).where(Device.id == device.id).values(in_service=False))
+    counts = await silence.sweep_tenant(w.tenant.id, NOW + timedelta(seconds=60))
+    assert counts.cleared == 1
+    [alarm] = await _alarms(gateway_id=gateway.id)
+    assert (alarm.status, alarm.clear_reason) == ("cleared", "rule_removed")
