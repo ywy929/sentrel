@@ -17,8 +17,8 @@ controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reportin
 and returns them, with each gateway's devices, in the simulator's config shape.
 
 Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
-``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, in the
-first site's first three zones. Their external ids are the vendor ids ``fakevendor_configs`` lists.
+``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, one
+per zone of that site in turn. Their external ids are the vendor ids ``fakevendor_configs`` lists.
 """
 
 from dataclasses import dataclass, field
@@ -286,18 +286,24 @@ async def _get_or_create_gateway(
 async def _get_or_create_vendor_gateway(
     session: AsyncSession, summary: SeedSummary, site: Site, vendor: str
 ) -> Gateway:
-    """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``."""
+    """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``.
+
+    The demo integration is found by vendor and demo credential ref, not by name, so one an
+    operator renamed is still reused rather than duplicated."""
     ref, port, _ = VENDOR_DEMO[vendor]
     name = f"{vendor.capitalize()} demo"
     integration = (
         await session.scalars(
-            select(VendorIntegration).where(
+            select(VendorIntegration)
+            .where(
                 VendorIntegration.tenant_id == site.tenant_id,
-                func.lower(VendorIntegration.name) == name.lower(),
+                VendorIntegration.vendor == vendor,
+                VendorIntegration.credential_ref == ref,
                 VendorIntegration.deleted_at.is_(None),
             )
+            .order_by(VendorIntegration.created_at, VendorIntegration.id)
         )
-    ).one_or_none()
+    ).first()
     if integration is None:
         integration = VendorIntegration(
             tenant_id=site.tenant_id,
@@ -472,7 +478,8 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     vendor_gateway = await _get_or_create_vendor_gateway(
                         session, summary, site, vendor
                     )
-                    for zone, (vendor_id, kind) in zip(site_zones, vendor_devices, strict=True):
+                    for i, (vendor_id, kind) in enumerate(vendor_devices):
+                        zone = site_zones[i % len(site_zones)]  # however many zones the site has
                         await _ensure_device(
                             session,
                             summary,

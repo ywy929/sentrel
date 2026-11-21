@@ -353,7 +353,6 @@ boundary, and core code never branches on a vendor slug; it reads capabilities:
 |---|---|
 | `filters_by_time` | The vendor honours `since` itself; otherwise the framework drops older rows. |
 | `pull_margin_seconds` | How far before the last pull the next window reaches back. |
-| `stale_after_seconds` | A silence threshold the vendor suggests; declared, not yet read by the sweep. |
 | `page_size` | The vendor's page size, when it paginates. |
 
 A row with no or unparseable timestamp is dropped, never stamped with the current time. A
@@ -362,8 +361,10 @@ adapters and their capabilities.
 
 HTTP failures are classed for you (`VendorHttp`): 401 and 403 are `VendorAuthError`; 429 and 5xx,
 timeouts and network errors are `VendorTransientError` (each request is retried at most twice,
-waiting `Retry-After` capped at 10 s, else 1 s then 2 s); other 4xx and a body that is not JSON
-or is empty are `VendorPermanentError`. The request timeout is 30 s.
+waiting `Retry-After`, in seconds or as an HTTP date, capped at 10 s, else 1 s then 2 s); other
+4xx and 3xx, a URL or scheme that cannot be sent, and a body that cannot be decoded, is not JSON
+or is empty are `VendorPermanentError`, whose `status` holds the HTTP status when there was one.
+The request timeout is 30 s.
 
 ### Add a vendor
 
@@ -384,15 +385,17 @@ Two invented vendors exercise the lane; neither resembles a real service.
 | `chillnet` | one sample endpoint per device, time filter, rate limited (429 with `Retry-After`) | `X-Api-Key: <secret>` | 300 s |
 
 Their config (JSON: `secret`, `devices`, and optionally `seed`, `lag_seconds`,
-`rate_limit_per_s`, `malformed_every`) comes from `sentrel seed --fakevendor-config DIR`, which
-writes `polarbase.json` and `chillnet.json` into `DIR` (owner-readable only) and prints the
-environment lines the API needs. It prints the secrets only with `--show-secrets`, and keeps the
-secrets already in the files, so a second run does not invalidate what you exported.
+`rate_limit_per_s`, `malformed_every`; each device has a `vendor_id`, a `kind` of `room` or
+`fridge`, and for a room `room_temp_c`, default 3) comes from
+`sentrel seed --fakevendor-config DIR`, which writes `polarbase.json` and `chillnet.json` into
+`DIR` (owner-readable only) and prints the `export` lines the API needs, ready to paste. They
+read each secret from its file with `jq`; `--show-secrets` prints the values instead. A second
+run keeps the secrets already in the files, so it does not invalidate what you exported.
 
 ```bash
 SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --fakevendor-config var/fakevendors
 docker compose up -d fakevendor-polarbase fakevendor-chillnet   # ports 9101 and 9102
-# Export the two SENTREL_VENDOR_SECRET_* lines `seed` printed, then (re)start the API from that shell:
+# Paste the two export lines `seed` printed (these), then (re)start the API from that shell:
 export SENTREL_VENDOR_SECRET_POLARBASE_DEMO=$(jq -r .secret var/fakevendors/polarbase.json)
 export SENTREL_VENDOR_SECRET_CHILLNET_DEMO=$(jq -r .secret var/fakevendors/chillnet.json)
 uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-log
@@ -404,12 +407,15 @@ The seed also gives each demo tenant an integration per fake (`credentialRef`
 interval), a `vendor_cloud` gateway for each in its first site, and three devices behind each (room
 sensors and refrigeration controllers, external ids `pb-room-1`, `cn-fridge-1`, and so on). After
 a minute or two, `GET /devices/{id}/telemetry/latest` on one of them shows values. The fake rooms
-read about 21 C, so the seeded `temp_high` rule raises on them.
+are chilled (about 3 C), so the seeded `temp_high` rule (`air.temperature > 8`) stays quiet; set a
+device's `room_temp_c` in the config above 8 and restart the fake to see it raise (the next
+`seed --fakevendor-config` rewrites the file, keeping only the secret).
 
 Compose has no sentrel image, so the two services run the repo's own CLI under
 [uv](https://docs.astral.sh/uv/): the `ghcr.io/astral-sh/uv` image with the source mounted
-read-only and `var/fakevendors` mounted for the configs. The first start installs the
-dependencies inside the container, so it takes a little while. Run it without compose with
+read-only and `var/fakevendors` mounted for the configs (run the seed first: Compose refuses to
+start them while that directory does not exist). The first start installs the dependencies
+inside the container, so it takes a little while; the uv cache is kept in a named volume. Run it without compose with
 `uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json --port 9101`
 (`--host` defaults to `127.0.0.1`).
 
@@ -448,15 +454,19 @@ margin shorter than the lag losing readings.
 class (`auth`, `transient`, `permanent`, `config`, `database`, `unexpected`); it never holds a
 URL, host, credential or exception text. A success clears the count and the error. A pull takes
 a lease on the gateway (a 5-minute lease column), so a second pull of it while the lease is held
-is skipped. A pull that overruns the lease can overlap the next one; the ingest is idempotent, so
-nothing is stored twice.
+is skipped. A pull releases only its own lease, also when it is cancelled. A pull that overruns
+the lease can overlap the next one; the ingest is idempotent, so nothing is stored twice. Within
+a run, each gateway is pulled at the run's start plus the time taken so far, least recently
+attempted first, so gateways a budget-cut run left out go first next time.
 
 ### Feed failure and suppression
 
-A feed is down when its integration is disabled, deleted or `auth_failed`, after 3 consecutive
+A feed is down when its integration is deleted (reason `integration_deleted`), disabled
+(`integration_disabled`) or `auth_failed`, after 3 consecutive
 failed pulls, or when no pull was attempted for 3 pull intervals (counted from the gateway's
 creation if it was never pulled). The alarm sweep then raises one `feed_failure` alarm (major) on
-the gateway. Vendor gateways get no `gateway_silence`; and while the feed is down its devices'
+the gateway; one with no live, in-service device has it cleared as `rule_removed`. Vendor
+gateways get no `gateway_silence`; and while the feed is down its devices'
 silence alarms are suppressed: not raised, not cleared, not touched, because every device
 behind it would be silent for the same reason. Recovery clears the alarm as `recovered`, and the
 devices are judged again. See [Alarms](#alarms).
@@ -471,16 +481,16 @@ reporting behind a healthy feed still raises `silence`, after that threshold.
 
 - No topology reconcile: the vendor's list of devices is not compared with sentrel's. Devices
   are created by hand (or seed); a vendor id with no device is ignored.
-- A pull that crashes leaves its lease in place, which blocks that gateway for up to 5 minutes.
+- A pull whose process dies leaves its lease in place, which blocks that gateway for up to 5
+  minutes.
 - The vendor's id for a device is the device's `external_id`; there is no separate column, so
   one external id cannot map to two vendor ids.
-- When a chillnet device answers 404 it is skipped, so a wrong base URL yields an `ok` pull with
-  no data (the devices' silence alarms still fire).
+- When a chillnet device answers 404 it is skipped; when every device does, the pull fails as
+  `permanent` (most likely a wrong base URL).
 - Secrets come from environment variables only; there is no secret store or rotation flow.
 - Pulls only read telemetry: no commands, schedules or vendor events yet.
-- Budget starvation: under sustained overload past the 120 s budget, the same last gateways in
-  id order are skipped on every run and will show a `no_recent_pull` feed failure.
-- A `Retry-After` given as an HTTP date is ignored (the default wait applies).
+- Under sustained overload past the 120 s budget, gateways take turns: each run starts with
+  those attempted least recently, so each is pulled less often than its interval, not never.
 - Transient retries are per request (at most 2 each), not per pull, so a pull of many devices
   against a struggling vendor can take long.
 - `baseUrl` is admin-controlled and there is no egress policy: the server calls whatever host an

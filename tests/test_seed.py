@@ -405,7 +405,7 @@ async def test_seed_vendor_lane_idempotent(
     assert first.exit_code == 0, first.output
     counts = await _vendor_counts(owner_conn)
     ids = set((await owner_conn.scalars(text("select id from vendor_integrations"))).all())
-    assert (await _vendor_counts(owner_conn))["vendor_integrations"] == 4  # 2 tenants x 2 vendors
+    assert counts["vendor_integrations"] == 4  # 2 tenants x 2 vendors
     second = await cli_runner.invoke(["seed"])
     assert second.exit_code == 0, second.output
     assert await _vendor_counts(owner_conn) == counts
@@ -480,7 +480,27 @@ async def test_seed_fakevendor_config_matches_seeded_devices(
     assert again.exit_code == 0, again.output
     assert (out / "polarbase.json").read_text("utf-8") == before
     secret = json.loads(before)["secret"]
-    assert f"SENTREL_VENDOR_SECRET_POLARBASE_DEMO={secret}" in again.output
+    assert f"export SENTREL_VENDOR_SECRET_POLARBASE_DEMO={secret}" in again.output
+    assert f"export SENTREL_VENDOR_SECRET_POLARBASE_DEMO=$(jq -r .secret {out}/polarbase.json)" in (
+        result.output
+    )
+
+    # A file left world-readable (by hand, or an older seed) is tightened on the next write.
+    (out / "polarbase.json").chmod(0o644)
+    tightened = await cli_runner.invoke(["seed", "--fakevendor-config", str(out)])
+    assert tightened.exit_code == 0, tightened.output
+    assert (out / "polarbase.json").stat().st_mode & 0o077 == 0
+
+
+async def test_seed_reuses_a_renamed_demo_integration(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    await owner_conn.execute(text("update vendor_integrations set name = 'Renamed ' || id::text"))
+    again = await cli_runner.invoke(["seed"])
+    assert again.exit_code == 0, again.output
+    assert (await _vendor_counts(owner_conn))["vendor_integrations"] == 4
 
 
 async def test_seed_show_secrets_needs_fakevendor_config(

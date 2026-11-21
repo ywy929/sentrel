@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import secrets
+import shlex
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -135,9 +136,12 @@ def upgrade() -> None:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """Write ``text`` to ``path``, readable by the owner only where the OS supports it."""
+    """Write ``text`` to ``path``, readable by the owner only where the OS supports it. An
+    existing file's permissions are tightened too (``os.open``'s mode applies only on create)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
 
@@ -162,9 +166,10 @@ async def _seed(
 
 
 def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
-    """Write ``<vendor>.json`` per fake cloud into ``directory`` and print the environment lines
-    the server needs. A secret already in a file there is kept, so lines exported earlier stay
-    valid; the values are printed only with ``show_secrets``."""
+    """Write ``<vendor>.json`` per fake cloud into ``directory`` and print the ``export`` lines
+    the server needs, ready to paste into a shell. A secret already in a file there is kept, so
+    lines exported earlier stay valid. Without ``show_secrets`` a line reads the secret from its
+    file with ``jq``; with it, the line carries the value."""
     kept: dict[str, str] = {}
     for slug in VENDOR_DEMO:
         try:
@@ -174,10 +179,11 @@ def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
     lines: list[str] = []
     for slug, config in fakevendor_configs(kept).items():
         _write_private(directory / f"{slug}.json", config.model_dump_json(indent=2) + "\n")
-        value = config.secret if show_secrets else f"<secret in {directory / f'{slug}.json'}>"
-        lines.append(f"  SENTREL_VENDOR_SECRET_{VENDOR_DEMO[slug][0]}={value}")
+        path = shlex.quote(str(directory / f"{slug}.json"))
+        value = shlex.quote(config.secret) if show_secrets else f"$(jq -r .secret {path})"
+        lines.append(f"  export SENTREL_VENDOR_SECRET_{VENDOR_DEMO[slug][0]}={value}")
     typer.echo(f"Fake vendor configs written to {directory} (they hold the vendor secrets).")
-    typer.echo("Set these in the API's environment:")
+    typer.echo("Run these in the shell that starts the API:")
     for line in lines:
         typer.echo(line)
 

@@ -35,7 +35,9 @@ services:
 
   # The two fake vendor clouds run the repo's own CLI under uv (there is no sentrel image): the
   # source is mounted read-only, the environment lives in the container, and the configs come
-  # from var/fakevendors, written by `sentrel seed --fakevendor-config var/fakevendors`.
+  # from var/fakevendors, written by `sentrel seed --fakevendor-config var/fakevendors`. Compose
+  # refuses to start them until that directory exists, rather than mounting an empty one. The uv
+  # cache is a named volume, so recreating a container does not download everything again.
   fakevendor-polarbase:
     <<: &fakevendor
       image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
@@ -43,9 +45,16 @@ services:
       environment:
         UV_PROJECT_ENVIRONMENT: /venv
         UV_LINK_MODE: copy
+        UV_CACHE_DIR: /uv-cache
       volumes:
         - .:/app:ro
-        - ./var/fakevendors:/fakevendors:ro
+        - type: bind
+          source: ./var/fakevendors
+          target: /fakevendors
+          read_only: true
+          bind:
+            create_host_path: false
+        - uvcache:/uv-cache
     command: >-
       uv run --frozen --no-dev sentrel fakevendor polarbase
       --config /fakevendors/polarbase.json --host 0.0.0.0 --port 9101
@@ -62,3 +71,4 @@ services:
 
 volumes:
   pgdata:
+  uvcache:
