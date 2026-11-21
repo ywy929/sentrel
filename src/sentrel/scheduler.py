@@ -1,12 +1,12 @@
 """The scheduler process: calls the API's internal job routes on their own intervals.
 
-Two jobs: partition maintenance (every six hours by default) and the alarm sweep (every
-minute). Both run at start; then one loop tracks each job's next due time and sleeps until
-the earliest. When both are due at once, maintenance runs first.
+Three jobs: partition maintenance (every six hours by default), the alarm sweep and the
+vendor pull (each every minute). All run at start; then one loop tracks each job's next due
+time and sleeps until the earliest. Jobs due at once run in that order.
 
 It holds no database access of its own; it authenticates to the API as caller ``scheduler``.
 A failed call is logged and the loop carries on, so one bad run never stops the next, and a
-failing job never stops the other.
+failing job never stops the others.
 """
 
 import asyncio
@@ -23,9 +23,14 @@ logger = logging.getLogger("sentrel.scheduler")
 
 DEFAULT_MAINTENANCE_INTERVAL_S = 21600.0  # six hours
 DEFAULT_SWEEP_INTERVAL_S = 60.0
+DEFAULT_PULL_INTERVAL_S = 60.0
 REQUEST_TIMEOUT_S = 60.0
+# The pull route works through due gateways for up to 120 s, and a gateway started near the
+# end of that budget may take a few vendor timeouts more.
+PULL_TIMEOUT_S = 300.0
 MAINTENANCE_PATH = "/internal/maintenance/partitions"
 SWEEP_PATH = "/internal/alarms/sweep"
+PULL_PATH = "/internal/vendors/pull"
 
 
 @dataclass
@@ -34,6 +39,7 @@ class _Job:
     path: str
     interval_s: float
     due: float = 0.0
+    timeout_s: float = REQUEST_TIMEOUT_S
 
 
 async def _call(client: httpx.AsyncClient, settings: Settings, job: _Job) -> bool:
@@ -41,6 +47,7 @@ async def _call(client: httpx.AsyncClient, settings: Settings, job: _Job) -> boo
         response = await client.post(
             settings.api_url.rstrip("/") + job.path,
             headers={"Authorization": f"Bearer {settings.scheduler_secret}"},
+            timeout=job.timeout_s,
         )
         response.raise_for_status()
         logger.info("%s: %s", job.name, response.json())
@@ -56,13 +63,14 @@ async def run(
     once: bool = False,
     maintenance_interval_s: float = DEFAULT_MAINTENANCE_INTERVAL_S,
     sweep_interval_s: float = DEFAULT_SWEEP_INTERVAL_S,
+    pull_interval_s: float = DEFAULT_PULL_INTERVAL_S,
     client: httpx.AsyncClient | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> bool:
-    """Run both jobs now, then each on its own interval (once: each just once).
+    """Run every job now, then each on its own interval (once: each just once).
 
-    With ``once``, returns whether both calls succeeded; otherwise it runs until cancelled.
+    With ``once``, returns whether every call succeeded; otherwise it runs until cancelled.
     ``client``, ``sleep`` and ``clock`` are injectable for tests.
     """
     owned = client is None
@@ -71,6 +79,7 @@ async def run(
     jobs = [
         _Job("partition maintenance", MAINTENANCE_PATH, maintenance_interval_s, start),
         _Job("alarm sweep", SWEEP_PATH, sweep_interval_s, start),
+        _Job("vendor pull", PULL_PATH, pull_interval_s, start, PULL_TIMEOUT_S),
     ]
     try:
         if once:

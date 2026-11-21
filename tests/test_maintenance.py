@@ -80,7 +80,7 @@ class _Clock:
         self.now += seconds
 
 
-async def test_scheduler_once_calls_both_jobs(app: ASGIApp) -> None:
+async def test_scheduler_once_calls_every_job(app: ASGIApp) -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -96,6 +96,7 @@ async def test_scheduler_once_calls_both_jobs(app: ASGIApp) -> None:
     assert [(r.method, r.url.path) for r in seen] == [
         ("POST", "/internal/maintenance/partitions"),
         ("POST", "/internal/alarms/sweep"),
+        ("POST", "/internal/vendors/pull"),
     ]
     assert all(r.headers["authorization"] == f"Bearer {TEST_SCHEDULER_SECRET}" for r in seen)
     assert clock.sleeps == []
@@ -138,6 +139,7 @@ async def test_scheduler_runs_both_jobs_and_survives_one_failing(app: ASGIApp) -
                 _settings(app),
                 maintenance_interval_s=100,
                 sweep_interval_s=60,
+                pull_interval_s=1000,
                 client=http,
                 sleep=sleep,
                 clock=clock,
@@ -165,4 +167,8 @@ async def test_scheduler_survives_a_raising_job(app: ASGIApp) -> None:
             _settings(app), once=True, client=http, sleep=clock.sleep, clock=clock
         )
     assert ok is False
-    assert seen == ["/internal/maintenance/partitions", "/internal/alarms/sweep"]
+    assert seen == [
+        "/internal/maintenance/partitions",
+        "/internal/alarms/sweep",
+        "/internal/vendors/pull",
+    ]

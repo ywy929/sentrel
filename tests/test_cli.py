@@ -113,20 +113,34 @@ async def test_db_upgrade_at_head_succeeds(cli_runner: CliRunner) -> None:
 async def test_scheduler_command_passes_options(
     cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[tuple[bool, float, float]] = []
+    calls: list[tuple[bool, float, float, float]] = []
 
     async def fake_run(
-        settings: object, *, once: bool, maintenance_interval_s: float, sweep_interval_s: float
+        settings: object,
+        *,
+        once: bool,
+        maintenance_interval_s: float,
+        sweep_interval_s: float,
+        pull_interval_s: float,
     ) -> bool:
-        calls.append((once, maintenance_interval_s, sweep_interval_s))
+        calls.append((once, maintenance_interval_s, sweep_interval_s, pull_interval_s))
         return True
 
     monkeypatch.setattr("sentrel.scheduler.run", fake_run)
     result = await cli_runner.invoke(
-        ["scheduler", "--once", "--maintenance-interval", "30", "--sweep-interval", "15"]
+        [
+            "scheduler",
+            "--once",
+            "--maintenance-interval",
+            "30",
+            "--sweep-interval",
+            "15",
+            "--pull-interval",
+            "20",
+        ]
     )
     assert result.exit_code == 0, result.output
     # --interval stays as an alias of --maintenance-interval.
     result = await cli_runner.invoke(["scheduler", "--interval", "40"])
     assert result.exit_code == 0, result.output
-    assert calls == [(True, 30.0, 15.0), (False, 40.0, 60.0)]
+    assert calls == [(True, 30.0, 15.0, 20.0), (False, 40.0, 60.0, 60.0)]
