@@ -59,7 +59,9 @@ class Passthrough:
     """UTF-8 JSON: the REST body, or one sample whose ``ts`` defaults to the receive time.
 
     Either may be joined by ``"events": [{type, ts, body}]``; a payload may carry readings,
-    events or both.
+    events or both. Readings are checked first: an invalid ``samples``/``readings`` part, or an
+    ``events`` that is not a list, fails the whole payload (``DecodeError``), valid parts too.
+    Only a malformed entry inside ``events`` is dropped on its own.
     """
 
     def decode(self, payload: bytes, received_at: datetime) -> Decoded:

@@ -13,10 +13,10 @@ Each gateway client also listens on its own downlink filter. A commanded ``set_s
 held (not random-walked) from then on; ``start_defrost`` makes ``defrost.active`` true for the
 next uplink only. Anything else, or anything malformed, is logged and ignored.
 
-A device with ``snapshotEvery: N`` (and a ``deviceId``, which the seed writes) also announces a
-snapshot every N ticks: it mints an upload through the API with the service key, uploads a tiny
-PNG, then publishes a ``snapshot`` event on its uplink topic. Without a service key the
-snapshots are skipped, with one log line.
+A ``passthrough`` device with ``snapshotEvery: N`` (and a ``deviceId``, which the seed writes)
+also announces a snapshot every N ticks: it mints an upload through the API with the service
+key, uploads a tiny PNG, then publishes a ``snapshot`` event on its uplink topic. Without a
+service key the snapshots are skipped, with one log line.
 """
 
 import asyncio
@@ -215,6 +215,11 @@ def _publish_properties(radio: Mapping[str, str]) -> Properties:
     return properties
 
 
+def snapshots_enabled(device: SimDevice) -> bool:
+    """Events travel as JSON, so only a ``passthrough`` device can announce a snapshot."""
+    return device.decoder == "passthrough"
+
+
 async def snapshot_event(
     http: httpx.AsyncClient, service_key: str, device_id: UUID, now: datetime
 ) -> dict[str, object] | None:
@@ -237,7 +242,7 @@ async def snapshot_event(
             sent = await http.put(target["url"], headers=target["headers"], content=TINY_PNG)
         sent.raise_for_status()
         key = doc["key"]
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as exc:
         logger.warning("snapshot for %s skipped: %s", device_id, type(exc).__name__)
         return None
     return {
@@ -281,6 +286,7 @@ async def _tick(
             if (
                 api is not None
                 and service_key is not None
+                and snapshots_enabled(device)
                 and device.snapshot_every is not None
                 and device.device_id is not None
                 and tick % device.snapshot_every == 0
@@ -340,7 +346,15 @@ async def run(
     state: dict[tuple[UUID, str], dict[str, Value]] = {}
     async with AsyncExitStack() as stack:
         api: httpx.AsyncClient | None = None
-        if any(d.snapshot_every for g in config.gateways for d in g.devices):
+        wanting = [d for g in config.gateways for d in g.devices if d.snapshot_every]
+        for device in wanting:
+            if not snapshots_enabled(device):
+                logger.warning(
+                    "snapshots skipped for %s: its %s decoder cannot carry events",
+                    device.external_id,
+                    device.decoder,
+                )
+        if any(snapshots_enabled(d) for d in wanting):
             if service_key is None or api_url is None:
                 logger.warning("snapshots skipped: no --api-url and --service-key given")
             else:

@@ -24,6 +24,7 @@ from sentrel.simulator import (
     generate_value,
     radio_properties,
     snapshot_event,
+    snapshots_enabled,
 )
 from sentrel.telemetry.decoders import DECODERS
 
@@ -346,6 +347,22 @@ async def test_simulator_snapshot_failure_skips(failing: str) -> None:
             upload = {"method": "PUT", "url": "https://s.example/x", "headers": {}, "fields": {}}
             return httpx.Response(201, json=_minted(upload))
         return httpx.Response(403)
+
+    async with httpx.AsyncClient(
+        base_url="http://api.example", transport=httpx.MockTransport(handler)
+    ) as http:
+        assert await snapshot_event(http, "sk_test", DEVICE_ID, NOW) is None
+
+
+def test_snapshots_only_for_the_json_decoder() -> None:
+    assert snapshots_enabled(MIXED)
+    assert not snapshots_enabled(ROOM)  # coldroom_v1 cannot carry an events payload
+
+
+async def test_simulator_snapshot_bad_url_skips() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        upload = {"method": "PUT", "url": "http://[::1/x", "headers": {}, "fields": {}}
+        return httpx.Response(201, json=_minted(upload))
 
     async with httpx.AsyncClient(
         base_url="http://api.example", transport=httpx.MockTransport(handler)

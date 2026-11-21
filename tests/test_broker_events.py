@@ -129,3 +129,42 @@ async def test_same_event_over_rest_and_broker_stored_once(
     assert r.json()["events"] == {"inserted": 0, "ignored": 1, "dropped": 0}
     [row] = await _events(owner_conn)
     assert row["source"] == "rest"
+
+
+async def test_empty_events_list_is_stored_with_zero_counts(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    world = await _world(decoder="passthrough")
+    await _device(world)
+    r = await push(client, envelope(world.gateway.id, "dev-1", _payload()))
+    assert r.json()["result"] == "stored"
+    assert r.json()["accepted"] == 0
+    assert r.json()["events"] == {"inserted": 0, "ignored": 0, "dropped": 0}
+
+
+async def test_invalid_readings_fail_the_message_valid_events_not_stored(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    world = await _world(decoder="passthrough")
+    await _device(world)
+    good = {"type": "door", "ts": _ts(minutes=1), "body": {}}
+    r = await push(
+        client, envelope(world.gateway.id, "dev-1", _payload(good, readings="not an object"))
+    )
+    assert (r.json()["result"], r.json()["reason"]) == ("dropped", "decode_error")
+    assert await _events(owner_conn) == []
+
+
+async def test_events_message_redelivered_is_duplicate(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    world = await _world(decoder="passthrough")
+    await _device(world)
+    body = envelope(
+        world.gateway.id,
+        "dev-1",
+        _payload({"type": "door", "ts": _ts(minutes=1), "body": {"n": 1}}),
+    )
+    assert (await push(client, body)).json()["events"]["inserted"] == 1
+    assert (await push(client, body)).json()["result"] == "duplicate"
+    assert len(await _events(owner_conn)) == 1
