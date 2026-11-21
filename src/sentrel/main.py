@@ -20,6 +20,7 @@ from sentrel.alarms.routes_internal import router as alarm_sweep_router
 from sentrel.broker.routes_auth import router as broker_auth_router
 from sentrel.broker.routes_push import router as broker_push_router
 from sentrel.catalogue.routes_device_types import router as device_types_router
+from sentrel.control.routes import router as control_router
 from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
 from sentrel.devices.routes_gateways import router as gateways_router
@@ -154,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(members_router, prefix="/api/v1")
     app.include_router(tenants_router, prefix="/api/v1")
     app.include_router(sites_router, prefix="/api/v1")
+    app.include_router(control_router, prefix="/api/v1")
     app.include_router(zones_router, prefix="/api/v1")
     app.include_router(device_types_router, prefix="/api/v1")
     app.include_router(gateways_router, prefix="/api/v1")

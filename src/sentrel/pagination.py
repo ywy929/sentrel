@@ -61,19 +61,31 @@ PageQuery = Annotated[PageParams, Depends()]
 
 
 async def paginate_rows(
-    session: AsyncSession, stmt: Select[*tuple[Any, ...]], model: Any, params: PageParams
+    session: AsyncSession,
+    stmt: Select[*tuple[Any, ...]],
+    model: Any,
+    params: PageParams,
+    *,
+    newest_first: bool = False,
 ) -> tuple[list[Row[*tuple[Any, ...]]], str | None]:
     """Run ``stmt`` one page at a time, ordered by ``model``'s ``(created_at, id)``.
 
     ``stmt`` may select several entities (a join); ``model`` must be the first, and the
     cursor comes from it. Returns the result rows and the cursor for the next page, or
     ``None`` after the last one. The caller's ``stmt`` supplies filters (including
-    soft-delete); ordering is added here.
+    soft-delete); ordering is added here, ascending unless ``newest_first``, which reverses the
+    order and the cursor comparison.
     """
     if params.cursor is not None:
         created_at, row_id = decode_cursor(params.cursor)
-        stmt = stmt.where(tuple_(model.created_at, model.id) > tuple_(created_at, row_id))
-    stmt = stmt.order_by(model.created_at, model.id).limit(params.limit + 1)
+        position = tuple_(model.created_at, model.id)
+        after = tuple_(created_at, row_id)
+        stmt = stmt.where(position < after if newest_first else position > after)
+    if newest_first:
+        stmt = stmt.order_by(model.created_at.desc(), model.id.desc())
+    else:
+        stmt = stmt.order_by(model.created_at, model.id)
+    stmt = stmt.limit(params.limit + 1)
     rows = list((await session.execute(stmt)).all())
     if len(rows) <= params.limit:
         return rows, None
@@ -83,8 +95,13 @@ async def paginate_rows(
 
 
 async def paginate(
-    session: AsyncSession, stmt: Select[Any], model: Any, params: PageParams
+    session: AsyncSession,
+    stmt: Select[Any],
+    model: Any,
+    params: PageParams,
+    *,
+    newest_first: bool = False,
 ) -> tuple[list[Any], str | None]:
     """``paginate_rows`` for a select of ``model`` alone: returns the model instances."""
-    rows, next_cursor = await paginate_rows(session, stmt, model, params)
+    rows, next_cursor = await paginate_rows(session, stmt, model, params, newest_first=newest_first)
     return [row[0] for row in rows], next_cursor

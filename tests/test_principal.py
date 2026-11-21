@@ -21,6 +21,7 @@ ME = "/api/v1/auth/me"
 ADMIN_SCOPES = [
     "alarms:read",
     "alarms:write",
+    "control:arm",
     "hierarchy:read",
     "hierarchy:write",
     "integrations:manage",

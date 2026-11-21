@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
 from sentrel.alarms.store import raise_or_touch
+from sentrel.control.models import SiteWriteLockEvent
 from sentrel.db.session import tenant_session
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
@@ -120,6 +121,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
     ) | {"tenants"}
     assert {"sites", "zones", "memberships", "service_principals", "receptions", "alarms"} <= tables
     assert "vendor_integrations" in tables
+    assert "site_write_lock_events" in tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -147,6 +149,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         "receptions",
         "alarms",
         "vendor_integrations",
+        "site_write_lock_events",
     ],
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
@@ -158,6 +161,16 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
         await make_service_key(tenant)
         await make_user(f"admin@{tenant.slug}.example", tenant=tenant)
         await make_integration(tenant)
+        async with tenant_session(tenant.id) as s:
+            s.add(
+                SiteWriteLockEvent(
+                    tenant_id=tenant.id,
+                    site_id=site.id,
+                    locked_before=True,
+                    locked_after=False,
+                    changed_by_user_id=uuid.uuid4(),
+                )
+            )
         gateway = await make_gateway(site)
         device = await make_device(
             await make_zone(site, "Chiller"), await make_device_type(tenant), gateway=gateway

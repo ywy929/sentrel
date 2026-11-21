@@ -1,6 +1,15 @@
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    Boolean,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
@@ -26,6 +35,8 @@ class Site(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     slug: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     timezone: Mapped[str] = mapped_column(Text)
+    # Commands are refused while true; changed only through the control routes.
+    write_locked: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 
 class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):

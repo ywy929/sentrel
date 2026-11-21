@@ -70,6 +70,7 @@ class SiteOut(CamelModel):
     slug: str
     name: str
     timezone: str
+    write_locked: bool
     created_at: datetime
     updated_at: datetime
 
@@ -80,6 +81,7 @@ def _out(site: Site) -> SiteOut:
         slug=site.slug,
         name=site.name,
         timezone=site.timezone,
+        write_locked=site.write_locked,
         created_at=site.created_at,
         updated_at=site.updated_at,
     )

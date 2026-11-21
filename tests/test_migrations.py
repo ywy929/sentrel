@@ -132,6 +132,44 @@ def test_gateways_are_indexed_by_integration(database: Database) -> None:
     )
 
 
+def test_migration_locks_existing_sites(alembic_cfg_fresh_db: tuple[Config, str]) -> None:
+    cfg, url = alembic_cfg_fresh_db
+    command.upgrade(cfg, "0015")
+    tenant, site = uuid.uuid4(), uuid.uuid4()
+    _run(
+        url,
+        f"insert into tenants (id, slug, name) values ('{tenant}', 't', 'T')",
+        f"insert into sites (id, tenant_id, slug, name, timezone)"
+        f" values ('{site}', '{tenant}', 's', 'S', 'UTC')",
+    )
+    command.upgrade(cfg, "0016")
+
+    async def read() -> bool:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("select set_config('app.scope', 'system', true)"))
+                return bool(
+                    (
+                        await conn.execute(
+                            text("select write_locked from sites where id = :i"), {"i": site}
+                        )
+                    ).scalar_one()
+                )
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(read()) is True
+
+
+def test_site_write_lock_events_table(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("site_write_lock_events", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("sites", "write_locked")][3] == "NO"
+    assert columns[("sites", "write_locked")][4] == "true"
+
+
 def test_migrated_database_is_at_head(database: Database) -> None:
     cfg = alembic_config(database.url(OWNER))
     head = ScriptDirectory.from_config(cfg).get_current_head()

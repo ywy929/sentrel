@@ -13,6 +13,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
         {
             "alarms:read",
             "alarms:write",
+            "control:arm",
             "hierarchy:read",
             "hierarchy:write",
             "integrations:manage",
