@@ -4,16 +4,10 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-from mcp.types import TextContent
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
@@ -35,8 +29,8 @@ from tests.factories import (
     make_user,
     make_zone,
 )
+from tests.mcp_helpers import BASE, mcp_session, running, text_of
 
-BASE = "http://test"
 INITIALIZE = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -51,61 +45,11 @@ MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 TOOL_SCOPES = {"hierarchy:read", "telemetry:read", "alarms:read"}
 
 
-@asynccontextmanager
-async def _running(asgi_app: ASGIApp) -> AsyncIterator[ASGIApp]:
-    """Run the app's lifespan: the MCP session manager only serves inside it.
-
-    The ``app`` fixture does not run it (ASGITransport never sends lifespan events). The
-    session manager holds an anyio task group, which must be entered and left in one task,
-    and an async fixture's setup and teardown run in different tasks: so the lifespan runs
-    in a task of its own.
-    """
-    inner = asgi_app.app  # type: ignore[attr-defined]
-    assert isinstance(inner, FastAPI)
-    started, stop = asyncio.Event(), asyncio.Event()
-
-    async def serve() -> None:
-        async with inner.router.lifespan_context(inner):
-            started.set()
-            await stop.wait()
-
-    task = asyncio.create_task(serve())
-    ready = asyncio.create_task(started.wait())
-    await asyncio.wait({task, ready}, return_when=asyncio.FIRST_COMPLETED)
-    if task.done():
-        ready.cancel()
-        task.result()  # startup failed: raise its error
-    try:
-        yield asgi_app
-    finally:
-        stop.set()
-        await task
-
-
-@pytest.fixture
-async def door(app: ASGIApp) -> AsyncIterator[ASGIApp]:
-    async with _running(app) as running:
-        yield running
-
-
 @pytest.fixture
 async def http(door: ASGIApp) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=door, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as c:
         yield c
-
-
-@asynccontextmanager
-async def mcp_session(asgi_app: ASGIApp, key: str) -> AsyncIterator[ClientSession]:
-    transport = httpx.ASGITransport(app=asgi_app)
-    headers = {"Authorization": f"Bearer {key}"}
-    async with (
-        httpx.AsyncClient(transport=transport, base_url=BASE, headers=headers) as client,
-        streamable_http_client(f"{BASE}/mcp", http_client=client) as (read, write, _),
-        ClientSession(read, write) as session,
-    ):
-        await session.initialize()
-        yield session
 
 
 async def _post(client: httpx.AsyncClient, headers: dict[str, str] | None = None) -> httpx.Response:
@@ -114,13 +58,6 @@ async def _post(client: httpx.AsyncClient, headers: dict[str, str] | None = None
 
 def _bearer(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
-
-
-def _text(result: Any) -> str:
-    assert len(result.content) == 1
-    block = result.content[0]
-    assert isinstance(block, TextContent)
-    return block.text
 
 
 async def test_mcp_list_tools_and_call_list_sites_over_http(
@@ -170,7 +107,7 @@ async def test_mcp_list_tools_and_call_list_sites_over_http(
         }
         assert by_slug["depot-south"]["zoneCount"] == 0
         assert by_slug["depot-south"]["deviceCount"] == 0
-        words = _text(result)
+        words = text_of(result)
         assert "Depot North" in words and str(north.id) in words
         assert "Depot Harbour" not in words and "more" not in words
 
@@ -179,7 +116,7 @@ async def test_mcp_list_tools_and_call_list_sites_over_http(
         assert page is not None
         assert len(page["sites"]) == 1 and page["total"] == 2 and page["more"] == 1
         assert page["nextCursor"] is not None
-        assert _text(first).endswith("and 1 more")
+        assert text_of(first).endswith("and 1 more")
         second = await session.call_tool("list_sites", {"limit": 1, "cursor": page["nextCursor"]})
         rest = second.structuredContent
         assert rest is not None
@@ -224,7 +161,7 @@ async def test_mcp_foreign_origin_403_and_no_origin_ok(
     assert (await _post(http, _bearer(key))).status_code == 200
 
     allowing = test_settings.model_copy(update={"mcp_allowed_origins": ["https://ok.example"]})
-    async with _running(create_asgi_app(allowing)) as other:
+    async with running(create_asgi_app(allowing)) as other:
         transport = httpx.ASGITransport(app=other)
         async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
             allowed = await _post(client, {**_bearer(key), "Origin": "https://ok.example"})
@@ -292,7 +229,7 @@ async def test_tool_list_filtered_by_scopes(door: ASGIApp) -> None:
         assert (await session.list_tools()).tools == []
         refused = await session.call_tool("list_sites", {})
         assert refused.isError is True
-        assert "hierarchy:read" in _text(refused)
+        assert "hierarchy:read" in text_of(refused)
         unknown = await session.call_tool("drop_everything", {})
         assert unknown.isError is True
     async with mcp_session(door, reader) as session:
@@ -369,7 +306,7 @@ async def test_unknown_tool_name_is_never_logged(
     async with mcp_session(door, key) as session:
         result = await session.call_tool(name, {})
     assert result.isError is True
-    assert "-marker" not in _text(result)  # clipped in the reply too
+    assert "-marker" not in text_of(result)  # clipped in the reply too
     for record in caplog.records:
         assert "SYSTEM" not in record.getMessage(), record.name
         assert "-marker" not in record.getMessage(), record.name

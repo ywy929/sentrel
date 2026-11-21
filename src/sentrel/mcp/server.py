@@ -142,7 +142,9 @@ class SentrelMCP(FastMCP[Any]):
             except ValidationError as error:
                 raise _invalid_arguments(name, error) from None
             async with tenant_session(principal.tenant_id) as db:
-                result = await spec.handler(db, principal, **parsed.model_dump_one_level())
+                # By field name: a camelCase wire name is an alias of the handler's parameter.
+                arguments = {name: getattr(parsed, name) for name in type(parsed).model_fields}
+                result = await spec.handler(db, principal, **arguments)
         except ToolError as error:
             result = error
         return render(result)

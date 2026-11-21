@@ -38,6 +38,7 @@ from sentrel.tenancy.models import Tenant
 from tests.emqx import broker as broker  # noqa: F401  (session fixture, see tests/emqx.py)
 from tests.factories import make_tenant, make_user
 from tests.markers import unmarked_broker_items
+from tests.mcp_helpers import running
 
 if sys.platform == "win32":  # aiomqtt needs add_reader, which the Proactor loop lacks
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -246,6 +247,12 @@ def app(test_settings: Settings) -> ASGIApp:
         raise RuntimeError("after the insert")
 
     return asgi_app
+
+
+@pytest.fixture
+async def door(app: ASGIApp) -> AsyncIterator[ASGIApp]:
+    async with running(app) as live:
+        yield live
 
 
 @pytest.fixture
