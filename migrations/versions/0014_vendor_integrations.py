@@ -3,7 +3,10 @@
 Gateways of kind ``vendor_cloud`` now require an integration. No production data has any:
 the seed creates none, and until now nothing could pull from one. The migration therefore
 fails loudly, naming the count, if a ``vendor_cloud`` gateway exists, rather than inventing
-an integration for it; remove or recreate such gateways before upgrading.
+an integration for it; remove or recreate such gateways before upgrading. Soft-deleted ones
+count too: the new check constraint holds for every row, deleted or not.
+
+The downgrade deletes every ``feed_failure`` alarm, since the old kind check forbids them.
 
 Revision ID: 0014
 Revises: 0013

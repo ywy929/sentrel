@@ -1,8 +1,10 @@
 """Migrations: reversible, and a downgrade-then-upgrade lands on the identical schema."""
 
 import asyncio
+import uuid
 from typing import Any
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -86,6 +88,48 @@ def test_upgrade_downgrade_upgrade(alembic_cfg_fresh_db: tuple[Config, str]) -> 
 
     command.upgrade(cfg, "head")
     assert _snapshot(url) == first
+
+
+def _run(url: str, *statements: str) -> None:
+    async def run() -> None:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("select set_config('app.scope', 'system', true)"))
+                for statement in statements:
+                    await conn.execute(text(statement))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_0014_refuses_a_vendor_cloud_gateway_even_deleted(
+    alembic_cfg_fresh_db: tuple[Config, str],
+) -> None:
+    cfg, url = alembic_cfg_fresh_db
+    command.upgrade(cfg, "0013")
+    tenant, site, gateway = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _run(
+        url,
+        f"insert into tenants (id, slug, name) values ('{tenant}', 't', 'T')",
+        f"insert into sites (id, tenant_id, slug, name, timezone)"
+        f" values ('{site}', '{tenant}', 's', 'S', 'UTC')",
+        f"insert into gateways (id, tenant_id, site_id, kind, transport, name, deleted_at)"
+        f" values ('{gateway}', '{tenant}', '{site}', 'vendor_cloud', 'vendor_api', 'G', now())",
+    )
+    with pytest.raises(RuntimeError, match="1 vendor_cloud gateway"):
+        command.upgrade(cfg, "0014")
+    assert _current_revision(url) == "0013"
+    _run(url, f"delete from gateways where id = '{gateway}'")
+    command.upgrade(cfg, "head")
+
+
+def test_gateways_are_indexed_by_integration(database: Database) -> None:
+    indexes = {row[1]: row[2] for row in _snapshot(database.url(OWNER))["indexes"]}
+    assert indexes["ix_gateways_integration_id"].endswith(
+        "USING btree (integration_id) WHERE (integration_id IS NOT NULL)"
+    )
 
 
 def test_migrated_database_is_at_head(database: Database) -> None:

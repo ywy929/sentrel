@@ -54,6 +54,11 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
             unique=True,
             postgresql_where=text("deleted_at IS NULL AND hardware_id IS NOT NULL"),
         ),
+        Index(
+            "ix_gateways_integration_id",
+            "integration_id",
+            postgresql_where=text("integration_id IS NOT NULL"),
+        ),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
