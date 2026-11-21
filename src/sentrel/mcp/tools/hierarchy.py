@@ -31,6 +31,7 @@ class ListSitesOut(ListOut):
     sites: list[SiteItem]
 
 
+_CURSOR = "sites"
 _LIVE = Site.deleted_at.is_(None)
 
 _ZONE_COUNT = (
@@ -77,7 +78,7 @@ async def list_sites(
     position = tuple_(Site.created_at, Site.id)
     page = select(Site, _ZONE_COUNT, _DEVICE_COUNT).where(_LIVE)
     if cursor is not None:
-        created_at, site_id = cursors.decode(cursor, (datetime, UUID))
+        created_at, site_id = cursors.decode(cursor, _CURSOR, (datetime, UUID))
         page = page.where(position > tuple_(created_at, site_id))
     rows = (await db.execute(page.order_by(Site.created_at, Site.id).limit(limit + 1))).all()[
         :limit
@@ -92,7 +93,7 @@ async def list_sites(
             await db.execute(select(func.count()).select_from(Site).where(_LIVE, after))
         ).scalar_one()
         if more:
-            next_cursor = cursors.encode(last.created_at, last.id)
+            next_cursor = cursors.encode(_CURSOR, last.created_at, last.id)
 
     sites = [
         SiteItem(

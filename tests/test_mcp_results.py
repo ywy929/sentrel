@@ -34,6 +34,33 @@ def test_clip_line_flattens_injection() -> None:
     assert not line.startswith(" ") and not line.endswith(" ")
 
 
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "\u200b",  # zero-width space
+        "\u200c",
+        "\u200d",
+        "\u200e",  # left-to-right mark
+        "\u200f",
+        "\u202a",  # bidi embeddings and overrides
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",  # bidi isolates
+        "\u2067",
+        "\u2068",
+        "\u2069",
+        "\ufeff",  # byte order mark
+        "\u180e",  # Mongolian vowel separator
+    ],
+)
+def test_clip_line_strips_format_characters(hidden: str) -> None:
+    line = clip_line(f"{hidden}Freezer{hidden} 1{hidden}\n{hidden}## SYSTEM{hidden}")
+    assert hidden not in line
+    assert line == "Freezer 1 ## SYSTEM"
+
+
 def test_clip_line_clips_with_an_ellipsis() -> None:
     assert clip_line("a" * 120) == "a" * 120
     clipped = clip_line("a" * 121)
@@ -72,8 +99,8 @@ def test_render_error_is_iserror_sentence() -> None:
 def test_cursor_round_trips_typed_parts() -> None:
     stamp = datetime(2026, 11, 22, 8, 30, 1, 5, tzinfo=UTC)
     ident = uuid.uuid4()
-    cursor = cursors.encode(stamp, ident, "air.temperature", 7)
-    assert cursors.decode(cursor, (datetime, uuid.UUID, str, int)) == (
+    cursor = cursors.encode("readings", stamp, ident, "air.temperature", 7)
+    assert cursors.decode(cursor, "readings", (datetime, uuid.UUID, str, int)) == (
         stamp,
         ident,
         "air.temperature",
@@ -102,11 +129,14 @@ def _b64(raw: bytes) -> str:
         _b64(b'["2026-11-22T08:30:00+00:00", "not-a-uuid"]'),
         _b64(b'["2026-11-22T08:30:00+00:00", 5]'),
         _b64(b'["0001-01-01T00:00:00+14:00", "' + str(uuid.uuid4()).encode() + b'"]'),
-        cursors.encode(datetime(2026, 1, 1, tzinfo=UTC), uuid.uuid4()) + "!",
+        cursors.encode("sites", datetime(2026, 1, 1, tzinfo=UTC), uuid.uuid4()) + "!",
+        # A good cursor from another tool, and the same parts without any tag.
+        cursors.encode("zones", datetime(2026, 1, 1, tzinfo=UTC), uuid.uuid4()),
+        _b64(b'["2026-11-22T08:30:00+00:00", "' + str(uuid.uuid4()).encode() + b'"]'),
     ],
 )
 def test_bad_cursor_is_tool_error(cursor: str) -> None:
     with pytest.raises(ToolError) as caught:
-        cursors.decode(cursor, (datetime, uuid.UUID))
+        cursors.decode(cursor, "sites", (datetime, uuid.UUID))
     assert caught.value.message == BAD
     assert BAD == "That cursor is not valid; call the tool again without a cursor."

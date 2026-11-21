@@ -7,6 +7,7 @@ step becomes an error result, never a raised exception.
 """
 
 import inspect
+import logging
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
@@ -58,6 +59,18 @@ def _signature_of(spec: ToolSpec) -> Any:
     return stand_in
 
 
+def _drop_unlisted_tool_warning(record: logging.LogRecord) -> bool:
+    """The SDK warns, with the caller's raw tool name, when a call names an unlisted tool."""
+    return not str(record.msg).startswith("Tool '%s' not listed")
+
+
+def _quiet_sdk_logging() -> None:
+    """Keep the SDK's per-request INFO lines and its unlisted-tool warning (which carries an
+    unclipped caller-supplied name) from reaching any handler. Its other warnings still pass."""
+    logging.getLogger("mcp").setLevel(logging.WARNING)
+    logging.getLogger("mcp.server.lowlevel.server").addFilter(_drop_unlisted_tool_warning)
+
+
 def _invalid_arguments(name: str, error: ValidationError) -> ToolError:
     first = error.errors()[0]
     field = ".".join(str(part) for part in first["loc"]) or "arguments"
@@ -68,15 +81,26 @@ def _invalid_arguments(name: str, error: ValidationError) -> ToolError:
 
 class SentrelMCP(FastMCP[Any]):
     def __init__(self, tools: tuple[ToolSpec, ...]) -> None:
-        super().__init__(
-            name="sentrel",
-            instructions=INSTRUCTIONS,
-            stateless_http=True,
-            json_response=True,
-            streamable_http_path="/mcp",
-            # The HTTP door checks Origin itself, against mcp_allowed_origins.
-            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-        )
+        # FastMCP's constructor calls logging.basicConfig on the root logger; sentrel leaves the
+        # root logger to whoever runs it, so undo whatever that added.
+        root = logging.getLogger()
+        handlers, level = list(root.handlers), root.level
+        try:
+            super().__init__(
+                name="sentrel",
+                instructions=INSTRUCTIONS,
+                stateless_http=True,
+                json_response=True,
+                streamable_http_path="/mcp",
+                # The HTTP door checks Origin itself, against mcp_allowed_origins.
+                transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+            )
+        finally:
+            for handler in [h for h in root.handlers if h not in handlers]:
+                root.removeHandler(handler)
+                handler.close()
+            root.setLevel(level)
+        _quiet_sdk_logging()
         self._specs: dict[str, ToolSpec] = {}
         for spec in tools:
             self.add_tool(

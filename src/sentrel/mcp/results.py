@@ -14,6 +14,9 @@ from pydantic import BaseModel, TypeAdapter
 
 # Whitespace (Unicode line and paragraph separators included) and C0/C1 control characters.
 _FLATTEN = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
+# Invisible format characters: zero-width, bidi embeddings, overrides and isolates, the byte
+# order mark, the Mongolian vowel separator. Removed, so they cannot hide or reorder text.
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\u180e]")
 _ELLIPSIS = "…"
 
 
@@ -38,7 +41,7 @@ def _clip(s: str, n: int) -> str:
 
 def clip_line(s: str, n: int = 120) -> str:
     """Untrusted text for the text block: one line, at most ``n`` characters."""
-    return _clip(_FLATTEN.sub(" ", s).strip(), n)
+    return _clip(_FLATTEN.sub(" ", _INVISIBLE.sub("", s)).strip(), n)
 
 
 def clip_block(s: str, n: int = 500) -> str:

@@ -1,7 +1,8 @@
 """Opaque, strict cursors for MCP list tools.
 
-A cursor is url-safe base64 of a JSON array of its parts, each written as text. ``decode``
-reads it back against the kinds the tool expects; anything else is a ``ToolError``.
+A cursor is url-safe base64 of a JSON array: the issuing list's tag, then its parts, each
+written as text. ``decode`` reads it back against the tag and part kinds the tool expects, so
+one tool's cursor is refused by another; anything else is a ``ToolError``.
 """
 
 import base64
@@ -18,8 +19,9 @@ BAD_CURSOR = "That cursor is not valid; call the tool again without a cursor."
 Part = datetime | UUID | str | int
 
 
-def encode(*parts: Part) -> str:
-    raw = json.dumps([p.isoformat() if isinstance(p, datetime) else str(p) for p in parts])
+def encode(tag: str, *parts: Part) -> str:
+    texts = [p.isoformat() if isinstance(p, datetime) else str(p) for p in parts]
+    raw = json.dumps([tag, *texts])
     return base64.urlsafe_b64encode(raw.encode()).decode("ascii")
 
 
@@ -40,12 +42,12 @@ def _part(raw: Any, kind: type) -> Part:
     raise TypeError(f"unsupported cursor part {kind!r}")
 
 
-def decode(cursor: str, kinds: tuple[type, ...]) -> tuple[Any, ...]:
-    """The parts of ``cursor``, one per entry of ``kinds`` (datetime, UUID, str or int)."""
+def decode(cursor: str, tag: str, kinds: tuple[type, ...]) -> tuple[Any, ...]:
+    """The parts of a ``tag`` cursor, one per entry of ``kinds`` (datetime, UUID, str or int)."""
     try:
         raw = json.loads(base64.b64decode(cursor.encode("ascii"), altchars=b"-_", validate=True))
-        if not isinstance(raw, list) or len(raw) != len(kinds):
-            raise ValueError("wrong shape")
-        return tuple(_part(value, kind) for value, kind in zip(raw, kinds, strict=True))
+        if not isinstance(raw, list) or len(raw) != len(kinds) + 1 or raw[0] != tag:
+            raise ValueError("wrong shape or tag")
+        return tuple(_part(value, kind) for value, kind in zip(raw[1:], kinds, strict=True))
     except (ValueError, OverflowError, binascii.Error):  # UnicodeError is a ValueError
         raise ToolError(BAD_CURSOR) from None
