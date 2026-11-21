@@ -14,6 +14,7 @@ from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.alarms.thresholds import evaluate_device
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
+from sentrel.control.spec import Commands
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
 from sentrel.errors import AppError, Conflict, NotFound, body_error
@@ -31,6 +32,7 @@ WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 _NAME_UNIQUE = "uq_device_types_tenant_id_name_live"
 _channels_adapter: TypeAdapter[Channels] = TypeAdapter(Channels)
 _rules_adapter: TypeAdapter[list[AlarmRuleSpec]] = TypeAdapter(list[AlarmRuleSpec])
+_commands_adapter: TypeAdapter[Commands] = TypeAdapter(Commands)
 
 INT4_MAX = 2_147_483_647
 
@@ -59,6 +61,7 @@ class DeviceTypeCreate(CamelModel):
     decoder: str = "passthrough"
     channels: Channels
     alarm_rules: list[AlarmRuleSpec] = []
+    commands: Commands = []
     reporting_interval_seconds: Interval | None = None
     stale_after_seconds: StaleAfter | None = None
 
@@ -77,6 +80,7 @@ class DeviceTypeUpdate(CamelPatchModel):
     decoder: str | None = None
     channels: Channels | None = None
     alarm_rules: list[AlarmRuleSpec] | None = None
+    commands: Commands | None = None
     reporting_interval_seconds: Interval | None = None
     stale_after_seconds: StaleAfter | None = None
 
@@ -89,7 +93,7 @@ class DeviceTypeUpdate(CamelPatchModel):
     def _not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field is required")
-        for field in ("name", "decoder", "channels", "alarm_rules"):
+        for field in ("name", "decoder", "channels", "alarm_rules", "commands"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -102,6 +106,7 @@ class DeviceTypeOut(CamelModel):
     decoder: str
     channels: Channels
     alarm_rules: list[AlarmRuleSpec]
+    commands: Commands
     reporting_interval_seconds: int | None
     stale_after_seconds: int | None
     created_at: datetime
@@ -114,6 +119,10 @@ def _dump(channels: Channels) -> list[dict[str, object]]:
 
 def _dump_rules(rules: list[AlarmRuleSpec]) -> list[dict[str, object]]:
     return [r.model_dump(by_alias=True) for r in rules]
+
+
+def _dump_commands(commands: Commands) -> list[dict[str, object]]:
+    return [c.model_dump(by_alias=True) for c in commands]
 
 
 def _unprocessable(message: str, field: str) -> AppError:
@@ -129,6 +138,7 @@ def _out(device_type: DeviceType) -> DeviceTypeOut:
         decoder=device_type.decoder,
         channels=_channels_adapter.validate_python(device_type.channels),
         alarm_rules=_rules_adapter.validate_python(device_type.alarm_rules),
+        commands=_commands_adapter.validate_python(device_type.commands),
         reporting_interval_seconds=device_type.reporting_interval_seconds,
         stale_after_seconds=device_type.stale_after_seconds,
         created_at=device_type.created_at,
@@ -179,6 +189,7 @@ async def create_device_type(
         decoder=body.decoder,
         channels=_dump(body.channels),
         alarm_rules=_dump_rules(body.alarm_rules),
+        commands=_dump_commands(body.commands),
         reporting_interval_seconds=body.reporting_interval_seconds,
         stale_after_seconds=body.stale_after_seconds,
     )
@@ -255,6 +266,8 @@ async def update_device_type(
         device_type.channels = _dump(body.channels)
     if body.alarm_rules is not None:
         device_type.alarm_rules = _dump_rules(body.alarm_rules)
+    if body.commands is not None:
+        device_type.commands = _dump_commands(body.commands)
     device_type.reporting_interval_seconds = interval
     device_type.stale_after_seconds = stale_after
     await _flush(db)

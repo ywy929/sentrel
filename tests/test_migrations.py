@@ -228,6 +228,15 @@ def test_alarm_rule_columns_and_checks(database: Database) -> None:
     assert "ck_device_types_alarm_rules_array" in checks
 
 
+def test_migration_adds_commands_default_empty(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    commands = columns[("device_types", "commands")]
+    assert commands[2:4] == ("jsonb", "NO") and "'[]'" in commands[4]
+    checks = {r[1]: r[2] for r in snapshot["constraints"] if r[0] == "device_types"}
+    assert "ck_device_types_commands_array" in checks
+
+
 def test_alarms_table_indexes_and_checks(database: Database) -> None:
     snapshot = _snapshot(database.url(OWNER))
     assert ("alarms", "r", True, True) in snapshot["tables"]

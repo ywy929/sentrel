@@ -32,6 +32,7 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
             name="stale_after_at_least_interval",
         ),
         CheckConstraint("jsonb_typeof(alarm_rules) = 'array'", name="alarm_rules_array"),
+        CheckConstraint("jsonb_typeof(commands) = 'array'", name="commands_array"),
         UniqueConstraint("tenant_id", "id"),
         Index(
             "uq_device_types_tenant_id_name_live",
@@ -49,6 +50,10 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     channels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     # Rule declarations in the API's camelCase shape, like channels.
     alarm_rules: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    # Command declarations in the API's camelCase shape, like alarm_rules.
+    commands: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     reporting_interval_seconds: Mapped[int | None] = mapped_column(Integer, default=None)

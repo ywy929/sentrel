@@ -454,3 +454,33 @@ async def test_silence_only_patch_locks_the_type(owner_conn: AsyncConnection) ->
         )
     ).one()
     assert tuple(row) == (600, 900)
+
+
+COMMANDS: list[dict[str, Any]] = [
+    {
+        "name": "set_setpoint",
+        "params": [{"key": "value", "dataType": "number", "min": -30.0, "max": 10.0}],
+        "description": "Change the target temperature",
+    },
+    {"name": "start_defrost", "params": [], "description": None},
+]
+
+
+async def test_device_type_commands_round_trip_and_default_empty(
+    client: httpx.AsyncClient,
+) -> None:
+    h = await _headers(await make_tenant("acme"))
+    plain = (await client.post(TYPES, json=_new(name="Plain"), headers=h)).json()
+    assert plain["commands"] == []
+    r = await client.post(TYPES, json=_new(commands=COMMANDS), headers=h)
+    assert r.status_code == 201, r.text
+    made = r.json()
+    assert made["commands"] == COMMANDS
+    got = (await client.get(f"{TYPES}/{made['id']}", headers=h)).json()
+    assert got["commands"] == COMMANDS
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"commands": COMMANDS[1:]}, headers=h)
+    assert r.status_code == 200 and r.json()["commands"] == COMMANDS[1:]
+    r = await client.patch(f"{TYPES}/{made['id']}", json={"commands": None}, headers=h)
+    assert r.status_code == 422
+    dup = [{"name": "a"}, {"name": "a"}]
+    assert (await client.post(TYPES, json=_new(commands=dup), headers=h)).status_code == 422
