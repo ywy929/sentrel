@@ -1,0 +1,237 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from typer.testing import CliRunner
+
+from sentrel.cli import app as cli_app
+from sentrel.fakevendors import chillnet as fake_chillnet
+from sentrel.fakevendors import polarbase as fake_polarbase
+from sentrel.fakevendors.data import FakeConfig, FakeDevice, readings_at
+from sentrel.vendors.base import REGISTRY, VendorAuthError
+from sentrel.vendors.chillnet import ChillnetAdapter
+from sentrel.vendors.http import VendorHttp
+from sentrel.vendors.polarbase import PolarbaseAdapter
+
+NOW = datetime(2026, 11, 20, 12, 0, 30, tzinfo=UTC)
+ROOM = FakeDevice(vendor_id="room-1", kind="room")
+FRIDGE = FakeDevice(vendor_id="fridge-1", kind="fridge")
+BASE = "http://vendor.test"
+SECRET = "s3cret"
+
+
+def _config(**extra: object) -> FakeConfig:
+    return FakeConfig.model_validate({"secret": SECRET, "devices": [ROOM, FRIDGE], **extra})
+
+
+def _client(app: FastAPI) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
+
+
+def _polar(config: FakeConfig) -> FastAPI:
+    return fake_polarbase.create_app(config, clock=lambda: NOW)
+
+
+def _chill(config: FakeConfig, **kw: object) -> FastAPI:
+    return fake_chillnet.create_app(config, clock=lambda: NOW, **kw)  # type: ignore[arg-type]
+
+
+async def _no_sleep(_: float) -> None:
+    return None
+
+
+def _auth() -> dict[str, str]:
+    return {"Authorization": f"Bearer {SECRET}"}
+
+
+def test_readings_are_deterministic() -> None:
+    t = datetime(2026, 11, 20, 12, 0, 5, tzinfo=UTC)
+    same_slot = t + timedelta(seconds=40)
+    assert readings_at(ROOM, t, seed=1) == readings_at(ROOM, same_slot, seed=1)
+    assert readings_at(ROOM, t, seed=1) != readings_at(ROOM, t + timedelta(minutes=1), seed=1)
+    assert set(readings_at(ROOM, t, seed=1)) == {"temperature", "humidity", "door_open"}
+    assert set(readings_at(FRIDGE, t, seed=1)) == {
+        "setpoint",
+        "evaporator",
+        "compressor_running",
+        "defrost",
+    }
+
+
+async def test_polarbase_pages_and_repeats_boundary_item() -> None:
+    async with _client(_polar(_config())) as c:
+        first = (await c.get("/v2/units/readings", params={"limit": 5}, headers=_auth())).json()
+        assert len(first["units"]) == 5
+        assert first["nextPageToken"]
+        second = (
+            await c.get(
+                "/v2/units/readings",
+                params={"limit": 5, "page_token": first["nextPageToken"]},
+                headers=_auth(),
+            )
+        ).json()
+        assert second["units"][0] == first["units"][-1]
+        stamps = [u["capturedAt"] for u in first["units"]]
+        assert stamps == sorted(stamps, reverse=True)
+        big = (await c.get("/v2/units/readings", params={"limit": 5000}, headers=_auth())).json()
+        assert len(big["units"]) == 200
+
+
+async def test_polarbase_hides_samples_inside_lag() -> None:
+    async with _client(_polar(_config(lag_seconds=600))) as c:
+        body = (await c.get("/v2/units/readings", params={"limit": 200}, headers=_auth())).json()
+    newest = max(datetime.fromisoformat(u["capturedAt"]) for u in body["units"])
+    assert newest <= NOW - timedelta(seconds=600)
+
+
+async def test_polarbase_bad_secret_401() -> None:
+    async with _client(_polar(_config())) as c:
+        resp = await c.get("/v2/units/readings", headers={"Authorization": "Bearer nope"})
+        assert resp.status_code == 401
+        assert (await c.get("/v2/units/readings")).status_code == 401
+
+
+async def test_polarbase_adapter_maps_and_dedups_via_window() -> None:
+    since = NOW - timedelta(minutes=10)
+    async with _client(_polar(_config())) as c:
+        adapter = PolarbaseAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        snaps = await adapter.fetch(["room-1", "fridge-1", "ghost"], since)
+    assert {s.vendor_device_id for s in snaps} == {"room-1", "fridge-1"}
+    assert all(s.ts >= since for s in snaps)
+    room = [s for s in snaps if s.vendor_device_id == "room-1"]
+    assert len({s.ts for s in room}) == 10  # 11:51 through 12:00
+    assert set(room[0].readings) == {"air.temperature", "air.humidity", "door.open"}
+    fridge = next(s for s in snaps if s.vendor_device_id == "fridge-1")
+    assert set(fridge.readings) == {
+        "control.setpoint",
+        "evaporator.temperature",
+        "compressor.running",
+        "defrost.active",
+    }
+
+
+async def test_chillnet_from_filter_and_404() -> None:
+    headers = {"X-Api-Key": SECRET}
+    async with _client(_chill(_config())) as c:
+        start = int((NOW - timedelta(minutes=5)).timestamp())
+        body = (
+            await c.get("/api/devices/room-1/samples", params={"from": start}, headers=headers)
+        ).json()
+        assert body["deviceId"] == "room-1"
+        assert len(body["samples"]) == 5
+        assert all(s["t"] >= start for s in body["samples"])
+        old = (
+            await c.get("/api/devices/room-1/samples", params={"from": 0}, headers=headers)
+        ).json()
+        assert len(old["samples"]) <= 121
+        missing = await c.get("/api/devices/ghost/samples", params={"from": start}, headers=headers)
+        assert missing.status_code == 404
+        wrong = await c.get(
+            "/api/devices/room-1/samples", params={"from": start}, headers={"X-Api-Key": "x"}
+        )
+        assert wrong.status_code == 403
+
+
+async def test_chillnet_rate_limit_429_then_adapter_retries() -> None:
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    app = _chill(_config(rate_limit_per_s=1), monotonic=lambda: clock[0])
+    async with _client(app) as c:
+        raw = {"X-Api-Key": SECRET}
+        params = {"from": int(NOW.timestamp())}
+        assert (
+            await c.get("/api/devices/room-1/samples", params=params, headers=raw)
+        ).status_code == 200
+        limited = await c.get("/api/devices/room-1/samples", params=params, headers=raw)
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "1"
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=sleep), BASE, SECRET)
+        snaps = await adapter.fetch(["room-1"], NOW - timedelta(minutes=3))
+    assert sleeps == [1.0]
+    assert len(snaps) == 3
+
+
+async def test_chillnet_adapter_skips_unknown_device() -> None:
+    async with _client(_chill(_config())) as c:
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        snaps = await adapter.fetch(["ghost", "room-1"], NOW - timedelta(minutes=3))
+        assert {s.vendor_device_id for s in snaps} == {"room-1"}
+        bad = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, "wrong")
+        with pytest.raises(VendorAuthError):
+            await bad.fetch(["room-1"], NOW - timedelta(minutes=3))
+
+
+@pytest.mark.parametrize("vendor", ["polarbase", "chillnet"])
+async def test_adapters_drop_rows_without_timestamp(vendor: str) -> None:
+    config = _config(malformed_every=3)
+    since = NOW - timedelta(minutes=30)
+    if vendor == "polarbase":
+        app = _polar(config)
+        adapter_cls: type[PolarbaseAdapter] | type[ChillnetAdapter] = PolarbaseAdapter
+    else:
+        app = _chill(config)
+        adapter_cls = ChillnetAdapter
+    async with _client(app) as c:
+        snaps = await adapter_cls(VendorHttp(c, sleep=_no_sleep), BASE, SECRET).fetch(
+            ["room-1"], since
+        )
+    assert 0 < len(snaps) < 31
+    assert all(s.ts.tzinfo is not None and s.ts >= since for s in snaps)
+
+
+async def test_adapters_reject_wrong_shapes() -> None:
+    from sentrel.vendors.base import VendorPermanentError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"null", headers={"content-type": "application/json"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    http = VendorHttp(client, sleep=_no_sleep)
+    for adapter in (PolarbaseAdapter(http, BASE, SECRET), ChillnetAdapter(http, BASE, SECRET)):
+        with pytest.raises(VendorPermanentError) as info:
+            await adapter.fetch(["room-1"], NOW)
+        assert "vendor.test" not in str(info.value)
+    await client.aclose()
+
+
+def test_fake_vendor_names_are_invented() -> None:
+    assert PolarbaseAdapter.slug == "polarbase"
+    assert ChillnetAdapter.slug == "chillnet"
+    assert REGISTRY["polarbase"] is PolarbaseAdapter
+    assert REGISTRY["chillnet"] is ChillnetAdapter
+    assert PolarbaseAdapter.capabilities().filters_by_time is False
+    assert PolarbaseAdapter.capabilities().pull_margin_seconds == 1800
+    assert PolarbaseAdapter.capabilities().page_size == 200
+    assert ChillnetAdapter.capabilities().filters_by_time is True
+    assert ChillnetAdapter.capabilities().pull_margin_seconds == 300
+
+
+def test_cli_fakevendor_serves_the_named_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served: dict[str, object] = {}
+    monkeypatch.setattr("sentrel.cli.uvicorn.run", lambda app, **kw: served.update(app=app, **kw))
+    path = tmp_path / "fake.json"
+    path.write_text(json.dumps({"secret": SECRET, "devices": [{"vendor_id": "a", "kind": "room"}]}))
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_app, ["fakevendor", "chillnet", "--config", str(path), "--port", "9"]
+    )
+    assert result.exit_code == 0, result.output
+    assert served["port"] == 9
+    assert isinstance(served["app"], FastAPI)
+    assert served["app"].title == "chillnet (fake)"
+    bad = runner.invoke(cli_app, ["fakevendor", "nope", "--config", str(path), "--port", "9"])
+    assert bad.exit_code == 1
+    missing = runner.invoke(
+        cli_app, ["fakevendor", "polarbase", "--config", str(tmp_path / "x"), "--port", "9"]
+    )
+    assert missing.exit_code == 1

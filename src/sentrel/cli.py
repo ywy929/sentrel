@@ -13,6 +13,7 @@ from typing import Annotated
 
 import aiomqtt
 import typer
+import uvicorn
 from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
@@ -25,6 +26,9 @@ from sentrel.broker.forwarder import run_forwarder
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
 from sentrel.errors import AppError
+from sentrel.fakevendors import chillnet as fake_chillnet
+from sentrel.fakevendors import polarbase as fake_polarbase
+from sentrel.fakevendors.data import FakeConfig
 from sentrel.identity.models import User
 from sentrel.identity.passwords import (
     hash_password,
@@ -273,3 +277,27 @@ def simulate(
     if once:
         devices = sum(len(g.devices) for g in loaded.gateways)
         typer.echo(f"Published {devices} uplinks from {len(loaded.gateways)} gateways")
+
+
+@app.command("fakevendor")
+def fakevendor(
+    name: Annotated[str, typer.Argument(help="Which fake vendor cloud: polarbase or chillnet.")],
+    config: Annotated[Path, typer.Option(help="Fake vendor config (JSON).")],
+    port: Annotated[int, typer.Option(min=1, max=65535, help="Port to listen on.")],
+    host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
+) -> None:
+    """Serve an invented vendor cloud for exercising the vendor lane."""
+    if name not in ("polarbase", "chillnet"):
+        raise _fail(f"Unknown fake vendor {name}; use polarbase or chillnet")
+    try:
+        loaded = FakeConfig.load(config)
+    except OSError as exc:
+        raise _fail(f"Cannot read {config}: {exc.strerror}") from None
+    except ValidationError:
+        raise _fail(f"{config} is not a fake vendor config") from None
+    served = (
+        fake_polarbase.create_app(loaded)
+        if name == "polarbase"
+        else fake_chillnet.create_app(loaded)
+    )
+    uvicorn.run(served, host=host, port=port)

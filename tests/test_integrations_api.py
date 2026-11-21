@@ -64,7 +64,8 @@ async def test_vendor_catalog_lists_registered(client: httpx.AsyncClient) -> Non
     h = await _headers(acme, "viewer")
     response = await client.get(f"{API}/vendors", headers=h)
     assert response.status_code == 200
-    assert response.json() == [
+    # Other adapters register themselves on import, so look only at the dummy one.
+    assert [v for v in response.json() if v["slug"] == "dummy"] == [
         {
             "slug": "dummy",
             "displayName": "Dummy Cloud",
