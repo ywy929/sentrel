@@ -8,6 +8,7 @@ DEV_JWT_SECRET = "local-development-secret-change-me-0123456789"
 DEV_FORWARDER_SECRET = "local-development-forwarder-secret-0123456789"
 DEV_BROKER_AUTH_SECRET = "local-development-broker-auth-secret-0123456789"
 DEV_SCHEDULER_SECRET = "local-development-scheduler-secret-0123456789"
+DEV_COMMANDER_SECRET = "local-development-commander-secret-0123456789"
 MIN_SECRET_LENGTH = 32
 
 
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     forwarder_secret: str = DEV_FORWARDER_SECRET
     broker_auth_secret: str = DEV_BROKER_AUTH_SECRET
     scheduler_secret: str = DEV_SCHEDULER_SECRET
+    commander_secret: str = DEV_COMMANDER_SECRET
     api_url: str = "http://localhost:8000"
     broker_url: str = "mqtt://localhost:1883"
     dead_letter_path: str = "var/dead-letter.jsonl"
@@ -41,6 +43,7 @@ class Settings(BaseSettings):
             "forwarder_secret": (self.forwarder_secret, DEV_FORWARDER_SECRET),
             "broker_auth_secret": (self.broker_auth_secret, DEV_BROKER_AUTH_SECRET),
             "scheduler_secret": (self.scheduler_secret, DEV_SCHEDULER_SECRET),
+            "commander_secret": (self.commander_secret, DEV_COMMANDER_SECRET),
         }
         if self.env != "local":
             for name, (value, default) in internal.items():
@@ -51,6 +54,7 @@ class Settings(BaseSettings):
                     )
             if len({value for value, _ in internal.values()}) != len(internal):
                 raise ValueError(
-                    "forwarder_secret, broker_auth_secret and scheduler_secret must all differ"
+                    "forwarder_secret, broker_auth_secret, scheduler_secret and "
+                    "commander_secret must all differ"
                 )
         return self

@@ -6,13 +6,18 @@ the command (or ``None``), or raises: the vendor error classes for a vendor send
 send needs. ``Senders`` is built once, in the app's lifespan, onto ``app.state.senders``.
 """
 
+import asyncio
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
-from uuid import UUID
+from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
+import aiomqtt
 import httpx
 
+from sentrel.broker.topics import COMMANDER_CLIENT_PREFIX, COMMANDER_USERNAME, downlink_topic
 from sentrel.devices.models import Transport
 from sentrel.vendors import credentials
 from sentrel.vendors.base import REGISTRY
@@ -74,6 +79,44 @@ class VendorSender:
             raise SendConfigError("vendor or secret not configured")
         adapter = adapter_cls(self.http, integration.base_url, secret)
         return await adapter.send_command(target.external_id, target.name, target.params)
+
+
+class BrokerSender:
+    """Publishes the command to the device's downlink topic as the broker's commander.
+
+    One short connection per command: connect, publish at QoS 1, wait for the PUBACK,
+    disconnect. The returned vendor reference is always ``None``.
+    """
+
+    def __init__(self, broker_url: str, secret: str, *, connect_timeout_s: float = 5.0) -> None:
+        self.broker = urlparse(broker_url)
+        self.secret = secret
+        self.connect_timeout_s = connect_timeout_s
+
+    async def send(self, target: SendTarget) -> str | None:
+        payload = json.dumps(
+            {"commandId": str(target.command_id), "name": target.name, "params": target.params}
+        ).encode("utf-8")
+        try:
+            async with asyncio.timeout(self.connect_timeout_s * 2):
+                async with aiomqtt.Client(
+                    hostname=self.broker.hostname or "localhost",
+                    port=self.broker.port or 1883,
+                    identifier=COMMANDER_CLIENT_PREFIX + uuid4().hex,
+                    username=COMMANDER_USERNAME,
+                    password=self.secret,
+                    protocol=aiomqtt.ProtocolVersion.V5,
+                    timeout=self.connect_timeout_s,
+                ) as client:
+                    await client.publish(
+                        downlink_topic(target.gateway_id, target.external_id),
+                        payload,
+                        qos=1,
+                        timeout=self.connect_timeout_s,
+                    )
+        except (aiomqtt.MqttError, TimeoutError, OSError) as exc:
+            raise BrokerSendError("broker publish failed") from exc
+        return None
 
 
 @dataclass(frozen=True)

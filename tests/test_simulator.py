@@ -15,6 +15,8 @@ from sentrel.simulator import (
     SimDevice,
     SimGateway,
     SimulatorConfig,
+    _next_state,
+    apply_command,
     build_payload,
     device_readings,
     generate_value,
@@ -204,3 +206,51 @@ def test_simulate_cli_rejects_a_missing_or_invalid_config(tmp_path: Path) -> Non
     invalid = TyperRunner().invoke(cli_app, ["simulate", "--config", str(bad)])
     assert invalid.exit_code == 1
     assert "not a simulator config" in invalid.output
+
+
+def _command(name: str, **params: object) -> bytes:
+    return json.dumps({"commandId": str(uuid.uuid4()), "name": name, "params": params}).encode()
+
+
+def test_apply_command_setpoint_defrost_and_garbage() -> None:
+    rng = random.Random(3)
+    state: dict[str, bool | int | float | str] = dict(device_readings(MIXED, {}, rng))
+    assert apply_command(MIXED, state, _command("set_setpoint", value=-19.5)) is True
+    assert state["control.setpoint"] == -19.5
+    for _ in range(20):  # held: not random-walked back towards its base
+        readings = device_readings(MIXED, state, rng)
+        assert readings["control.setpoint"] == -19.5
+        assert "hold:control.setpoint" not in readings
+        state = dict(readings) | {k: v for k, v in state.items() if k.startswith("hold:")}
+
+    state = {}
+    assert apply_command(MIXED, state, _command("start_defrost")) is True
+    assert device_readings(MIXED, state, rng)["defrost.active"] is True
+
+    before = dict(state)
+    for payload in (
+        b"not json",
+        b"[1]",
+        b'{"name": 5}',
+        _command("reboot"),
+        _command("set_setpoint", value="cold"),
+        _command("set_setpoint", value=True),
+        _command("set_setpoint"),
+    ):
+        assert apply_command(MIXED, state, payload) is False, payload
+    assert state == before
+    assert apply_command(ROOM, state, _command("set_setpoint", value=-19.5)) is False  # no channel
+    assert state == before
+
+
+def test_defrost_is_true_for_one_uplink_then_resumes_and_setpoint_stays_held() -> None:
+    rng = random.Random(4)
+    state: dict[str, bool | int | float | str] = {}
+    apply_command(MIXED, state, _command("start_defrost"))
+    apply_command(MIXED, state, _command("set_setpoint", value=-19.5))
+    readings = device_readings(MIXED, state, rng)
+    assert readings["defrost.active"] is True
+    after = _next_state(state, readings)
+    assert after["defrost.active"] is False
+    assert after["control.setpoint"] == -19.5 and after["hold:control.setpoint"] is True
+    assert device_readings(MIXED, after, rng)["defrost.active"] is False

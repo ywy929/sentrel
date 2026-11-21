@@ -8,6 +8,10 @@ boolean flips with probability 0.02, an integer moves by 1, a string is fixed. `
 devices send its six-byte binary frame; every other device sends the single-sample JSON
 ``{"readings": {...}}``. Physical gateways add ``rssi`` and ``snr`` user properties, as a radio
 gateway would. Value generation and payload building are pure, given a seeded ``Random``.
+
+Each gateway client also listens on its own downlink filter. A commanded ``set_setpoint`` is
+held (not random-walked) from then on; ``start_defrost`` makes ``defrost.active`` true for the
+next uplink only. Anything else, or anything malformed, is logged and ignored.
 """
 
 import asyncio
@@ -26,7 +30,7 @@ import aiomqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from sentrel.broker.topics import uplink_topic
+from sentrel.broker.topics import parse_downlink_topic, uplink_topic
 from sentrel.catalogue.spec import DataType
 from sentrel.schemas import CamelModel
 from sentrel.telemetry.decoders import encode_coldroom_v1
@@ -47,6 +51,14 @@ NUMBER_BASES: Mapping[str, float] = {
     "control.setpoint": -20.0,
     "evaporator.temperature": -24.0,
 }
+
+
+SETPOINT_KEY = "control.setpoint"
+DEFROST_KEY = "defrost.active"
+# Control flags kept in a device's state beside its readings (never published as readings):
+# a held channel is not random-walked; a one-shot channel reads False again after one uplink.
+HOLD_PREFIX = "hold:"
+ONESHOT_PREFIX = "oneshot:"
 
 
 class SimChannel(CamelModel):
@@ -112,12 +124,53 @@ def device_readings(
 
     With ``excursion``, ``air.temperature`` (if the device has it) is ``EXCURSION_TEMPERATURE``.
     """
-    readings = {
-        c.key: generate_value(c.data_type, c.key, previous.get(c.key), rng) for c in device.channels
-    }
+    readings: dict[str, Value] = {}
+    for c in device.channels:
+        held = previous.get(c.key)
+        if previous.get(HOLD_PREFIX + c.key) is True and isinstance(held, bool | int | float | str):
+            readings[c.key] = held
+        else:
+            readings[c.key] = generate_value(c.data_type, c.key, held, rng)
     if excursion and "air.temperature" in readings:
         readings["air.temperature"] = EXCURSION_TEMPERATURE
     return readings
+
+
+def apply_command(device: SimDevice, state: dict[str, Value], payload: bytes) -> bool:
+    """Apply a downlink command to the device's ``state``; ``False`` if it was ignored."""
+    try:
+        command = json.loads(payload)
+    except ValueError:
+        logger.warning("ignoring a downlink that is not JSON")
+        return False
+    name = command.get("name") if isinstance(command, dict) else None
+    channels = {c.key for c in device.channels}
+    if name == "set_setpoint" and SETPOINT_KEY in channels:
+        params = command.get("params")
+        value = params.get("value") if isinstance(params, dict) else None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            logger.warning("ignoring set_setpoint without a numeric value")
+            return False
+        state[SETPOINT_KEY] = float(value)
+        state[HOLD_PREFIX + SETPOINT_KEY] = True
+        return True
+    if name == "start_defrost" and DEFROST_KEY in channels:
+        state[DEFROST_KEY] = True
+        state[ONESHOT_PREFIX + DEFROST_KEY] = True
+        return True
+    logger.warning("ignoring unsupported downlink command %r", name)
+    return False
+
+
+def _next_state(previous: Mapping[str, Value], readings: dict[str, Value]) -> dict[str, Value]:
+    """The state after an uplink: the readings, the holds kept, the one-shots spent."""
+    state = dict(readings)
+    for key, flag in previous.items():
+        if key.startswith(HOLD_PREFIX):
+            state[key] = flag
+        elif key.startswith(ONESHOT_PREFIX):
+            state[key.removeprefix(ONESHOT_PREFIX)] = False
+    return state
 
 
 def build_payload(device: SimDevice, readings: Mapping[str, Value]) -> bytes:
@@ -156,10 +209,11 @@ async def _tick(
         client = clients[gateway.gateway_id]
         for device in gateway.devices:
             key = (gateway.gateway_id, device.external_id)
+            previous = state.get(key, {})
             readings = device_readings(
-                device, state.get(key, {}), rng, excursion=device.external_id == excursion
+                device, previous, rng, excursion=device.external_id == excursion
             )
-            state[key] = readings
+            state[key] = _next_state(previous, readings)
             properties = (
                 _publish_properties(radio_properties(rng)) if gateway.kind == "physical" else None
             )
@@ -171,6 +225,26 @@ async def _tick(
             )
             sent += 1
     return sent
+
+
+async def _listen(
+    gateway: SimGateway, client: aiomqtt.Client, state: dict[tuple[UUID, str], dict[str, Value]]
+) -> None:
+    """Apply each command that arrives on the gateway's downlink to the addressed device."""
+    devices = {d.external_id: d for d in gateway.devices}
+    async for message in client.messages:
+        parsed = parse_downlink_topic(str(message.topic))
+        device = devices.get(parsed[1]) if parsed is not None else None
+        if parsed is None or parsed[0] != gateway.gateway_id or device is None:
+            logger.warning("ignoring a downlink on %s", message.topic)
+            continue
+        payload = message.payload
+        if isinstance(payload, bytes | bytearray):
+            apply_command(
+                device,
+                state.setdefault((gateway.gateway_id, device.external_id), {}),
+                bytes(payload),
+            )
 
 
 async def run(
@@ -204,7 +278,18 @@ async def run(
                     protocol=aiomqtt.ProtocolVersion.V5,
                 )
             )
+        listeners: list[asyncio.Task[None]] = []
+        for gateway in config.gateways:
+            client = clients[gateway.gateway_id]
+            granted = await client.subscribe(f"sentrel/gw/{gateway.gateway_id}/down/+", qos=1)
+            if any((code if isinstance(code, int) else code.value) >= 0x80 for code in granted):
+                raise aiomqtt.MqttError(f"downlink subscription refused for {gateway.gateway_id}")
+            listeners.append(asyncio.create_task(_listen(gateway, client, state)))
+        stack.callback(lambda: [task.cancel() for task in listeners])
         while True:
+            for task in listeners:
+                if task.done():
+                    task.result()  # a lost link raises here
             sent = await _tick(clients, config, state, rng, excursion)
             logger.info("published %d uplinks from %d gateways", sent, len(clients))
             if once:

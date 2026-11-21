@@ -10,10 +10,15 @@ from sqlalchemy import update
 
 from sentrel.broker.credentials import issue_secret, secret_matches
 from sentrel.broker.topics import (
+    COMMANDER_CLIENT_PREFIX,
+    COMMANDER_USERNAME,
+    DOWNLINK_FILTER,
     FORWARDER_CLIENT_PREFIX,
     FORWARDER_USERNAME,
     SHARED_UPLINK_FILTER,
     UPLINK_FILTER,
+    downlink_topic,
+    parse_downlink_topic,
     parse_uplink_topic,
     uplink_topic,
 )
@@ -24,6 +29,7 @@ from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
 from tests.conftest import (
     TEST_BROKER_AUTH_SECRET,
+    TEST_COMMANDER_SECRET,
     TEST_FORWARDER_SECRET,
     TEST_JWT_SECRET,
     TEST_SCHEDULER_SECRET,
@@ -177,6 +183,7 @@ def _settings(**overrides: str) -> Settings:
         "forwarder_secret": "f" * 40,
         "broker_auth_secret": "b" * 40,
         "scheduler_secret": "s" * 40,
+        "commander_secret": "c" * 40,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
@@ -185,7 +192,7 @@ def _settings(**overrides: str) -> Settings:
 def test_settings_reject_weak_or_shared_internal_secrets_outside_local() -> None:
     _settings()
     local = Settings(_env_file=None)
-    for name in ("forwarder_secret", "broker_auth_secret", "scheduler_secret"):
+    for name in ("forwarder_secret", "broker_auth_secret", "scheduler_secret", "commander_secret"):
         with pytest.raises(ValueError):
             _settings(**{name: "short"})
         with pytest.raises(ValueError):
@@ -194,6 +201,8 @@ def test_settings_reject_weak_or_shared_internal_secrets_outside_local() -> None
         _settings(broker_auth_secret="f" * 40)
     with pytest.raises(ValueError):
         _settings(scheduler_secret="b" * 40)
+    with pytest.raises(ValueError):
+        _settings(commander_secret="f" * 40)
     assert local.api_url == "http://localhost:8000"
     assert local.broker_url == "mqtt://localhost:1883"
     assert local.dead_letter_path == "var/dead-letter.jsonl"
@@ -219,3 +228,47 @@ def test_issue_secret_and_match() -> None:
     assert secret_matches(secret, digest)
     assert not secret_matches(secret + "x", digest)
     assert not secret_matches(secret, None)
+
+
+def test_settings_commander_secret_must_differ() -> None:
+    for other in ("forwarder_secret", "broker_auth_secret", "scheduler_secret"):
+        with pytest.raises(ValueError, match="must all differ"):
+            _settings(commander_secret=_settings().model_dump()[other])
+
+
+def test_downlink_topic_round_trip() -> None:
+    gateway_id = uuid.uuid4()
+    topic = downlink_topic(gateway_id, "dev-1")
+    assert topic == f"sentrel/gw/{gateway_id}/down/dev-1"
+    assert parse_downlink_topic(topic) == (gateway_id, "dev-1")
+    assert parse_uplink_topic(topic) is None
+    assert parse_downlink_topic(uplink_topic(gateway_id, "dev-1")) is None
+    assert parse_downlink_topic(f"sentrel/gw/{gateway_id}/down/dev+1") is None
+    assert parse_downlink_topic("sentrel/gw/not-a-uuid/down/dev-1") is None
+    assert DOWNLINK_FILTER == "sentrel/gw/+/down/+"
+
+
+async def test_commander_auth_allow_and_deny(client: httpx.AsyncClient) -> None:
+    good = COMMANDER_CLIENT_PREFIX + "abc"
+    allowed = await _authenticate(
+        client, username=COMMANDER_USERNAME, password=TEST_COMMANDER_SECRET, clientid=good
+    )
+    assert allowed.json() == {"result": "allow", "is_superuser": False}
+    for password, clientid in (
+        ("wrong-secret", good),
+        (TEST_COMMANDER_SECRET, "other-abc"),
+        (TEST_COMMANDER_SECRET, FORWARDER_CLIENT_PREFIX + "abc"),
+        (TEST_FORWARDER_SECRET, good),  # the forwarder's secret does not open the commander
+    ):
+        denied = await _authenticate(
+            client, username=COMMANDER_USERNAME, password=password, clientid=clientid
+        )
+        assert denied.json() == DENY, (password, clientid)
+    # and the commander's secret does not open the forwarder
+    swapped = await _authenticate(
+        client,
+        username=FORWARDER_USERNAME,
+        password=TEST_COMMANDER_SECRET,
+        clientid=FORWARDER_CLIENT_PREFIX + "abc",
+    )
+    assert swapped.json() == DENY

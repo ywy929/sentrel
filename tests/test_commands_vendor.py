@@ -19,6 +19,7 @@ from starlette.types import ASGIApp
 from sentrel.control import commands
 from sentrel.control.dispatch import (
     COMMAND_TIMEOUT_S,
+    BrokerSender,
     IntegrationRef,
     SendConfigError,
     Senders,
@@ -257,7 +258,8 @@ async def test_lifespan_builds_the_senders(test_settings: Settings) -> None:
     async with app.router.lifespan_context(app):
         senders = app.state.senders
         assert isinstance(senders, Senders)
-        assert senders.broker is None
+        assert isinstance(senders.broker, BrokerSender)
+        assert senders.broker.secret == test_settings.commander_secret
         assert isinstance(senders.vendor, VendorSender)
         http = senders.vendor.http
         assert http._max_retries == 0

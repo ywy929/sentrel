@@ -49,6 +49,7 @@ TEST_JWT_SECRET = "test-secret-0123456789-0123456789-0123456789"
 TEST_FORWARDER_SECRET = "test-forwarder-secret-0123456789-abcdef"
 TEST_BROKER_AUTH_SECRET = "test-broker-auth-secret-0123456789-abcd"
 TEST_SCHEDULER_SECRET = "test-scheduler-secret-0123456789-abcde"
+TEST_COMMANDER_SECRET = "test-commander-secret-0123456789-abcde"
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -137,6 +138,7 @@ def test_settings(database: Database) -> Settings:
         forwarder_secret=TEST_FORWARDER_SECRET,
         broker_auth_secret=TEST_BROKER_AUTH_SECRET,
         scheduler_secret=TEST_SCHEDULER_SECRET,
+        commander_secret=TEST_COMMANDER_SECRET,
     )
 
 
@@ -242,6 +244,7 @@ def auth_headers(user: User, tenant: Tenant | None = None) -> dict[str, str]:
         forwarder_secret=TEST_FORWARDER_SECRET,
         broker_auth_secret=TEST_BROKER_AUTH_SECRET,
         scheduler_secret=TEST_SCHEDULER_SECRET,
+        commander_secret=TEST_COMMANDER_SECRET,
     )
     token, _ = issue_access_token(
         user_id=user.id, tenant_id=tenant.id if tenant is not None else None, settings=settings
