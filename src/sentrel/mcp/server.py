@@ -19,11 +19,11 @@ from pydantic import ValidationError
 from sentrel.db.session import tenant_session
 from sentrel.mcp.principal import bound_principal, require_scope
 from sentrel.mcp.results import ToolError, ToolResult, clip_line, render
-from sentrel.mcp.tools import ToolSpec, hierarchy
+from sentrel.mcp.tools import ToolSpec, hierarchy, telemetry
 
 SCOPE_META = "sentrel/scope"
 
-TOOLS: tuple[ToolSpec, ...] = (*hierarchy.TOOLS,)
+TOOLS: tuple[ToolSpec, ...] = (*hierarchy.TOOLS, *telemetry.TOOLS)
 
 INSTRUCTIONS = (
     "Read-only access to one tenant's cold-chain sites, zones, devices, readings and alarms; "
