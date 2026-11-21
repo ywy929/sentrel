@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from sentrel.alarms.routes import router as alarms_router
 from sentrel.alarms.routes_internal import router as alarm_sweep_router
 from sentrel.blobs.local import router as blob_local_router
+from sentrel.blobs.routes import router as uploads_router
 from sentrel.blobs.store import store_from_settings
 from sentrel.broker.routes_auth import router as broker_auth_router
 from sentrel.broker.routes_push import router as broker_push_router
@@ -92,7 +93,7 @@ def _envelope(
 
 async def _app_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)
-    return _envelope(exc.status, exc.code, exc.message, exc.details)
+    return _envelope(exc.status, exc.code, exc.message, exc.details, exc.headers)
 
 
 async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
@@ -190,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(receptions_router, prefix="/api/v1")
     app.include_router(alarms_router, prefix="/api/v1")
     app.include_router(vendors_router, prefix="/api/v1")
+    app.include_router(uploads_router, prefix="/api/v1")
 
     app.include_router(broker_auth_router)
     app.include_router(broker_push_router)

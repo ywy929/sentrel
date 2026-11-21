@@ -11,8 +11,12 @@ from sentrel.blobs.s3 import S3Store
 from sentrel.blobs.store import SignedUpload
 
 BUCKET = "sentrel-test"
-# Docker Hub's minio/minio images are gone; Chainguard still publishes a free "latest".
-MINIO_IMAGE = "cgr.dev/chainguard/minio:latest"
+# Docker Hub's minio/minio images are gone; Chainguard still publishes a free image. Pinned by
+# digest (resolved 2026-11-22 from :latest) so a moving tag cannot change what the test runs.
+MINIO_IMAGE = (
+    "cgr.dev/chainguard/minio"
+    "@sha256:e9cf6b99c226e9539ed0f14b6f00e37b07da153c7ba1f4f8709c807574b471ec"
+)
 TTL = timedelta(minutes=5)
 
 

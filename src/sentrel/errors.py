@@ -3,13 +3,19 @@ from typing import Any
 
 class AppError(Exception):
     def __init__(
-        self, code: str, message: str, status: int, details: dict[str, Any] | None = None
+        self,
+        code: str,
+        message: str,
+        status: int,
+        details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.details = details
+        self.headers = headers
 
 
 class NotFound(AppError):
@@ -45,6 +51,18 @@ class ServiceUnavailable(AppError):
 class BadRequest(AppError):
     def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(code, message, 400, details)
+
+
+class UnsupportedMediaType(AppError):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(code, message, 415, details)
+
+
+class TooManyRequests(AppError):
+    """A 429 that says, in ``Retry-After``, how many seconds to wait."""
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__("rate_limited", message, 429, headers={"Retry-After": str(retry_after)})
 
 
 VALIDATION_MESSAGE = "Request validation failed"

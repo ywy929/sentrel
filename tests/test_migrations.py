@@ -225,6 +225,21 @@ def test_control_profiles_and_zone_schedules_tables(database: Database) -> None:
     ].startswith("FOREIGN KEY (tenant_id, device_type_id) REFERENCES device_types")
 
 
+def test_upload_mints_table(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("upload_mints", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("upload_mints", "minute")][2:4] == ("timestamp with time zone", "NO")
+    assert columns[("upload_mints", "count")][3] == "NO"
+    constraints = {(row[0], row[1]): row[2] for row in snapshot["constraints"]}
+    assert constraints[("upload_mints", "pk_upload_mints")] == (
+        "PRIMARY KEY (tenant_id, device_id, minute)"
+    )
+    assert constraints[("upload_mints", "fk_upload_mints_tenant_id_device_id_devices")] == (
+        "FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)"
+    )
+
+
 def test_migrated_database_is_at_head(database: Database) -> None:
     cfg = alembic_config(database.url(OWNER))
     head = ScriptDirectory.from_config(cfg).get_current_head()

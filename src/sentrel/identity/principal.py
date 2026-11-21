@@ -30,6 +30,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
 SERVICE_SCOPES = frozenset(
     {
         "alarms:read",
+        "blobs:write",
         "commands:write",
         "hierarchy:read",
         "hierarchy:write",
