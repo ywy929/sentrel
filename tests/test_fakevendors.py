@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from sentrel.cli import app as cli_app
 from sentrel.fakevendors import chillnet as fake_chillnet
 from sentrel.fakevendors import polarbase as fake_polarbase
-from sentrel.fakevendors.data import FakeConfig, FakeDevice, readings_at
+from sentrel.fakevendors.data import FakeConfig, FakeDevice, readings_at, slot_of
 from sentrel.vendors.base import REGISTRY, VendorAuthError
 from sentrel.vendors.chillnet import ChillnetAdapter
 from sentrel.vendors.http import VendorHttp
@@ -183,8 +183,11 @@ async def test_adapters_drop_rows_without_timestamp(vendor: str) -> None:
         snaps = await adapter_cls(VendorHttp(c, sleep=_no_sleep), BASE, SECRET).fetch(
             ["room-1"], since
         )
-    assert 0 < len(snaps) < 31
-    assert all(s.ts.tzinfo is not None and s.ts >= since for s in snaps)
+    window = range(slot_of(since) + 1, slot_of(NOW) + 1)
+    assert len(window) == 30
+    expected = [slot for slot in window if slot % 3 != 0]
+    assert len(expected) == 20
+    assert sorted(slot_of(s.ts) for s in snaps) == expected
 
 
 async def test_adapters_reject_wrong_shapes() -> None:
