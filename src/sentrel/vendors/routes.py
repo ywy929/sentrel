@@ -48,7 +48,8 @@ _http_url: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
 
 def _valid_base_url(value: str) -> str:
-    """The URL as written (stripped), if it is a plain http(s) URL of at most 300 characters."""
+    """The URL as written (stripped), if it is a plain http(s) URL of at most 300 characters,
+    with no credentials, query string or fragment (adapters append their own paths to it)."""
     value = storable_text(value.strip())
     if len(value) > BASE_URL_MAX_LENGTH:
         raise ValueError(f"must be at most {BASE_URL_MAX_LENGTH} characters")
@@ -61,6 +62,8 @@ def _valid_base_url(value: str) -> str:
         raise ValueError("must be an http or https URL") from None
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("must not contain credentials")
+    if "?" in value or "#" in value:
+        raise ValueError("must not contain a query string or fragment")
     return value
 
 

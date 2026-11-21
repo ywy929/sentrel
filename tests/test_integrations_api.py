@@ -173,6 +173,10 @@ async def test_integration_rejects_unknown_vendor_bad_ref_bad_url_interval_bound
         {"baseUrl": "https://x.test/a	b"},
         {"baseUrl": "https://example.test/" + "a" * 300},
         {"baseUrl": "https://user:pw@example.test/"},
+        {"baseUrl": "https://x.test/v1?key=abc"},
+        {"baseUrl": "https://x.test/v1?"},
+        {"baseUrl": "https://x.test/v1#top"},
+        {"baseUrl": "https://x.test/#"},
         {"pullIntervalSeconds": 59},
         {"pullIntervalSeconds": 3601},
         {"name": ""},
@@ -191,6 +195,8 @@ async def test_integration_rejects_unknown_vendor_bad_ref_bad_url_interval_bound
     for bad in (
         {"baseUrl": "gopher://x"},
         {"baseUrl": "https://x.test/\u0000a"},
+        {"baseUrl": "https://x.test/v1?key=abc"},
+        {"baseUrl": "https://x.test/v1#top"},
         {"pullIntervalSeconds": 5},
         {"credentialRef": "x"},
     ):

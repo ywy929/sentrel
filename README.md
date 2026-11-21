@@ -70,7 +70,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src
 The full gate runs the passes one after the other:
 
 ```bash
-uv run ruff check . && uv run ruff format --check . && uv run mypy src   && uv run pytest -W error -q -p no:cacheprovider -m "not e2e"   && uv run pytest -W error -q -p no:cacheprovider -m e2e
+uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run pytest -W error -q -p no:cacheprovider -m "not e2e" && uv run pytest -W error -q -p no:cacheprovider -m e2e
 ```
 
 A collection guard fails the run if a test uses the `broker` fixture without the `e2e` marker.
@@ -361,9 +361,9 @@ vendor id sentrel has no device for is ignored. `GET /api/v1/vendors` lists the 
 adapters and their capabilities.
 
 HTTP failures are classed for you (`VendorHttp`): 401 and 403 are `VendorAuthError`; 429 and 5xx,
-timeouts and network errors are `VendorTransientError` (retried at most twice inside one pull,
+timeouts and network errors are `VendorTransientError` (each request is retried at most twice,
 waiting `Retry-After` capped at 10 s, else 1 s then 2 s); other 4xx and a body that is not JSON
-are `VendorPermanentError`. The request timeout is 30 s.
+or is empty are `VendorPermanentError`. The request timeout is 30 s.
 
 ### Add a vendor
 
@@ -446,8 +446,10 @@ margin shorter than the lag losing readings.
 **The markers.** On the gateway (`pull` in its JSON): `lastPulledAt`, `lastAttemptAt`,
 `consecutiveFailures` and `lastError` (`class`, `message`, `at`). The message is fixed text per
 class (`auth`, `transient`, `permanent`, `config`, `database`, `unexpected`); it never holds a
-URL, host, credential or exception text. A success clears the count and the error. A gateway is
-pulled by one process at a time through a lease column (5 minutes).
+URL, host, credential or exception text. A success clears the count and the error. A pull takes
+a lease on the gateway (a 5-minute lease column), so a second pull of it while the lease is held
+is skipped. A pull that overruns the lease can overlap the next one; the ingest is idempotent, so
+nothing is stored twice.
 
 ### Feed failure and suppression
 
@@ -458,6 +460,12 @@ the gateway. Vendor gateways get no `gateway_silence`; and while the feed is dow
 silence alarms are suppressed: not raised, not cleared, not touched, because every device
 behind it would be silent for the same reason. Recovery clears the alarm as `recovered`, and the
 devices are judged again. See [Alarms](#alarms).
+
+A vendor device's latest reading is up to one pull interval old by design, so its silence
+threshold is the larger of its type's and 4 pull intervals (one more than the 3 failed pulls that
+take the feed down): with the default 300 s interval, 1200 s. A failing feed is therefore declared
+down, and its devices suppressed, before any of them can go silent; a single device that stops
+reporting behind a healthy feed still raises `silence`, after that threshold.
 
 ### Known limits
 
@@ -470,6 +478,13 @@ devices are judged again. See [Alarms](#alarms).
   no data (the devices' silence alarms still fire).
 - Secrets come from environment variables only; there is no secret store or rotation flow.
 - Pulls only read telemetry: no commands, schedules or vendor events yet.
+- Budget starvation: under sustained overload past the 120 s budget, the same last gateways in
+  id order are skipped on every run and will show a `no_recent_pull` feed failure.
+- A `Retry-After` given as an HTTP date is ignored (the default wait applies).
+- Transient retries are per request (at most 2 each), not per pull, so a pull of many devices
+  against a struggling vendor can take long.
+- `baseUrl` is admin-controlled and there is no egress policy: the server calls whatever host an
+  admin configures.
 
 ## Alarms
 

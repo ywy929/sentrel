@@ -24,6 +24,7 @@ from sentrel.alarms.models import Alarm
 from sentrel.catalogue.models import DeviceType
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device, Gateway
+from sentrel.fakevendors import chillnet as fake_chillnet
 from sentrel.fakevendors import polarbase as fake_polarbase
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.settings import Settings
@@ -106,14 +107,17 @@ async def _world(
     fake_secret: str = SECRET,
     slug: str = "acme",
     rules: list[dict[str, Any]] | None = None,
+    rate_limit_per_s: float | None = None,
 ) -> World:
     clock = Clock()
     config = FakeConfig(
         secret=fake_secret,
         devices=[FakeDevice(vendor_id=v, kind="room") for v in vendor_devices],
         lag_seconds=lag_seconds,
+        rate_limit_per_s=rate_limit_per_s,
     )
-    faults = Faults(httpx.ASGITransport(app=fake_polarbase.create_app(config, clock=clock)))
+    fake = fake_chillnet if vendor == "chillnet" else fake_polarbase
+    faults = Faults(httpx.ASGITransport(app=fake.create_app(config, clock=clock)))
     client = httpx.AsyncClient(transport=faults, base_url=BASE)
     tenant = await make_tenant(slug)
     site = await make_site(tenant)
@@ -351,6 +355,34 @@ async def test_transient_failure_does_not_advance_window(
     g = await _gateway(w)
     assert (g.last_pulled_at, g.consecutive_pull_failures, g.last_pull_error) == (t3, 0, None)
     assert (await _stamps(owner_conn, w.devices[0]))[-1] == _minute(12, 20)
+
+
+async def test_persistent_rate_limit_is_a_transient_failure(secret: None) -> None:
+    w = await _world(vendor="chillnet", rate_limit_per_s=0)  # every request answers 429
+    outcome = await _pull(w)
+    assert (outcome.status, outcome.error_class, outcome.written) == ("failed", "transient", 0)
+    assert w.faults.requests == 3  # the request and its 2 retries
+    g = await _gateway(w)
+    assert g.consecutive_pull_failures == 1
+    assert g.last_pull_error is not None and g.last_pull_error["class"] == "transient"
+    assert (g.last_pulled_at, g.pull_lease_until) == (None, None)
+
+
+async def test_refused_request_is_a_permanent_failure(secret: None) -> None:
+    w = await _world()
+    async with system_session() as s:  # a path the vendor does not serve: 404
+        await s.execute(
+            update(VendorIntegration)
+            .where(VendorIntegration.id == w.integration.id)
+            .values(base_url=f"{BASE}/no-such-api")
+        )
+    outcome = await _pull(w)
+    assert (outcome.status, outcome.error_class) == ("failed", "permanent")
+    assert w.faults.requests == 1  # not retried
+    g = await _gateway(w)
+    assert g.consecutive_pull_failures == 1
+    assert g.last_pull_error is not None and g.last_pull_error["class"] == "permanent"
+    assert (await _integration(w)).consecutive_auth_failures == 0
 
 
 async def test_failure_part_way_through_pages_writes_nothing_twice(
