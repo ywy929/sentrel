@@ -329,6 +329,148 @@ day is more than 90 days old. Reads cover at most 31 days per request (default: 
   to five attempts, with backoff, per message. The incoming queue is unbounded and is lost if
   the forwarder stops.
 
+## Vendor lane
+
+Some devices report to a vendor's cloud, not to the broker. A `vendor_cloud` gateway (vendor API
+transport) points at an integration; the scheduler's pull job asks the vendor for each live
+device's readings and stores them through the same path as the REST ingest, so latest values,
+history and threshold alarms behave as for any other device.
+
+```
+scheduler --every minute--> API /internal/vendors/pull --> adapter --HTTP--> vendor cloud
+                                  \--> ingest + threshold evaluation, one short transaction per device
+```
+
+### The adapter contract
+
+An adapter (`src/sentrel/vendors/`) subclasses `VendorAdapter`, sets `slug`, `display_name` and
+`channel_keys` (the sentrel channels it can fill, e.g. `air.temperature`), declares
+`capabilities()`, and implements one method, `fetch(vendor_device_ids, since)`, which returns
+normalised `Snapshot(vendor_device_id, ts, readings)` rows. No vendor shape crosses that
+boundary, and core code never branches on a vendor slug; it reads capabilities:
+
+| Capability | Meaning |
+|---|---|
+| `filters_by_time` | The vendor honours `since` itself; otherwise the framework drops older rows. |
+| `pull_margin_seconds` | How far before the last pull the next window reaches back. |
+| `stale_after_seconds` | A silence threshold the vendor suggests; declared, not yet read by the sweep. |
+| `page_size` | The vendor's page size, when it paginates. |
+
+A row with no or unparseable timestamp is dropped, never stamped with the current time. A
+vendor id sentrel has no device for is ignored. `GET /api/v1/vendors` lists the registered
+adapters and their capabilities.
+
+HTTP failures are classed for you (`VendorHttp`): 401 and 403 are `VendorAuthError`; 429 and 5xx,
+timeouts and network errors are `VendorTransientError` (retried at most twice inside one pull,
+waiting `Retry-After` capped at 10 s, else 1 s then 2 s); other 4xx and a body that is not JSON
+are `VendorPermanentError`. The request timeout is 30 s.
+
+### Add a vendor
+
+1. Write `src/sentrel/vendors/<slug>.py`: the adapter class, decorated with `@register`.
+2. Import it in `main.py` next to the others, so it registers when the app starts.
+3. Test it against a fake of the vendor's API (see `tests/test_fakevendors.py` and
+   `tests/test_vendor_e2e.py` for how the two below are driven).
+
+Nothing else changes: integrations, pulling, markers, alarms and the API are vendor-blind.
+
+### The two fake clouds
+
+Two invented vendors exercise the lane; neither resembles a real service.
+
+| | Shape | Auth | Margin |
+|---|---|---|---|
+| `polarbase` | one paginated, newest-first list of every unit, no time filter, publishes with a lag, repeats the last item of each page at the start of the next | `Authorization: Bearer <secret>` | 1800 s |
+| `chillnet` | one sample endpoint per device, time filter, rate limited (429 with `Retry-After`) | `X-Api-Key: <secret>` | 300 s |
+
+Their config (JSON: `secret`, `devices`, and optionally `seed`, `lag_seconds`,
+`rate_limit_per_s`, `malformed_every`) comes from `sentrel seed --fakevendor-config DIR`, which
+writes `polarbase.json` and `chillnet.json` into `DIR` (owner-readable only) and prints the
+environment lines the API needs. It prints the secrets only with `--show-secrets`, and keeps the
+secrets already in the files, so a second run does not invalidate what you exported.
+
+```bash
+SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --fakevendor-config var/fakevendors
+docker compose up -d fakevendor-polarbase fakevendor-chillnet   # ports 9101 and 9102
+# Export the two SENTREL_VENDOR_SECRET_* lines `seed` printed, then (re)start the API from that shell:
+export SENTREL_VENDOR_SECRET_POLARBASE_DEMO=$(jq -r .secret var/fakevendors/polarbase.json)
+export SENTREL_VENDOR_SECRET_CHILLNET_DEMO=$(jq -r .secret var/fakevendors/chillnet.json)
+uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-log
+uv run sentrel scheduler        # pulls due integrations every minute (--pull-interval)
+```
+
+The seed also gives each demo tenant an integration per fake (`credentialRef`
+`POLARBASE_DEMO` / `CHILLNET_DEMO`, `baseUrl` `http://localhost:9101` / `:9102`, a 60 s pull
+interval), a `vendor_cloud` gateway for each in its first site, and three devices behind each (room
+sensors and refrigeration controllers, external ids `pb-room-1`, `cn-fridge-1`, and so on). After
+a minute or two, `GET /devices/{id}/telemetry/latest` on one of them shows values. The fake rooms
+read about 21 C, so the seeded `temp_high` rule raises on them.
+
+Compose has no sentrel image, so the two services run the repo's own CLI under
+[uv](https://docs.astral.sh/uv/): the `ghcr.io/astral-sh/uv` image with the source mounted
+read-only and `var/fakevendors` mounted for the configs. The first start installs the
+dependencies inside the container, so it takes a little while. Run it without compose with
+`uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json --port 9101`
+(`--host` defaults to `127.0.0.1`).
+
+### Integrations and credential references
+
+`/api/v1/integrations` (create, list, get, patch, delete; the `integrations:manage` scope, admin
+only) holds one tenant's connection to one vendor: `vendor`, `name`, `baseUrl`,
+`pullIntervalSeconds` (60 to 3600, default 300), `enabled`, and `credentialRef`. The secret is
+never stored or returned. The server reads it from the environment variable
+`SENTREL_VENDOR_SECRET_<credentialRef>` (a ref matches `^[A-Z][A-Z0-9_]{2,63}$`), and the API
+returns `credentialRef` and `credentialPresent`. A `vendor_cloud` gateway is created with an
+`integrationId`; its devices' external ids are the vendor's ids for them.
+
+Three consecutive auth failures set the integration's `status` to `auth_failed`, and pulls skip
+it. Any `PATCH` of the integration returns it to `ok` and resets the count. A missing secret is
+a failed pull of class `config`, so a misconfigured credential shows up as a failing feed
+(a disabled or `auth_failed` integration is skipped, not failed).
+
+### The pull
+
+`POST /internal/vendors/pull` (the scheduler's third job, authenticated like the other internal
+routes) pulls every due integration under a 120 s budget. A pull of one gateway is: claim (short
+transaction) -> fetch (no transaction open, so a slow vendor never holds a database
+connection) -> write (one short transaction per device) -> record (short transaction).
+
+**The window.** `since` is `last_pulled_at` minus the adapter's `pull_margin_seconds`; on the first
+pull it is one hour ago. `last_pulled_at` is set to the pull's start, and only after every device
+was written. The margin exists because vendors publish late: a reading stamped 11:52 may reach the
+vendor's API at 11:56, after the pull that ran at 11:55. A window that began exactly at the last
+pull would never see it; a window reaching back further than the vendor's lag does. The readings
+the margin re-fetches are duplicates the ingest discards. `tests/test_vendor_pull.py` shows a
+margin shorter than the lag losing readings.
+
+**The markers.** On the gateway (`pull` in its JSON): `lastPulledAt`, `lastAttemptAt`,
+`consecutiveFailures` and `lastError` (`class`, `message`, `at`). The message is fixed text per
+class (`auth`, `transient`, `permanent`, `config`, `database`, `unexpected`); it never holds a
+URL, host, credential or exception text. A success clears the count and the error. A gateway is
+pulled by one process at a time through a lease column (5 minutes).
+
+### Feed failure and suppression
+
+A feed is down when its integration is disabled, deleted or `auth_failed`, after 3 consecutive
+failed pulls, or when no pull was attempted for 3 pull intervals (counted from the gateway's
+creation if it was never pulled). The alarm sweep then raises one `feed_failure` alarm (major) on
+the gateway. Vendor gateways get no `gateway_silence`; and while the feed is down its devices'
+silence alarms are suppressed: not raised, not cleared, not touched, because every device
+behind it would be silent for the same reason. Recovery clears the alarm as `recovered`, and the
+devices are judged again. See [Alarms](#alarms).
+
+### Known limits
+
+- No topology reconcile: the vendor's list of devices is not compared with sentrel's. Devices
+  are created by hand (or seed); a vendor id with no device is ignored.
+- A pull that crashes leaves its lease in place, which blocks that gateway for up to 5 minutes.
+- The vendor's id for a device is the device's `external_id`; there is no separate column, so
+  one external id cannot map to two vendor ids.
+- When a chillnet device answers 404 it is skipped, so a wrong base URL yields an `ok` pull with
+  no data (the devices' silence alarms still fire).
+- Secrets come from environment variables only; there is no secret store or rotation flow.
+- Pulls only read telemetry: no commands, schedules or vendor events yet.
+
 ## Alarms
 
 An alarm targets one device or one gateway. Four kinds exist: a threshold alarm (a device
@@ -386,12 +528,9 @@ in-service device that has a threshold, the open silence alarm is cleared with r
 the retention window is left as it is.) Self-reporting gateways are
 never evaluated for silence; their device is.
 
-Vendor gateways get no `gateway_silence`; the sweep judges their feed instead. A feed is down
-when its integration is disabled, deleted or `auth_failed`, after 3 consecutive failed pulls,
-or when no pull was attempted for 3 pull intervals (counted from the gateway's creation if it
-was never pulled). A down feed raises one `feed_failure` alarm (major) on the gateway, and its
-devices' silence alarms are suppressed as for a silent gateway; recovery clears it as
-`recovered`. The sweep's counts include `feedsDown`.
+Vendor gateways get no `gateway_silence`; the sweep judges their feed instead and raises
+`feed_failure` while it is down, suppressing their devices' silence alarms. The rules are in
+[Vendor lane](#vendor-lane). The sweep's counts include `feedsDown`.
 
 A device with `inService: false` is skipped everywhere: setting it clears the device's open
 alarms (reason `not_in_service`) and none is raised while it is out of service. Deleting a

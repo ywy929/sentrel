@@ -33,5 +33,32 @@ services:
       - ./docker/emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
       - ./docker/emqx/acl.conf:/opt/emqx/etc/acl.conf:ro
 
+  # The two fake vendor clouds run the repo's own CLI under uv (there is no sentrel image): the
+  # source is mounted read-only, the environment lives in the container, and the configs come
+  # from var/fakevendors, written by `sentrel seed --fakevendor-config var/fakevendors`.
+  fakevendor-polarbase:
+    <<: &fakevendor
+      image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+      working_dir: /app
+      environment:
+        UV_PROJECT_ENVIRONMENT: /venv
+        UV_LINK_MODE: copy
+      volumes:
+        - .:/app:ro
+        - ./var/fakevendors:/fakevendors:ro
+    command: >-
+      uv run --frozen --no-dev sentrel fakevendor polarbase
+      --config /fakevendors/polarbase.json --host 0.0.0.0 --port 9101
+    ports:
+      - "9101:9101"
+
+  fakevendor-chillnet:
+    <<: *fakevendor
+    command: >-
+      uv run --frozen --no-dev sentrel fakevendor chillnet
+      --config /fakevendors/chillnet.json --host 0.0.0.0 --port 9102
+    ports:
+      - "9102:9102"
+
 volumes:
   pgdata:

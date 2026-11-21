@@ -15,6 +15,10 @@ controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reportin
 
 ``simulator_config`` rotates the broker credentials of every broker gateway of the demo tenants
 and returns them, with each gateway's devices, in the simulator's config shape.
+
+Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
+``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, in the
+first site's first three zones. Their external ids are the vendor ids ``fakevendor_configs`` lists.
 """
 
 from dataclasses import dataclass, field
@@ -30,10 +34,12 @@ from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import ChannelSpec
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
+from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import hash_password, normalize_email
 from sentrel.tenancy.models import Tenant
+from sentrel.vendors.models import VendorIntegration
 
 PLATFORM_ADMIN_EMAIL = "platform@sentrel.example"
 
@@ -118,6 +124,35 @@ DEVICE_ALARMS: dict[str, tuple[list[dict[str, str]], int]] = {
     ),
 }
 
+# vendor slug -> (credential ref, port of its fake cloud, [(vendor id = device external id, kind)]).
+# The kind picks the device type: room -> "Room sensor", fridge -> "Refrigeration controller".
+VENDOR_DEMO: dict[str, tuple[str, int, list[tuple[str, str]]]] = {
+    "polarbase": (
+        "POLARBASE_DEMO",
+        9101,
+        [("pb-room-1", "room"), ("pb-room-2", "room"), ("pb-fridge-1", "fridge")],
+    ),
+    "chillnet": (
+        "CHILLNET_DEMO",
+        9102,
+        [("cn-room-1", "room"), ("cn-fridge-1", "fridge"), ("cn-fridge-2", "fridge")],
+    ),
+}
+_VENDOR_TYPES = {"room": "Room sensor", "fridge": "Refrigeration controller"}
+_VENDOR_PULL_INTERVAL_S = 60
+
+
+def fakevendor_configs(secrets: dict[str, str]) -> dict[str, FakeConfig]:
+    """The fake cloud configs for ``VENDOR_DEMO``, by vendor slug, with the given secrets."""
+    return {
+        slug: FakeConfig(
+            secret=secrets[slug],
+            devices=[FakeDevice(vendor_id=v, kind=k) for v, k in devices],
+        )
+        for slug, (_, _, devices) in VENDOR_DEMO.items()
+    }
+
+
 _specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
 
 
@@ -126,7 +161,7 @@ class SeedSummary:
     created: dict[str, int] = field(
         default_factory=lambda: (
             {"tenants": 0, "sites": 0, "zones": 0, "users": 0, "memberships": 0}
-            | {"device_types": 0, "gateways": 0, "devices": 0}
+            | {"device_types": 0, "gateways": 0, "devices": 0, "integrations": 0}
         )
     )
     sign_ins: list[str] = field(default_factory=list)
@@ -248,6 +283,57 @@ async def _get_or_create_gateway(
     return gateway
 
 
+async def _get_or_create_vendor_gateway(
+    session: AsyncSession, summary: SeedSummary, site: Site, vendor: str
+) -> Gateway:
+    """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``."""
+    ref, port, _ = VENDOR_DEMO[vendor]
+    name = f"{vendor.capitalize()} demo"
+    integration = (
+        await session.scalars(
+            select(VendorIntegration).where(
+                VendorIntegration.tenant_id == site.tenant_id,
+                func.lower(VendorIntegration.name) == name.lower(),
+                VendorIntegration.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if integration is None:
+        integration = VendorIntegration(
+            tenant_id=site.tenant_id,
+            vendor=vendor,
+            name=name,
+            base_url=f"http://localhost:{port}",
+            credential_ref=ref,
+            pull_interval_seconds=_VENDOR_PULL_INTERVAL_S,
+        )
+        session.add(integration)
+        await session.flush()
+        summary.created["integrations"] += 1
+    gateway = (
+        await session.scalars(
+            select(Gateway).where(
+                Gateway.tenant_id == site.tenant_id,
+                Gateway.integration_id == integration.id,
+                Gateway.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if gateway is None:
+        gateway = Gateway(
+            tenant_id=site.tenant_id,
+            site_id=site.id,
+            kind="vendor_cloud",
+            transport="vendor_api",
+            name=f"{name} gateway",
+            integration_id=integration.id,
+        )
+        session.add(gateway)
+        await session.flush()
+        summary.created["gateways"] += 1
+    return gateway
+
+
 async def _ensure_device(
     session: AsyncSession,
     summary: SeedSummary,
@@ -328,7 +414,8 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
             for name, channels in DEVICE_TYPES.items()
         }
 
-        for site_slug, site_name, timezone, zone_names in sites:
+        for site_number, (site_slug, site_name, timezone, zone_names) in enumerate(sites):
+            site_zones: list[Zone] = []
             site = (
                 await session.scalars(
                     select(Site).where(
@@ -361,6 +448,7 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     session.add(zone)
                     await session.flush()
                     summary.created["zones"] += 1
+                site_zones.append(zone)
                 await _ensure_device(
                     session,
                     summary,
@@ -379,6 +467,21 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     f"{zone_name} controller",
                     None,
                 )
+            if site_number == 0:
+                for vendor, (_, _, vendor_devices) in VENDOR_DEMO.items():
+                    vendor_gateway = await _get_or_create_vendor_gateway(
+                        session, summary, site, vendor
+                    )
+                    for zone, (vendor_id, kind) in zip(site_zones, vendor_devices, strict=True):
+                        await _ensure_device(
+                            session,
+                            summary,
+                            zone,
+                            types[_VENDOR_TYPES[kind]],
+                            vendor_id,
+                            f"{vendor.capitalize()} {vendor_id}",
+                            vendor_gateway,
+                        )
     await session.flush()
     return summary
 

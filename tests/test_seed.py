@@ -113,10 +113,11 @@ async def test_seed_creates_catalogue_shape(
         return int((await owner_conn.execute(text(sql))).scalar_one())
 
     assert await one("select count(*) from device_types") == 4
-    assert await one("select count(*) from gateways") == 16
+    assert await one("select count(*) from gateways") == 20
     assert await one("select count(*) from gateways where kind = 'physical'") == 4
     assert await one("select count(*) from gateways where kind = 'self_reporting'") == 12
-    assert await one("select count(*) from devices") == 24
+    assert await one("select count(*) from gateways where kind = 'vendor_cloud'") == 4
+    assert await one("select count(*) from devices") == 36
     # Physical gateways are named after their site; devices after their site and zone.
     assert await one("select count(*) from gateways where hardware_id = 'gw-quayside-hub'") == 1
     ids = set((await owner_conn.scalars(text("select external_id from devices"))).all())
@@ -131,7 +132,7 @@ async def test_seed_creates_catalogue_shape(
             )
         )
     ).all()
-    assert len(rows) == 24
+    assert len(rows) == 36
     expected = {
         "Room sensor": ["air.humidity", "air.temperature", "door.open"],
         "Refrigeration controller": [
@@ -169,7 +170,7 @@ async def test_seed_twice_is_still_a_no_op(
     monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
     before = await _catalogue(owner_conn)
-    assert [len(v) for v in before.values()] == [4, 16, 24, 12 * 3 + 12 * 4]
+    assert [len(v) for v in before.values()] == [4, 20, 36, 18 * 3 + 18 * 4]
     second = await cli_runner.invoke(["seed"])
     assert second.exit_code == 0, second.output
     assert await _catalogue(owner_conn) == before
@@ -384,3 +385,108 @@ async def test_seed_skips_rules_whose_channel_an_operator_removed(
     settings = await _type_settings(owner_conn)
     assert all(v.startswith("[]|") for v in settings["Room sensor"]), settings
     assert settings["Refrigeration controller"] == {f"{_canon(CONTROLLER_RULES)}|60|None"}
+
+
+VENDOR_TABLES = ("vendor_integrations", "gateways", "devices", "channels")
+
+
+async def _vendor_counts(conn: AsyncConnection) -> dict[str, int]:
+    return {
+        t: (await conn.execute(text(f"select count(*) from {t}"))).scalar_one()  # noqa: S608
+        for t in VENDOR_TABLES
+    }
+
+
+async def test_seed_vendor_lane_idempotent(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    first = await cli_runner.invoke(["seed"])
+    assert first.exit_code == 0, first.output
+    counts = await _vendor_counts(owner_conn)
+    ids = set((await owner_conn.scalars(text("select id from vendor_integrations"))).all())
+    assert (await _vendor_counts(owner_conn))["vendor_integrations"] == 4  # 2 tenants x 2 vendors
+    second = await cli_runner.invoke(["seed"])
+    assert second.exit_code == 0, second.output
+    assert await _vendor_counts(owner_conn) == counts
+    assert set((await owner_conn.scalars(text("select id from vendor_integrations"))).all()) == ids
+
+    rows = (
+        await owner_conn.execute(
+            text(
+                "select i.vendor, i.credential_ref, i.base_url, s.slug, g.kind, g.transport, "
+                "array_agg(d.external_id order by d.external_id), t.slug "
+                "from vendor_integrations i join gateways g on g.integration_id = i.id "
+                "join sites s on s.id = g.site_id join tenants t on t.id = i.tenant_id "
+                "join devices d on d.gateway_id = g.id "
+                "group by i.vendor, i.credential_ref, i.base_url, s.slug, g.kind, g.transport, "
+                "t.slug order by t.slug, i.vendor"
+            )
+        )
+    ).all()
+    assert [r[:6] for r in rows] == [
+        ("chillnet", "CHILLNET_DEMO", "http://localhost:9102", "bayfront-warehouse")
+        + ("vendor_cloud", "vendor_api"),
+        ("polarbase", "POLARBASE_DEMO", "http://localhost:9101", "bayfront-warehouse")
+        + ("vendor_cloud", "vendor_api"),
+        ("chillnet", "CHILLNET_DEMO", "http://localhost:9102", "quayside-hub")
+        + ("vendor_cloud", "vendor_api"),
+        ("polarbase", "POLARBASE_DEMO", "http://localhost:9101", "quayside-hub")
+        + ("vendor_cloud", "vendor_api"),
+    ]
+    assert rows[1][6] == ["pb-fridge-1", "pb-room-1", "pb-room-2"]
+    assert rows[0][6] == ["cn-fridge-1", "cn-fridge-2", "cn-room-1"]
+    # Vendor gateways are not broker gateways: the simulator config is unchanged.
+    assert (
+        await owner_conn.scalar(text("select count(*) from gateways where transport = 'broker'"))
+    ) == 16
+
+
+async def test_seed_fakevendor_config_matches_seeded_devices(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    out = tmp_path / "fakevendors"
+    result = await cli_runner.invoke(["seed", "--fakevendor-config", str(out)])
+    assert result.exit_code == 0, result.output
+    for slug, ref in (("polarbase", "POLARBASE_DEMO"), ("chillnet", "CHILLNET_DEMO")):
+        config = json.loads((out / f"{slug}.json").read_text("utf-8"))
+        assert len(config["secret"]) >= 32
+        assert config["secret"] not in result.output  # never printed unless asked
+        assert f"SENTREL_VENDOR_SECRET_{ref}" in result.output
+        listed = {d["vendor_id"] for d in config["devices"]}
+        seeded = set(
+            (
+                await owner_conn.scalars(
+                    text(
+                        "select d.external_id from devices d "
+                        "join gateways g on g.id = d.gateway_id "
+                        "join vendor_integrations i on i.id = g.integration_id "
+                        "where i.vendor = :v"
+                    ),
+                    {"v": slug},
+                )
+            ).all()
+        )
+        assert listed == seeded
+    assert (out / "polarbase.json").stat().st_mode & 0o077 == 0
+
+    # A second run keeps the secrets, so exported environment lines stay valid.
+    before = (out / "polarbase.json").read_text("utf-8")
+    again = await cli_runner.invoke(["seed", "--fakevendor-config", str(out), "--show-secrets"])
+    assert again.exit_code == 0, again.output
+    assert (out / "polarbase.json").read_text("utf-8") == before
+    secret = json.loads(before)["secret"]
+    assert f"SENTREL_VENDOR_SECRET_POLARBASE_DEMO={secret}" in again.output
+
+
+async def test_seed_show_secrets_needs_fakevendor_config(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    result = await cli_runner.invoke(["seed", "--show-secrets"])
+    assert result.exit_code == 1
+    assert "--fakevendor-config" in result.output

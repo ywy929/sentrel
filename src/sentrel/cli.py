@@ -7,6 +7,7 @@ Settings come from the environment (``SENTREL_*``), read when a command runs, ne
 import asyncio
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -37,7 +38,7 @@ from sentrel.identity.passwords import (
     validate_new_password,
 )
 from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
-from sentrel.seed import seed_demo, simulator_config
+from sentrel.seed import VENDOR_DEMO, fakevendor_configs, seed_demo, simulator_config
 from sentrel.settings import Settings
 
 app = typer.Typer(no_args_is_help=True, help="sentrel administration.")
@@ -160,6 +161,27 @@ async def _seed(
     return summary.created, summary.sign_ins, gateways, summary.notes
 
 
+def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
+    """Write ``<vendor>.json`` per fake cloud into ``directory`` and print the environment lines
+    the server needs. A secret already in a file there is kept, so lines exported earlier stay
+    valid; the values are printed only with ``show_secrets``."""
+    kept: dict[str, str] = {}
+    for slug in VENDOR_DEMO:
+        try:
+            kept[slug] = FakeConfig.load(directory / f"{slug}.json").secret
+        except (OSError, ValidationError):
+            kept[slug] = secrets.token_urlsafe(32)
+    lines: list[str] = []
+    for slug, config in fakevendor_configs(kept).items():
+        _write_private(directory / f"{slug}.json", config.model_dump_json(indent=2) + "\n")
+        value = config.secret if show_secrets else f"<secret in {directory / f'{slug}.json'}>"
+        lines.append(f"  SENTREL_VENDOR_SECRET_{VENDOR_DEMO[slug][0]}={value}")
+    typer.echo(f"Fake vendor configs written to {directory} (they hold the vendor secrets).")
+    typer.echo("Set these in the API's environment:")
+    for line in lines:
+        typer.echo(line)
+
+
 @app.command("seed")
 def seed(
     simulator_config_path: Annotated[
@@ -170,11 +192,27 @@ def seed(
             "config (with the passwords) to this file. Keep it out of version control.",
         ),
     ] = None,
+    fakevendor_config_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--fakevendor-config",
+            help="Also write the fake vendor clouds' configs (with their secrets) into this "
+            "directory and print the environment lines to set. Keep it out of version control.",
+        ),
+    ] = None,
+    show_secrets: Annotated[
+        bool,
+        typer.Option(
+            "--show-secrets", help="With --fakevendor-config: print the secret values too."
+        ),
+    ] = False,
 ) -> None:
     """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
 
     Every seeded user gets the password in SENTREL_SEED_PASSWORD. Existing rows are left alone.
     """
+    if show_secrets and fakevendor_config_dir is None:
+        raise _fail("--show-secrets needs --fakevendor-config")
     password = os.environ.get("SENTREL_SEED_PASSWORD")
     if not password:
         raise _fail("SENTREL_SEED_PASSWORD is required")
@@ -194,6 +232,8 @@ def seed(
             f"Rotated broker credentials of {gateways} gateways; simulator config written to "
             f"{simulator_config_path} (it holds their passwords)"
         )
+    if fakevendor_config_dir is not None:
+        _write_fakevendor_configs(fakevendor_config_dir, show_secrets)
 
 
 @app.command("scheduler")
