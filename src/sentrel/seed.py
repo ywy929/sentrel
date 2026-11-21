@@ -22,6 +22,12 @@ first demo tenant is armed, by one lock event attributed to that tenant's seed a
 only when the site has no lock event yet, so an operator's later lock is never undone. That tenant
 also gets the profile "Night setback" and one schedule of it in the armed site's first zone.
 
+Blobs and events: every tenant gets a "Door camera" type (JSON decoder, so it can announce
+snapshots). The first site of the first demo tenant has one camera, ``<site-slug>-cam``, in its
+first zone, reporting for itself, and a service key ``demo-camera`` holding ``blobs:write`` and
+``events:write``. The key is created once and handed back only then (the database keeps just its
+hash); a later run finds it and says so. ``simulator_config`` gives the camera ``snapshotEvery``.
+
 Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
 ``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, one
 per zone of that site in turn. Their external ids are the vendor ids ``fakevendor_configs`` lists.
@@ -44,8 +50,9 @@ from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.hierarchy.models import Site, Zone
-from sentrel.identity.models import Membership, User
+from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.passwords import hash_password, normalize_email
+from sentrel.identity.service_keys import generate_key
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors.models import VendorIntegration
 
@@ -103,7 +110,15 @@ DEVICE_TYPES: dict[str, list[dict[str, object]]] = {
         {"key": "compressor.running", "dataType": "boolean"},
         {"key": "defrost.active", "dataType": "boolean"},
     ],
+    "Door camera": [{"key": "camera.online", "dataType": "boolean"}],
 }
+
+# The demo camera (first site of the first tenant), its service key, and how often the simulator
+# announces a snapshot (in ticks) for devices of a type.
+CAMERA_TYPE = "Door camera"
+SERVICE_KEY_NAME = "demo-camera"
+SERVICE_KEY_SCOPES = ["blobs:write", "events:write"]
+SNAPSHOT_EVERY: dict[str, int] = {CAMERA_TYPE: 3}
 
 # device type name -> decoder; types not listed use passthrough
 DEVICE_DECODERS: dict[str, str] = {"Room sensor": "coldroom_v1"}
@@ -189,11 +204,12 @@ class SeedSummary:
         default_factory=lambda: (
             {"tenants": 0, "sites": 0, "zones": 0, "users": 0, "memberships": 0}
             | {"device_types": 0, "gateways": 0, "devices": 0, "integrations": 0}
-            | {"profiles": 0, "schedules": 0, "lock_events": 0}
+            | {"profiles": 0, "schedules": 0, "lock_events": 0, "service_keys": 0}
         )
     )
     sign_ins: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    service_key: str | None = None  # the demo key's plaintext, only on the run that created it
 
 
 async def _get_or_create_user(
@@ -425,6 +441,38 @@ async def _ensure_device(
     summary.created["devices"] += 1
 
 
+async def _ensure_service_key(session: AsyncSession, summary: SeedSummary, tenant: Tenant) -> None:
+    """The tenant's demo service key, by name. Its plaintext goes into ``summary`` only when
+    created: nothing recoverable is stored."""
+    exists = (
+        await session.scalars(
+            select(ServicePrincipal.id).where(
+                ServicePrincipal.tenant_id == tenant.id,
+                ServicePrincipal.name == SERVICE_KEY_NAME,
+            )
+        )
+    ).first()
+    if exists is not None:
+        summary.notes.append(
+            f"service key '{SERVICE_KEY_NAME}' of {tenant.slug} already exists "
+            "(its value was shown when it was created)"
+        )
+        return
+    key, prefix, key_hash = generate_key()
+    session.add(
+        ServicePrincipal(
+            tenant_id=tenant.id,
+            name=SERVICE_KEY_NAME,
+            key_prefix=prefix,
+            key_hash=key_hash,
+            scopes=SERVICE_KEY_SCOPES,
+        )
+    )
+    await session.flush()
+    summary.service_key = key
+    summary.created["service_keys"] += 1
+
+
 async def _arm_site(session: AsyncSession, summary: SeedSummary, site: Site, admin: User) -> None:
     """Unlock the site by one lock event from ``admin``, unless it already has a lock event."""
     has_event = (
@@ -572,6 +620,16 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                 )
             if tenant_number == 0 and site_number == 0:
                 await _arm_site(session, summary, site, admin)
+                await _ensure_device(
+                    session,
+                    summary,
+                    site_zones[0],
+                    types[CAMERA_TYPE],
+                    f"{site_slug}-cam",
+                    f"{site_name} door camera",
+                    None,
+                )
+                await _ensure_service_key(session, summary, tenant)
                 await _ensure_schedule(
                     session, summary, tenant, site_zones[0], types[PROFILE_DEVICE_TYPE]
                 )
@@ -626,6 +684,7 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
                 Device.external_id,
                 DeviceType.decoder,
                 DeviceType.channels,
+                DeviceType.name,
             )
             .join(DeviceType, DeviceType.id == Device.device_type_id)
             .where(Device.gateway_id.in_([g.id for g in gateways]), Device.deleted_at.is_(None))
@@ -633,15 +692,16 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
         )
     ).all()
     devices: dict[object, list[dict[str, object]]] = {}
-    for gateway_id, device_id, external_id, decoder, channels in rows:
-        devices.setdefault(gateway_id, []).append(
-            {
-                "deviceId": str(device_id),
-                "externalId": external_id,
-                "decoder": decoder,
-                "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],
-            }
-        )
+    for gateway_id, device_id, external_id, decoder, channels, type_name in rows:
+        entry: dict[str, object] = {
+            "deviceId": str(device_id),
+            "externalId": external_id,
+            "decoder": decoder,
+            "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],
+        }
+        if type_name in SNAPSHOT_EVERY:
+            entry["snapshotEvery"] = SNAPSHOT_EVERY[type_name]
+        devices.setdefault(gateway_id, []).append(entry)
     issued_at = datetime.now(UTC)
     out: list[dict[str, object]] = []
     for gateway in gateways:

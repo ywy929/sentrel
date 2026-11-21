@@ -1,5 +1,7 @@
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -7,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from sentrel.broker.credentials import secret_matches
+from sentrel.identity.service_keys import key_matches
 from tests.conftest import CliRunner
 
 PASSWORD = "seed-password-for-tests"
@@ -112,12 +115,12 @@ async def test_seed_creates_catalogue_shape(
     async def one(sql: str) -> int:
         return int((await owner_conn.execute(text(sql))).scalar_one())
 
-    assert await one("select count(*) from device_types") == 4
-    assert await one("select count(*) from gateways") == 20
+    assert await one("select count(*) from device_types") == 6
+    assert await one("select count(*) from gateways") == 21
     assert await one("select count(*) from gateways where kind = 'physical'") == 4
-    assert await one("select count(*) from gateways where kind = 'self_reporting'") == 12
+    assert await one("select count(*) from gateways where kind = 'self_reporting'") == 13
     assert await one("select count(*) from gateways where kind = 'vendor_cloud'") == 4
-    assert await one("select count(*) from devices") == 36
+    assert await one("select count(*) from devices") == 37
     # Physical gateways are named after their site; devices after their site and zone.
     assert await one("select count(*) from gateways where hardware_id = 'gw-quayside-hub'") == 1
     ids = set((await owner_conn.scalars(text("select external_id from devices"))).all())
@@ -132,7 +135,7 @@ async def test_seed_creates_catalogue_shape(
             )
         )
     ).all()
-    assert len(rows) == 36
+    assert len(rows) == 37
     expected = {
         "Room sensor": ["air.humidity", "air.temperature", "door.open"],
         "Refrigeration controller": [
@@ -141,6 +144,7 @@ async def test_seed_creates_catalogue_shape(
             "defrost.active",
             "evaporator.temperature",
         ],
+        "Door camera": ["camera.online"],
     }
     for name, _device_id, keys in rows:
         assert keys == expected[name]
@@ -170,7 +174,7 @@ async def test_seed_twice_is_still_a_no_op(
     monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
     before = await _catalogue(owner_conn)
-    assert [len(v) for v in before.values()] == [4, 20, 36, 18 * 3 + 18 * 4]
+    assert [len(v) for v in before.values()] == [6, 21, 37, 18 * 3 + 18 * 4 + 1]
     second = await cli_runner.invoke(["seed"])
     assert second.exit_code == 0, second.output
     assert await _catalogue(owner_conn) == before
@@ -194,9 +198,9 @@ async def test_seed_writes_simulator_config_and_rotates(
 
     assert first["brokerUrl"] == "mqtt://broker.test:1999"
     gateways = first["gateways"]
-    assert len(gateways) == 16
+    assert len(gateways) == 17
     assert sorted(g["kind"] for g in gateways).count("physical") == 4
-    assert sum(len(g["devices"]) for g in gateways) == 24
+    assert sum(len(g["devices"]) for g in gateways) == 25
     rows = {
         str(r.id): r
         for r in (
@@ -230,7 +234,11 @@ async def test_seed_writes_simulator_config_and_rotates(
     decoders = dict(
         (await owner_conn.execute(text("select distinct name, decoder from device_types"))).all()
     )
-    assert decoders == {"Room sensor": "coldroom_v1", "Refrigeration controller": "passthrough"}
+    assert decoders == {
+        "Room sensor": "coldroom_v1",
+        "Refrigeration controller": "passthrough",
+        "Door camera": "passthrough",
+    }
 
     # Running it again rotates every credential: the old passwords stop matching.
     again = await cli_runner.invoke(["seed", "--simulator-config", str(path)])
@@ -300,6 +308,7 @@ async def test_seed_adds_rules_idempotently(
     expected = {
         "Room sensor": {f"{_canon(ROOM_RULES)}|60|None"},
         "Refrigeration controller": {f"{_canon(CONTROLLER_RULES)}|60|None"},
+        "Door camera": {"[]|None|None"},
     }
     assert await _type_settings(owner_conn) == expected
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
@@ -320,6 +329,7 @@ async def test_seed_adds_rules_idempotently(
     )
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
     kept = await _type_settings(owner_conn)
+    kept.pop("Door camera")  # has no seeded rules, so the update above only set its stale-after
     assert all(v == {f"{_canon(json.loads(custom))}|60|900"} for v in kept.values()), kept
 
 
@@ -446,7 +456,7 @@ async def test_seed_vendor_lane_idempotent(
     # Vendor gateways are not broker gateways: the simulator config is unchanged.
     assert (
         await owner_conn.scalar(text("select count(*) from gateways where transport = 'broker'"))
-    ) == 16
+    ) == 17
 
 
 async def test_seed_fakevendor_config_matches_seeded_devices(
@@ -619,3 +629,61 @@ async def test_seed_control_never_undoes_an_operator(
     assert (await cli_runner.invoke(["seed"])).exit_code == 0
     assert await _control_state(owner_conn) == before
     assert before["unlocked"] == []
+
+
+async def test_seed_blobs_events_idempotent(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    config_path = tmp_path / "simulator.json"
+    first = await cli_runner.invoke(["seed", "--simulator-config", str(config_path)])
+    assert first.exit_code == 0, first.output
+
+    async def rows(sql: str) -> list[Any]:
+        return list((await owner_conn.execute(text(sql))).all())
+
+    (camera_type,) = await rows(
+        "select t.decoder, tn.slug from device_types t join tenants tn on tn.id = t.tenant_id "
+        "where t.name = 'Door camera' and tn.slug = 'northwind-cold'"
+    )
+    assert camera_type.decoder == "passthrough"
+    cameras = await rows(
+        "select d.id, s.slug, tn.slug as tenant from devices d "
+        "join device_types t on t.id = d.device_type_id "
+        "join zones z on z.id = d.zone_id join sites s on s.id = z.site_id "
+        "join tenants tn on tn.id = d.tenant_id where t.name = 'Door camera'"
+    )
+    assert [(c.tenant, c.slug) for c in cameras] == [("northwind-cold", "quayside-hub")]
+
+    # The simulator announces snapshots for the camera, and only for it.
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    simulated = [d for g in config["gateways"] for d in g["devices"] if "snapshotEvery" in d]
+    assert [(d["deviceId"], d["snapshotEvery"]) for d in simulated] == [(str(cameras[0].id), 3)]
+
+    # One service key, holding exactly the two write scopes, printed once.
+    keys = await rows("select name, scopes, key_hash, revoked_at from service_principals")
+    assert [(k.name, sorted(k.scopes), k.revoked_at) for k in keys] == [
+        ("demo-camera", ["blobs:write", "events:write"], None)
+    ]
+    printed = re.findall(r"export SENTREL_SIMULATOR_SERVICE_KEY=(sk_\S+)", first.output)
+    assert len(printed) == 1
+    assert key_matches(printed[0], keys[0].key_hash)
+
+    before = {
+        "devices": await rows("select id from devices order by id"),
+        "types": await rows("select id from device_types order by id"),
+        "keys": await rows("select id, key_hash from service_principals"),
+    }
+    second = await cli_runner.invoke(["seed"])
+    assert second.exit_code == 0, second.output
+    assert "sk_" not in second.output
+    assert "already exists" in second.output
+    after = {
+        "devices": await rows("select id from devices order by id"),
+        "types": await rows("select id from device_types order by id"),
+        "keys": await rows("select id, key_hash from service_principals"),
+    }
+    assert after == before

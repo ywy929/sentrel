@@ -36,6 +36,7 @@ BROKER_READY_TIMEOUT_S = 90
 class Broker:
     host: str
     port: int
+    api_url: str = ""  # the in-process API, for what a device does over HTTP (blob uploads)
 
     @property
     def url(self) -> str:
@@ -109,10 +110,15 @@ async def broker(
 
     db_engine.configure(test_settings.database_url, app_engine)
     api_port = _free_port()
+    # The local blob store signs URLs against api_url, so they must point at this server.
+    served = test_settings.model_copy(
+        update={
+            "api_url": f"http://127.0.0.1:{api_port}",
+            "blob_local_dir": str(tmp_path_factory.mktemp("blobs")),
+        }
+    )
     server = _InProcessServer(
-        uvicorn.Config(
-            create_asgi_app(test_settings), host="0.0.0.0", port=api_port, log_level="warning"
-        )
+        uvicorn.Config(create_asgi_app(served), host="0.0.0.0", port=api_port, log_level="warning")
     )
     serving = asyncio.create_task(server.serve())
     while not server.started:
@@ -140,7 +146,11 @@ async def broker(
     level = forwarder_log.level
     try:
         await asyncio.to_thread(container.start)
-        broker = Broker(container.get_container_host_ip(), int(container.get_exposed_port(1883)))
+        broker = Broker(
+            container.get_container_host_ip(),
+            int(container.get_exposed_port(1883)),
+            api_url=f"http://127.0.0.1:{api_port}",
+        )
         await _wait_until_broker_admits_forwarder(broker, container)
 
         forwarder_log.addHandler(subscribed)
