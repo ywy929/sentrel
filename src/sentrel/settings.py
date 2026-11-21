@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     api_url: str = "http://localhost:8000"
     broker_url: str = "mqtt://localhost:1883"
     dead_letter_path: str = "var/dead-letter.jsonl"
+    # Browser origins the MCP door accepts; a request with no Origin header is always accepted.
+    mcp_allowed_origins: list[str] = []
 
     @model_validator(mode="after")
     def _reject_weak_secrets_outside_local(self) -> Self:

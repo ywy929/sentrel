@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
+from sentrel import ratelimit as rate_counters
 from sentrel.alarms.store import raise_or_touch
 from sentrel.blobs import ratelimit
 from sentrel.control.models import Command, ControlProfile, SiteWriteLockEvent, ZoneSchedule
@@ -132,6 +133,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
     assert "commands" in tables
     assert {"control_profiles", "zone_schedules"} <= tables
     assert "upload_mints" in tables
+    assert "rate_counters" in tables
     assert "events" in tables
     for table in sorted(tables):
         row = (
@@ -165,6 +167,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         "control_profiles",
         "zone_schedules",
         "upload_mints",
+        "rate_counters",
         "events",
     ],
 )
@@ -215,6 +218,7 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
             await s.flush()
             s.add(ZoneSchedule(tenant_id=tenant.id, zone_id=device.zone_id, profile_id=profile.id))
             await ratelimit.take(s, tenant.id, device.id, datetime.now(UTC))
+            await rate_counters.take(s, tenant.id, uuid.uuid4(), "mcp", datetime.now(UTC), limit=1)
             await ingest_events(
                 s,
                 tenant.id,

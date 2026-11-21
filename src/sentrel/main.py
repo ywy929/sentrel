@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sentrel.alarms.routes import router as alarms_router
@@ -46,6 +47,8 @@ from sentrel.identity.routes_auth import router as auth_router
 from sentrel.identity.routes_members import router as members_router
 from sentrel.identity.routes_principals import router as principals_router
 from sentrel.internal.routes_maintenance import router as maintenance_router
+from sentrel.mcp.http import McpDoor
+from sentrel.mcp.server import build_server
 from sentrel.settings import Settings
 from sentrel.telemetry import partitions
 from sentrel.telemetry.routes_ingest import router as ingest_router
@@ -150,7 +153,11 @@ async def _warm_partitions() -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _warm_partitions()
     # The one place the command senders are built; the command routes read them from here.
-    async with httpx.AsyncClient(timeout=COMMAND_TIMEOUT_S) as client:
+    # The MCP door serves only while its session manager runs.
+    async with (
+        httpx.AsyncClient(timeout=COMMAND_TIMEOUT_S) as client,
+        app.state.mcp_server.session_manager.run(),
+    ):
         settings: Settings = app.state.settings
         app.state.senders = Senders(
             broker=BrokerSender(settings.broker_url, settings.commander_secret),
@@ -208,6 +215,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(control_tick_router)
     if settings.blob_store == "local":
         app.include_router(blob_local_router)
+
+    # A route for exactly /mcp, not a mount: every other path still gets the API's own 404.
+    mcp_server = build_server()
+    app.state.mcp_server = mcp_server
+    door = McpDoor(mcp_server.streamable_http_app(), settings.mcp_allowed_origins)
+    app.router.routes.append(Route("/mcp", door))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

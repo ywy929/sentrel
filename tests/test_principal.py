@@ -294,3 +294,8 @@ def test_require_records_its_scope_on_the_dependency() -> None:
 def test_events_write_is_a_service_scope_no_role_holds() -> None:
     assert "events:write" in SERVICE_SCOPES
     assert all("events:write" not in scopes for scopes in ROLE_SCOPES.values())
+
+
+def test_mcp_use_is_a_service_scope_no_role_holds() -> None:
+    assert "mcp:use" in SERVICE_SCOPES
+    assert all("mcp:use" not in scopes for scopes in ROLE_SCOPES.values())

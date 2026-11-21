@@ -240,6 +240,24 @@ def test_upload_mints_table(database: Database) -> None:
     )
 
 
+def test_rate_counters_table(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("rate_counters", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("rate_counters", "purpose")][2:4] == ("text", "NO")
+    assert columns[("rate_counters", "minute")][2:4] == ("timestamp with time zone", "NO")
+    assert columns[("rate_counters", "count")][2:4] == ("integer", "NO")
+    constraints = {(row[0], row[1]): row[2] for row in snapshot["constraints"]}
+    assert constraints[("rate_counters", "pk_rate_counters")] == (
+        "PRIMARY KEY (tenant_id, principal_id, purpose, minute)"
+    )
+    assert constraints[("rate_counters", "fk_rate_counters_tenant_id_tenants")] == (
+        "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    )
+    indexes = {row[1]: row[2] for row in snapshot["indexes"]}
+    assert indexes["ix_rate_counters_minute"].endswith("USING btree (minute)")
+
+
 def test_events_table(database: Database) -> None:
     snapshot = _snapshot(database.url(OWNER))
     assert ("events", "r", True, True) in snapshot["tables"]

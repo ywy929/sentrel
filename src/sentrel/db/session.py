@@ -50,7 +50,8 @@ async def system_session() -> AsyncIterator[AsyncSession]:
     sessions), the vendor pull's list of live tenants (likewise: each tenant's
     integrations and gateways are then pulled in its own tenant sessions), and the control
     tick's list of live tenants (likewise: each tenant's schedules, commands and write locks
-    are then read and written in its own tenant sessions).
+    are then read and written in its own tenant sessions). The MCP doors' service-key lookup
+    is part of the identity module's: it reuses that lookup.
     """
     async with _transaction() as session:
         await session.execute(_SYSTEM_CONTEXT)

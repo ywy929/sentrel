@@ -20,6 +20,7 @@ dependencies = [
     "aiomqtt>=2.5.1",
     "boto3>=1.44.9",
     "google-cloud-storage>=3.17.1",
+    "mcp>=1.30.0,<2",
 ]
 
 [project.scripts]

@@ -35,6 +35,7 @@ SERVICE_SCOPES = frozenset(
         "events:write",
         "hierarchy:read",
         "hierarchy:write",
+        "mcp:use",
         "telemetry:read",
         "telemetry:write",
     }
