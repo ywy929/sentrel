@@ -184,6 +184,7 @@ def _settings(**overrides: str) -> Settings:
         "broker_auth_secret": "b" * 40,
         "scheduler_secret": "s" * 40,
         "commander_secret": "c" * 40,
+        "blob_signing_secret": "l" * 40,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]

@@ -18,6 +18,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sentrel.alarms.routes import router as alarms_router
 from sentrel.alarms.routes_internal import router as alarm_sweep_router
+from sentrel.blobs.local import router as blob_local_router
+from sentrel.blobs.store import store_from_settings
 from sentrel.broker.routes_auth import router as broker_auth_router
 from sentrel.broker.routes_push import router as broker_push_router
 from sentrel.catalogue.routes_device_types import router as device_types_router
@@ -147,6 +149,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             broker=BrokerSender(settings.broker_url, settings.commander_secret),
             vendor=VendorSender(command_http(client)),
         )
+        app.state.blob_store = store_from_settings(settings)
         yield
     await db_engine.dispose_engines()
 
@@ -194,6 +197,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(alarm_sweep_router)
     app.include_router(vendor_pull_router)
     app.include_router(control_tick_router)
+    if settings.blob_store == "local":
+        app.include_router(blob_local_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

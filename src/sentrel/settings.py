@@ -1,4 +1,4 @@
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +9,7 @@ DEV_FORWARDER_SECRET = "local-development-forwarder-secret-0123456789"
 DEV_BROKER_AUTH_SECRET = "local-development-broker-auth-secret-0123456789"
 DEV_SCHEDULER_SECRET = "local-development-scheduler-secret-0123456789"
 DEV_COMMANDER_SECRET = "local-development-commander-secret-0123456789"
+DEV_BLOB_SIGNING_SECRET = "local-development-blob-signing-secret-0123456789"
 MIN_SECRET_LENGTH = 32
 
 
@@ -26,6 +27,11 @@ class Settings(BaseSettings):
     broker_auth_secret: str = DEV_BROKER_AUTH_SECRET
     scheduler_secret: str = DEV_SCHEDULER_SECRET
     commander_secret: str = DEV_COMMANDER_SECRET
+    blob_store: Literal["local", "s3", "gcs"] = "local"
+    blob_local_dir: str = "var/blobs"
+    blob_signing_secret: str = DEV_BLOB_SIGNING_SECRET
+    blob_max_bytes: int = 10485760
+    blob_bucket: str | None = None
     api_url: str = "http://localhost:8000"
     broker_url: str = "mqtt://localhost:1883"
     dead_letter_path: str = "var/dead-letter.jsonl"
@@ -44,6 +50,7 @@ class Settings(BaseSettings):
             "broker_auth_secret": (self.broker_auth_secret, DEV_BROKER_AUTH_SECRET),
             "scheduler_secret": (self.scheduler_secret, DEV_SCHEDULER_SECRET),
             "commander_secret": (self.commander_secret, DEV_COMMANDER_SECRET),
+            "blob_signing_secret": (self.blob_signing_secret, DEV_BLOB_SIGNING_SECRET),
         }
         if self.env != "local":
             for name, (value, default) in internal.items():
@@ -54,7 +61,9 @@ class Settings(BaseSettings):
                     )
             if len({value for value, _ in internal.values()}) != len(internal):
                 raise ValueError(
-                    "forwarder_secret, broker_auth_secret, scheduler_secret and "
-                    "commander_secret must all differ"
+                    "forwarder_secret, broker_auth_secret, scheduler_secret, "
+                    "commander_secret and blob_signing_secret must all differ"
                 )
+        if self.blob_store != "local" and not self.blob_bucket:
+            raise ValueError(f"blob_bucket is required when blob_store is {self.blob_store!r}")
         return self
