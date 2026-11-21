@@ -91,12 +91,14 @@ def _check_param(spec: ParamSpec, value: object) -> bool | int | float:
                 raise CommandInvalid(field, "must be an integer")
             value = int(value)
         number: int | float = value
-        measured = float(value)
     else:
-        try:
-            number = measured = float(value)
-        except OverflowError:
-            raise CommandInvalid(field, "must be a finite number") from None
+        number = value
+    try:
+        measured = float(number)
+    except OverflowError:
+        raise CommandInvalid(field, "must be a finite number") from None
+    if spec.data_type == "number":
+        number = measured
     if not math.isfinite(measured):
         raise CommandInvalid(field, "must be a finite number")
     if spec.min is not None and measured < spec.min:

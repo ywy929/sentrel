@@ -24,18 +24,37 @@ SPECS = [
 ]
 
 
-def test_command_spec_rejects_bad_names_duplicates_and_bounds() -> None:
-    bad: list[Any] = [
-        [{"name": "Start"}],
-        [{"name": "a"}, {"name": "a"}],
-        [{"name": "a", "params": [{"key": "x", "dataType": "number"}] * 2}],
-        [{"name": "a", "params": [{"key": "x", "dataType": "number", "min": 5, "max": 1}]}],
-        [{"name": "a", "params": [{"key": "x", "dataType": "boolean", "min": 0}]}],
-        [{"name": f"c{i}"} for i in range(21)],
-    ]
-    for case in bad:
-        with pytest.raises(ValidationError):
-            _commands.validate_python(case)
+@pytest.mark.parametrize(
+    ("case", "fragment"),
+    [
+        pytest.param([{"name": "Start"}], "pattern", id="uppercase-name"),
+        pytest.param([{"name": "a"}, {"name": "a"}], "duplicate command name: a", id="dup-name"),
+        pytest.param(
+            [{"name": "a", "params": [{"key": "x", "dataType": "number"}] * 2}],
+            "duplicate parameter key: x",
+            id="dup-param",
+        ),
+        pytest.param(
+            [{"name": "a", "params": [{"key": "x", "dataType": "number", "min": 5, "max": 1}]}],
+            "min must not exceed max",
+            id="min-above-max",
+        ),
+        pytest.param(
+            [{"name": "a", "params": [{"key": "x", "dataType": "boolean", "min": 0}]}],
+            "apply only to number and integer",
+            id="min-on-boolean",
+        ),
+        pytest.param([{"name": f"c{i}"} for i in range(21)], "at most 20", id="21-commands"),
+    ],
+)
+def test_command_spec_rejects_bad_names_duplicates_and_bounds(
+    case: list[dict[str, Any]], fragment: str
+) -> None:
+    with pytest.raises(ValidationError, match=fragment):
+        _commands.validate_python(case)
+
+
+def test_command_spec_accepts_twenty_commands() -> None:
     assert len(_commands.validate_python([{"name": f"c{i}"} for i in range(20)])) == 20
 
 
@@ -51,6 +70,8 @@ def test_command_spec_rejects_bad_names_duplicates_and_bounds() -> None:
         ("set_setpoint", {"value": math.inf}, "params.value"),
         ("set_setpoint", {"value": -31}, "params.value"),
         ("set_setpoint", {"value": 11}, "params.value"),
+        ("set_setpoint", {"value": 10**400}, "params.value"),
+        ("set_fan", {"speed": 10**400, "boost": True}, "params.speed"),
         ("set_fan", {"speed": 1.5, "boost": True}, "params.speed"),
         ("set_fan", {"speed": True, "boost": True}, "params.speed"),
         ("set_fan", {"speed": 4, "boost": True}, "params.speed"),
