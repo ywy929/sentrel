@@ -22,14 +22,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, Field
-from sqlalchemy import Select, func, join, select, tuple_
+from sqlalchemy import func, select
 
-from sentrel.alarms import store
+from sentrel.alarms import reads, store
 from sentrel.alarms.models import SEVERITIES, Alarm
 from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
-from sentrel.devices.models import Device, Gateway
+from sentrel.devices.models import Device
 from sentrel.errors import AppError, Conflict, NotFound, body_error
-from sentrel.hierarchy.models import Zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.schemas import CamelModel, Page, StorableText
@@ -110,27 +109,6 @@ class AlarmSummary(CamelModel):
 # ---- reads ----------------------------------------------------------------------------
 
 
-# Outer joins and no ``deleted_at`` filter: see the module docstring.
-_FROM = (
-    join(Alarm, Device, Device.id == Alarm.device_id, isouter=True)
-    .join(Zone, Zone.id == Device.zone_id, isouter=True)
-    .join(Gateway, Gateway.id == Alarm.gateway_id, isouter=True)
-)
-
-
-_SITE_ID = func.coalesce(Zone.site_id, Gateway.site_id)
-
-
-def _item_stmt() -> Select[Alarm, str, str, UUID, UUID]:
-    return select(
-        Alarm,
-        Device.name.label("device_name"),
-        Gateway.name.label("gateway_name"),
-        Device.zone_id.label("zone_id"),
-        _SITE_ID.label("site_id"),
-    ).select_from(_FROM)
-
-
 def _out(row: Any, now: datetime) -> AlarmOut:
     alarm: Alarm = row.Alarm
     if alarm.device_id is not None:
@@ -138,7 +116,6 @@ def _out(row: Any, now: datetime) -> AlarmOut:
     else:
         assert alarm.gateway_id is not None  # the one_target check
         target = AlarmTarget(type="gateway", id=alarm.gateway_id, name=row.gateway_name)
-    end = alarm.cleared_at if alarm.cleared_at is not None else now
     return AlarmOut(
         id=alarm.id,
         kind=alarm.kind,
@@ -160,13 +137,13 @@ def _out(row: Any, now: datetime) -> AlarmOut:
         cleared_by=alarm.cleared_by,
         clear_reason=alarm.clear_reason,
         notes=alarm.notes,
-        open_for_seconds=max(0, int((end - alarm.raised_at).total_seconds())),
+        open_for_seconds=reads.open_for_seconds(alarm, now),
         server_time=now,
     )
 
 
 async def _load_out(db: TenantDb, alarm_id: UUID) -> AlarmOut:
-    row = (await db.execute(_item_stmt().where(Alarm.id == alarm_id))).one_or_none()
+    row = (await db.execute(reads.item_stmt().where(Alarm.id == alarm_id))).one_or_none()
     if row is None:
         raise NotFound("Alarm not found")
     return _out(row, datetime.now(UTC))
@@ -211,27 +188,19 @@ async def list_alarms(
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query()] = None,
 ) -> Page[AlarmOut]:
-    stmt = _item_stmt().where(Alarm.status.in_(status or DEFAULT_STATUSES))
-    if severity:
-        stmt = stmt.where(Alarm.severity.in_(severity))
-    if kind is not None:
-        stmt = stmt.where(Alarm.kind == kind)
-    if device_id is not None:
-        stmt = stmt.where(Alarm.device_id == device_id)
-    if gateway_id is not None:
-        stmt = stmt.where(Alarm.gateway_id == gateway_id)
-    if zone_id is not None:
-        stmt = stmt.where(Device.zone_id == zone_id)
-    if site_id is not None:
-        stmt = stmt.where(_SITE_ID == site_id)
-    if from_ is not None:
-        stmt = stmt.where(Alarm.raised_at >= utc_instant(from_))
-    if to is not None:
-        stmt = stmt.where(Alarm.raised_at < utc_instant(to))
-    if cursor is not None:
-        stmt = stmt.where(tuple_(Alarm.raised_at, Alarm.id) < tuple_(*_decode(cursor)))
-    stmt = stmt.order_by(Alarm.raised_at.desc(), Alarm.id.desc()).limit(limit + 1)
-    rows = list((await db.execute(stmt)).all())
+    filters = reads.Filters(
+        statuses=status or DEFAULT_STATUSES,
+        severities=severity,
+        kind=kind,
+        device_id=device_id,
+        gateway_id=gateway_id,
+        zone_id=zone_id,
+        site_id=site_id,
+        from_=None if from_ is None else utc_instant(from_),
+        to=None if to is None else utc_instant(to),
+    )
+    after = None if cursor is None else _decode(cursor)
+    rows = await reads.page(db, filters, after, limit)
     next_cursor = None
     if len(rows) > limit:
         rows = rows[:limit]
@@ -249,14 +218,14 @@ async def alarm_summary(
 ) -> AlarmSummary:
     stmt = (
         select(Alarm.status, Alarm.severity, func.count())
-        .select_from(_FROM)
+        .select_from(reads.FROM)
         .where(Alarm.status.in_(("active", "acknowledged", "shelved")))
         .group_by(Alarm.status, Alarm.severity)
     )
     if zone_id is not None:
         stmt = stmt.where(Device.zone_id == zone_id)
     if site_id is not None:
-        stmt = stmt.where(_SITE_ID == site_id)
+        stmt = stmt.where(reads.SITE_ID == site_id)
     open_counts: dict[str, int] = {"active": 0, "acknowledged": 0}
     by_severity: dict[str, int] = dict.fromkeys(SEVERITIES, 0)
     shelved = 0
