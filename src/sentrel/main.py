@@ -62,6 +62,7 @@ from sentrel.vendors.routes_internal import router as vendor_pull_router
 
 logger = logging.getLogger("sentrel.access")
 error_logger = logging.getLogger("sentrel.error")
+mcp_logger = logging.getLogger("sentrel.mcp")
 
 
 def _loggable_path(path: str) -> str:
@@ -286,4 +287,5 @@ class RequestIdMiddleware:
 def create_asgi_app(settings: Settings | None = None) -> ASGIApp:
     _ensure_handler(logger, logging.INFO)
     _ensure_handler(error_logger, logging.ERROR)
+    _ensure_handler(mcp_logger, logging.INFO)
     return RequestIdMiddleware(create_app(settings))

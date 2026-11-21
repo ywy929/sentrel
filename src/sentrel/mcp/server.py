@@ -8,6 +8,7 @@ step becomes an error result, never a raised exception.
 
 import inspect
 import logging
+import time
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
@@ -22,6 +23,10 @@ from sentrel.mcp.results import ToolError, ToolResult, clip_line, render
 from sentrel.mcp.tools import ToolSpec, alarms, hierarchy, telemetry
 
 SCOPE_META = "sentrel/scope"
+
+logger = logging.getLogger("sentrel.mcp")
+
+SERVER_FAULT = "Something went wrong on the server; try again or ask an administrator."
 
 TOOLS: tuple[ToolSpec, ...] = (*hierarchy.TOOLS, *telemetry.TOOLS, *alarms.TOOLS)
 
@@ -123,19 +128,26 @@ class SentrelMCP(FastMCP[Any]):
         return [t for t in await super().list_tools() if (t.meta or {}).get(SCOPE_META) in scopes]
 
     async def _call(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        started = time.perf_counter()
+        principal = bound_principal()
+        spec = self._specs.get(name)
+        outcome = "ok"
         result: ToolResult | ToolError
         try:
-            spec = self._specs.get(name)
             tool = self._tool_manager.get_tool(name)
             if spec is None or tool is None:
+                outcome = "tool_error"
                 raise ToolError(
                     f"There is no tool named {clip_line(name, 60)}; list the tools to see the "
                     "ones this key can call."
                 )
-            principal = bound_principal()
             if principal is None or principal.tenant_id is None:
+                outcome = "tool_error"
                 raise ToolError("This call carries no service key; connect with a key.")
+            if spec.scope not in principal.scopes:
+                outcome = "denied"
             require_scope(principal, spec.scope)
+            outcome = "tool_error"
             model = tool.fn_metadata.arg_model
             try:
                 parsed = model.model_validate(tool.fn_metadata.pre_parse_json(arguments))
@@ -151,8 +163,34 @@ class SentrelMCP(FastMCP[Any]):
                     for n in type(parsed).model_fields
                 }
                 result = await spec.handler(db, principal, **kwargs)
+            outcome = "ok"
         except ToolError as error:
             result = error
+        except Exception:
+            # Never the exception text: the SDK would hand it to the model as the result.
+            outcome = "error"
+            logger.error("mcp tool failed", exc_info=True, extra={"tool": spec and spec.name})
+            result = ToolError(SERVER_FAULT)
+        # Only names and ids: never the arguments or the result.
+        principal_id = str(principal.id) if principal is not None else None
+        tenant_id = str(principal.tenant_id) if principal is not None else None
+        tool_name = spec.name if spec is not None else "unknown"
+        ms = round((time.perf_counter() - started) * 1000)
+        logger.info(
+            "mcp tool call principal=%s tenant=%s tool=%s outcome=%s ms=%d",
+            principal_id,
+            tenant_id,
+            tool_name,
+            outcome,
+            ms,
+            extra={
+                "principal": principal_id,
+                "tenant": tenant_id,
+                "tool": tool_name,
+                "outcome": outcome,
+                "ms": ms,
+            },
+        )
         return render(result)
 
 
