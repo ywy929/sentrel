@@ -17,7 +17,7 @@ from starlette.types import ASGIApp
 from sentrel import simulator
 from sentrel.simulator import TINY_PNG, SimChannel, SimDevice, SimGateway, SimulatorConfig
 from tests.conftest import auth_headers
-from tests.emqx import Broker
+from tests.emqx import Broker, settle_receptions
 from tests.factories import (
     make_device,
     make_device_type,
@@ -71,6 +71,7 @@ async def test_e2e_snapshot_over_broker_then_read(
 
     # One tick: mint, upload to the local store, publish the snapshot; the forwarder stores it.
     await simulator.run(config, once=True, seed=3, api_url=broker.api_url, service_key=service_key)
+    await settle_receptions()
 
     async with httpx.AsyncClient(base_url=broker.api_url, headers=headers) as api:
         deadline = time.monotonic() + POLL_TIMEOUT_S

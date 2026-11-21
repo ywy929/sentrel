@@ -179,6 +179,8 @@ def _prod(**overrides: str) -> Settings:
         "scheduler_secret": "s" * 40,
         "commander_secret": "c" * 40,
         "blob_signing_secret": "l" * 40,
+        "blob_store": "s3",
+        "blob_bucket": "bkt",
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
@@ -193,6 +195,13 @@ def test_settings_blob_secret_must_differ() -> None:
         _prod(blob_signing_secret="short")
     with pytest.raises(ValueError):
         _prod(blob_signing_secret=DEV_BLOB_SIGNING_SECRET)
+
+
+def test_local_blob_store_refused_outside_local_and_test() -> None:
+    with pytest.raises(ValidationError, match="blob_store"):
+        _prod(blob_store="local", blob_bucket="")
+    assert _settings(env="local", blob_store="local").blob_store == "local"
+    assert _prod(env="test", blob_store="local").blob_store == "local"
 
 
 @pytest.mark.parametrize("kind", ["s3", "gcs"])

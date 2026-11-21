@@ -15,8 +15,10 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
+from asyncpg.exceptions import DeadlockDetectedError, LockNotAvailableError
 from fastapi import FastAPI
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 from starlette.types import ASGIApp
@@ -174,6 +176,15 @@ async def _db(
     partitions.reset_cache()
     yield
     partitions.reset_cache()
+    await _truncate_all(owner_engine)
+
+
+TRUNCATE_ATTEMPTS = 5
+
+
+async def _truncate_all(owner_engine: AsyncEngine) -> None:
+    """Empty every table. A push still in flight from the shared broker lane can hold a lock
+    this TRUNCATE needs (ACCESS EXCLUSIVE), so give up on a lock quickly and try again."""
     async with owner_engine.connect() as conn:
         tables = (
             await conn.scalars(
@@ -183,8 +194,18 @@ async def _db(
                 )
             )
         ).all()
-        if tables:
-            await conn.execute(text(f"truncate {', '.join(tables)} cascade"))
+        await conn.execute(text("set lock_timeout = '2s'"))
+        for attempt in range(TRUNCATE_ATTEMPTS):
+            try:
+                if tables:
+                    await conn.execute(text(f"truncate {', '.join(tables)} cascade"))
+                return
+            except DBAPIError as exc:
+                transient = (DeadlockDetectedError, LockNotAvailableError)
+                cause = getattr(exc.orig, "__cause__", None)
+                if attempt == TRUNCATE_ATTEMPTS - 1 or not isinstance(cause, transient):
+                    raise
+                await asyncio.sleep(0.5)
 
 
 @pytest.fixture

@@ -26,7 +26,7 @@ from sentrel.simulator import SimChannel, SimDevice, SimGateway, SimulatorConfig
 from sentrel.telemetry.decoders import encode_coldroom_v1
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
-from tests.emqx import Broker
+from tests.emqx import Broker, settle_receptions
 from tests.factories import (
     make_device,
     make_device_type,
@@ -141,6 +141,7 @@ async def test_e2e_broker_lane_reading_raises_alarm(
     # The simulator's excursion drives the device to 12.0 C.
     config = _sim_config(broker, gateway_id, "physical", password)
     await simulator.run(config, once=True, seed=1, excursion="rs-1")
+    await settle_receptions()
 
     alarm = await _poll_alarm(client, setup, "threshold:temp_high")
     assert alarm["status"] == "active"
@@ -191,6 +192,7 @@ async def test_e2e_silence_after_simulator_stops(broker: Broker, client: httpx.A
     password = await _credentials(client, setup)
     config = _sim_config(broker, setup.device.gateway_id, "self_reporting", password)
     await simulator.run(config, once=True, seed=3)  # one tick, then the simulator stops
+    await settle_receptions()
 
     deadline = time.monotonic() + POLL_TIMEOUT_S
     while True:  # wait for the reading to land

@@ -18,14 +18,17 @@ from pathlib import Path
 import aiomqtt
 import pytest
 import uvicorn
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from testcontainers.core.container import DockerContainer
 
 from sentrel.broker.forwarder import run_forwarder
 from sentrel.broker.topics import FORWARDER_CLIENT_PREFIX, FORWARDER_USERNAME
 from sentrel.db import engine as db_engine
+from sentrel.db.session import system_session
 from sentrel.main import create_asgi_app
 from sentrel.settings import Settings
+from sentrel.telemetry.receptions import ReceptionRow
 
 EMQX_IMAGE = "emqx/emqx:5.8.9"
 EMQX_CONFIG = Path(__file__).resolve().parent.parent / "docker" / "emqx"
@@ -177,3 +180,35 @@ async def broker(
         server.should_exit = True
         await serving
         await asyncio.to_thread(container.stop)
+
+
+async def settle_receptions(quiet_s: float = 1.0, timeout_s: float = 10.0) -> None:
+    """Wait until the stored receptions stop changing for ``quiet_s``.
+
+    The broker, forwarder and API outlive each test, so a QoS 1 uplink published just before a
+    simulator stops can still be pushed (and retried) while the next test starts, racing the
+    teardown's truncate. Call this after the simulator has stopped and before the test ends.
+    """
+
+    async def count() -> int:
+        async with system_session() as db:
+            return int(await db.scalar(select(func.count()).select_from(ReceptionRow)) or 0)
+
+    deadline = time.monotonic() + timeout_s
+    last, stable_since = await count(), time.monotonic()
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.2)
+        now_count = await count()
+        if now_count != last:
+            last, stable_since = now_count, time.monotonic()
+        elif time.monotonic() - stable_since >= quiet_s:
+            return
+    raise AssertionError("receptions never settled after the simulator stopped")
+
+
+async def stop_simulator(running: "asyncio.Task[None]") -> None:
+    """Cancel a running simulator, then wait for its in-flight uplinks to be stored."""
+    running.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await running
+    await settle_receptions()

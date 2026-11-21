@@ -22,7 +22,7 @@ from sentrel.simulator import SimChannel, SimDevice, SimGateway, SimulatorConfig
 from sentrel.telemetry.decoders import encode_coldroom_v1
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
-from tests.emqx import Broker
+from tests.emqx import Broker, settle_receptions
 from tests.factories import (
     make_device,
     make_device_type,
@@ -141,6 +141,7 @@ async def test_e2e_coldroom_uplink_reaches_latest_and_reception_log(
     )
 
     await simulator.run(config, once=True, seed=1)
+    await settle_receptions()
 
     values = await _poll_latest(client, world, device)
     assert set(values) == {"air.temperature", "air.humidity", "door.open"}
@@ -178,6 +179,7 @@ async def test_e2e_passthrough_uplink(
     )
 
     await simulator.run(config, once=True, seed=2)
+    await settle_receptions()
 
     values = await _poll_latest(client, world, device)
     assert isinstance(values["control.setpoint"], float)

@@ -57,6 +57,31 @@ async def test_incoming_request_id_is_echoed(client: httpx.AsyncClient) -> None:
     assert r.headers["x-request-id"] == "abc-123"
 
 
+async def test_access_log_does_not_record_blob_token() -> None:
+    import logging
+
+    records: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    capture = Capture()
+    log = logging.getLogger("sentrel.access")
+    app = create_asgi_app()  # configures the access logger
+    log.addHandler(capture)
+    try:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            await c.get("/blobs/SECRET-TOKEN.abc")
+            await c.get("/healthz")
+    finally:
+        log.removeHandler(capture)
+    assert any("/blobs/<token>" in m for m in records), records
+    assert not any("SECRET-TOKEN" in m for m in records), records
+    assert any("/healthz" in m for m in records)
+
+
 async def test_create_asgi_app_serves_healthz() -> None:
     transport = httpx.ASGITransport(app=create_asgi_app(), raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:

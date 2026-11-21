@@ -66,6 +66,8 @@ class Settings(BaseSettings):
                     "forwarder_secret, broker_auth_secret, scheduler_secret, "
                     "commander_secret and blob_signing_secret must all differ"
                 )
+        if self.blob_store == "local" and self.env not in ("local", "test"):
+            raise ValueError(f"blob_store 'local' is for development only, not env {self.env!r}")
         if self.blob_store != "local" and not self.blob_bucket:
             raise ValueError(f"blob_bucket is required when blob_store is {self.blob_store!r}")
         return self

@@ -118,6 +118,12 @@ Same conventions as phase 1. Gateways, devices and device types use `hierarchy:r
 | GET | `/devices/{id}/telemetry/latest` | `telemetry:read` |
 | GET | `/devices/{id}/telemetry?key=&from=&to=&limit=&cursor=` (history; `key` and `from` required) | `telemetry:read` |
 | GET | `/telemetry/latest?deviceId=&deviceId=` (bulk latest, up to 100 ids) | `telemetry:read` |
+| POST | `/devices/{id}/uploads` (mint a signed blob upload) | `blobs:write` |
+| POST | `/devices/{id}/events` (push events) | `events:write` |
+| GET | `/events` (filters, paginated) | `telemetry:read` |
+| GET | `/events/{id}` | `telemetry:read` |
+| GET | `/events/{id}/blob` (signed download URL) | `telemetry:read` |
+| GET | `/devices/{id}/snapshot` (latest snapshot, signed download URL) | `telemetry:read` |
 
 A gateway is `physical` (broker transport) or `vendor_cloud` (vendor API transport). A
 `self_reporting` gateway is never created directly: creating a device without a `gatewayId`
@@ -898,8 +904,10 @@ JSON object of at most 16 KiB. `GET /events` (`telemetry:read`) lists them newes
 - **Counters.** A push answers `{inserted, ignored, dropped}`, which add up to the batch size:
   `inserted` is new, `ignored` was already stored, `dropped` was refused. A producer may delete
   an event from its outbox once it is `inserted` or `ignored` (it is safely stored); a `dropped`
-  one will never be accepted as sent, so retrying it unchanged is pointless.
-- **Future skew.** An event stamped more than one hour after the server's clock is dropped.
+  one was refused, so retrying it unchanged right away is pointless. On REST an invalid event is
+  a 422 instead; `dropped` means future skew (below).
+- **Future skew.** An event stamped more than one hour after the server's clock is dropped. It is
+  not permanently unacceptable: the same event is accepted once the server's clock catches up.
 - **Lanes.** REST (above); the broker lane, where a JSON-decoder device's uplink may carry an
   optional `events` array beside its readings (the reception log counts `events_*` per
   message); and the vendor pull below. Binary decoders such as `coldroom_v1` cannot carry events.
@@ -910,7 +918,7 @@ The scheduler's fifth job (`POST /internal/vendors/events`, every 300 s, `--even
 pulls door events from vendors that report them: chillnet's `door_open` and `door_closed`
 become `door.opened` and `door.closed`, with source `vendor`. Each run re-reads the last six
 hours, and the derived id keeps the overlap from storing anything twice. It touches none of the
-telemetry pull's markers. A vendor error records nothing from that run.
+telemetry pull's markers. A vendor error records nothing from that gateway; the other gateways in the run still ingest.
 
 ### Try it with the seed
 

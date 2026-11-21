@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import Device, Gateway
 from sentrel.events.ingest import EventIn, ingest_events
-from sentrel.hierarchy.models import Zone
+from sentrel.hierarchy.models import Site, Zone
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors import credentials
 from sentrel.vendors.base import REGISTRY, VendorEvent
@@ -122,13 +122,18 @@ async def _ingest_device(
 ) -> None:
     async with tenant_session(tenant_id) as db:
         device = await db.scalar(
-            select(Device).where(
+            select(Device)
+            .join(Zone, Zone.id == Device.zone_id)
+            .join(Site, Site.id == Zone.site_id)
+            .where(
                 Device.id == device_id,
                 Device.gateway_id == gateway_id,
                 Device.deleted_at.is_(None),
+                Zone.deleted_at.is_(None),
+                Site.deleted_at.is_(None),
             )
         )
-        if device is None:  # deleted or moved since it was resolved
+        if device is None:  # deleted or moved since it was resolved, or its zone or site is gone
             counts.skipped += len(events)
             return
         site_id = await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))

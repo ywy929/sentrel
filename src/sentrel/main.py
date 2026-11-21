@@ -61,6 +61,11 @@ logger = logging.getLogger("sentrel.access")
 error_logger = logging.getLogger("sentrel.error")
 
 
+def _loggable_path(path: str) -> str:
+    """The request path for the access log; a local blob URL's path is its bearer token."""
+    return "/blobs/<token>" if path.startswith("/blobs/") else path
+
+
 def _ensure_handler(log: logging.Logger, level: int) -> None:
     """Give ``log`` its own stderr handler once; uvicorn only configures ``uvicorn.*``."""
     log.setLevel(level)
@@ -258,7 +263,7 @@ class RequestIdMiddleware:
             logger.info(
                 "%s %s -> %d (%.1f ms) request_id=%s",
                 scope["method"],
-                scope["path"],
+                _loggable_path(scope["path"]),
                 status,
                 (time.perf_counter() - started) * 1000,
                 request_id,

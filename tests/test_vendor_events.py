@@ -168,6 +168,27 @@ async def test_read_only_adapter_skipped(secret: None, owner_conn: AsyncConnecti
     assert await _stored(owner_conn) == []
 
 
+@pytest.mark.parametrize("table", ["sites", "zones"])
+async def test_device_in_deleted_site_or_zone_gets_no_events(
+    secret: None, owner_conn: AsyncConnection, table: str
+) -> None:
+    w = await _world(vendor="chillnet")
+    if table == "zones":
+        await owner_conn.execute(
+            text("update zones set deleted_at = now() where id = (select zone_id from devices)")
+        )
+    else:
+        await owner_conn.execute(
+            text(
+                "update sites set deleted_at = now() where id = "
+                "(select site_id from zones where id = (select zone_id from devices))"
+            )
+        )
+    counts = await _pull(w)
+    assert counts.inserted == 0 and counts.skipped > 0
+    assert await _stored(owner_conn) == []
+
+
 class GhostChillnet(ChillnetAdapter):
     """Also reports an event for a device the gateway does not have."""
 

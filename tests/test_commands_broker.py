@@ -40,7 +40,7 @@ from sentrel.devices.models import Device
 from sentrel.simulator import SimChannel, SimDevice, SimGateway, SimulatorConfig
 from sentrel.tenancy.models import Tenant
 from tests.conftest import TEST_COMMANDER_SECRET, auth_headers
-from tests.emqx import Broker
+from tests.emqx import Broker, stop_simulator
 from tests.factories import (
     make_device,
     make_device_type,
@@ -232,9 +232,7 @@ async def test_e2e_broker_command_reaches_simulated_device(
         assert r.json()["status"] == "dispatched", r.json()
         await _until(client, w, lambda v: v.get("defrost.active") is True)
     finally:
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
+        await stop_simulator(running)
 
 
 async def _granted(mqtt: aiomqtt.Client, topic_filter: str) -> bool:

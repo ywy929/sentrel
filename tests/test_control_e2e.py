@@ -32,7 +32,7 @@ from sentrel.simulator import SimChannel, SimDevice, SimGateway, SimulatorConfig
 from sentrel.vendors import pull
 from sentrel.vendors.http import VendorHttp
 from tests.conftest import TEST_COMMANDER_SECRET, auth_headers
-from tests.emqx import Broker
+from tests.emqx import Broker, stop_simulator
 from tests.factories import (
     make_device,
     make_device_type,
@@ -240,6 +240,4 @@ async def test_e2e_tick_drives_broker_device(
             again = await run_tick(now + timedelta(seconds=10), senders=senders)
             assert again.fired == 0
         finally:
-            running.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await running
+            await stop_simulator(running)
