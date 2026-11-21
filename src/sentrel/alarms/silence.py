@@ -41,12 +41,13 @@ retention window is still left as it is.
 
 **Vendor feeds.** ``gateway_silence`` is for physical gateways only. A ``vendor_cloud``
 gateway is judged by its feed instead, from the integration and the gateway's pull markers
-(never from which vendor it is). The feed is *down* when the integration is disabled or
-deleted (reason ``integration_disabled``), is ``auth_failed`` (``auth_failed``), the gateway
-has ``consecutive_pull_failures`` of at least 3 (``pull_failures``), or no pull was attempted
-for more than 3 pull intervals (``no_recent_pull``); the first that holds is the reason. A
-down feed raises or touches one ``feed_failure`` alarm on the gateway; an up feed clears it as
-``recovered``; a gateway with no live device left has it cleared as ``rule_removed``.
+(never from which vendor it is). The feed is *down* when the integration is deleted (reason
+``integration_deleted``) or disabled (``integration_disabled``), is ``auth_failed``
+(``auth_failed``), the gateway has ``consecutive_pull_failures`` of at least 3
+(``pull_failures``), or no pull was attempted for more than 3 pull intervals
+(``no_recent_pull``); the first that holds is the reason. A down feed raises or touches one
+``feed_failure`` alarm on the gateway; an up feed clears it as ``recovered``; a gateway with
+no live, in-service device left has it cleared as ``rule_removed``.
 
 A device behind a ``vendor_cloud`` gateway is read once per pull, so its latest reading is up
 to a pull interval old by design. Its silence threshold is therefore the larger of its type's
@@ -88,7 +89,9 @@ INTERVALS_BEFORE_STALE = 3
 FAILURES_BEFORE_FEED_DOWN = 3
 PULL_INTERVALS_BEFORE_FEED_DOWN = 3
 
-FeedDownReason = Literal["integration_disabled", "auth_failed", "pull_failures", "no_recent_pull"]
+FeedDownReason = Literal[
+    "integration_deleted", "integration_disabled", "auth_failed", "pull_failures", "no_recent_pull"
+]
 
 Result = Literal["raised", "touched", "fresh", "skipped", "suppressed"]
 
@@ -159,7 +162,9 @@ def feed_down_reason(
     The no-pull clock runs from the last pull attempt; a gateway never attempted measures
     from its ``created_at``, so a just-created gateway is not down before its first scheduled
     pull."""
-    if not integration_live or not enabled:
+    if not integration_live:
+        return "integration_deleted"
+    if not enabled:
         return "integration_disabled"
     if status == "auth_failed":
         return "auth_failed"
@@ -302,7 +307,13 @@ async def sweep_feed(tenant_id: UUID, gateway_id: UUID, *, now: datetime) -> Tar
             return TargetOutcome("skipped")
         await store.lock_target(db, gateway_id)
         has_devices = await db.scalar(
-            select(exists().where(Device.gateway_id == gateway_id, Device.deleted_at.is_(None)))
+            select(
+                exists().where(
+                    Device.gateway_id == gateway_id,
+                    Device.deleted_at.is_(None),
+                    Device.in_service.is_(True),
+                )
+            )
         )
         if not has_devices:
             # Nothing is pulled through it any more: an open alarm has lost its rule.

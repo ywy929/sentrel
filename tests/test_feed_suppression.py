@@ -146,8 +146,8 @@ async def test_disabled_integration_is_feed_down() -> None:
     await _set_integration(deleted, deleted_at=NOW)
     counts = await silence.sweep_tenant(w.tenant.id, NOW)
     assert (counts.feeds_down, counts.raised, counts.suppressed) == (2, 2, 2)
-    for gateway in (disabled_gw, deleted_gw):
-        assert (await _feed_alarm(gateway)).last_value["reason"] == "integration_disabled"
+    assert (await _feed_alarm(disabled_gw)).last_value["reason"] == "integration_disabled"
+    assert (await _feed_alarm(deleted_gw)).last_value["reason"] == "integration_deleted"
 
 
 async def test_no_recent_pull_is_feed_down() -> None:
@@ -229,6 +229,21 @@ async def test_feed_failure_cleared_when_gateway_has_no_devices() -> None:
     await _feed_alarm(gateway)
     async with system_session() as s:
         await s.execute(update(Device).where(Device.id == device.id).values(deleted_at=NOW))
+    counts = await silence.sweep_tenant(w.tenant.id, NOW + timedelta(seconds=60))
+    assert (counts.feeds_down, counts.cleared) == (0, 1)
+    [feed] = await _alarms(gateway_id=gateway.id)
+    assert (feed.status, feed.clear_reason) == ("cleared", "rule_removed")
+
+
+async def test_feed_failure_cleared_when_no_device_is_in_service() -> None:
+    w = await _world()
+    gateway, _ = await _vendor_gateway(w)
+    device = await _device(w, 1, gateway)
+    await _markers(gateway, consecutive_pull_failures=3)
+    await silence.sweep_tenant(w.tenant.id, NOW)
+    await _feed_alarm(gateway)
+    async with system_session() as s:
+        await s.execute(update(Device).where(Device.id == device.id).values(in_service=False))
     counts = await silence.sweep_tenant(w.tenant.id, NOW + timedelta(seconds=60))
     assert (counts.feeds_down, counts.cleared) == (0, 1)
     [feed] = await _alarms(gateway_id=gateway.id)
