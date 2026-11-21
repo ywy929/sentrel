@@ -260,9 +260,12 @@ def scheduler(
     pull_interval: Annotated[
         float, typer.Option(min=1, help="Seconds between vendor pulls.")
     ] = scheduler_process.DEFAULT_PULL_INTERVAL_S,
+    tick_interval: Annotated[
+        float, typer.Option(min=1, help="Seconds between control schedule ticks.")
+    ] = scheduler_process.DEFAULT_TICK_INTERVAL_S,
 ) -> None:
-    """Call the API's partition maintenance, alarm sweep and vendor pull now, then each on its
-    interval."""
+    """Call the API's partition maintenance, alarm sweep, vendor pull and control tick now,
+    then each on its interval."""
     try:
         ok = asyncio.run(
             scheduler_process.run(
@@ -271,6 +274,7 @@ def scheduler(
                 maintenance_interval_s=maintenance_interval,
                 sweep_interval_s=sweep_interval,
                 pull_interval_s=pull_interval,
+                tick_interval_s=tick_interval,
             )
         )
     except KeyboardInterrupt:

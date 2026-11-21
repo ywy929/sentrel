@@ -31,6 +31,7 @@ from sentrel.control.dispatch import (
 from sentrel.control.profiles import profiles_router, schedules_router
 from sentrel.control.routes import router as control_router
 from sentrel.control.routes_commands import router as commands_router
+from sentrel.control.routes_internal import router as control_tick_router
 from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
 from sentrel.devices.routes_gateways import router as gateways_router
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(maintenance_router)
     app.include_router(alarm_sweep_router)
     app.include_router(vendor_pull_router)
+    app.include_router(control_tick_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

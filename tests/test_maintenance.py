@@ -97,6 +97,7 @@ async def test_scheduler_once_calls_every_job(app: ASGIApp) -> None:
         ("POST", "/internal/maintenance/partitions"),
         ("POST", "/internal/alarms/sweep"),
         ("POST", "/internal/vendors/pull"),
+        ("POST", "/internal/control/tick"),
     ]
     assert all(r.headers["authorization"] == f"Bearer {TEST_SCHEDULER_SECRET}" for r in seen)
     assert clock.sleeps == []
@@ -140,6 +141,7 @@ async def test_scheduler_runs_both_jobs_and_survives_one_failing(app: ASGIApp) -
                 maintenance_interval_s=100,
                 sweep_interval_s=60,
                 pull_interval_s=1000,
+                tick_interval_s=1000,
                 client=http,
                 sleep=sleep,
                 clock=clock,
@@ -171,4 +173,42 @@ async def test_scheduler_survives_a_raising_job(app: ASGIApp) -> None:
         "/internal/maintenance/partitions",
         "/internal/alarms/sweep",
         "/internal/vendors/pull",
+        "/internal/control/tick",
+    ]
+
+
+async def test_scheduler_runs_four_jobs(app: ASGIApp) -> None:
+    """The control tick runs after the vendor pull, on its own interval."""
+    calls: list[tuple[str, float]] = []
+    clock = _Clock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, clock.now - 1000.0))
+        return httpx.Response(200, json={})
+
+    async def sleep(seconds: float) -> None:
+        await clock.sleep(seconds)
+        if clock.now - 1000.0 > 100:
+            raise _Stop
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(_Stop):
+            await scheduler.run(
+                _settings(app),
+                maintenance_interval_s=1000,
+                sweep_interval_s=1000,
+                pull_interval_s=1000,
+                tick_interval_s=30,
+                client=http,
+                sleep=sleep,
+                clock=clock,
+            )
+    assert calls == [
+        ("/internal/maintenance/partitions", 0),
+        ("/internal/alarms/sweep", 0),
+        ("/internal/vendors/pull", 0),
+        ("/internal/control/tick", 0),
+        ("/internal/control/tick", 30),
+        ("/internal/control/tick", 60),
+        ("/internal/control/tick", 90),
     ]

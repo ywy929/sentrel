@@ -47,8 +47,10 @@ async def system_session() -> AsyncIterator[AsyncSession]:
     message names only its gateway; the tenant session for everything else is opened with
     the tenant that lookup finds), the alarm sweep's list of live tenants (it runs for
     every tenant and no request names one; each tenant is then swept in its own tenant
-    sessions), and the vendor pull's list of live tenants (likewise: each tenant's
-    integrations and gateways are then pulled in its own tenant sessions).
+    sessions), the vendor pull's list of live tenants (likewise: each tenant's
+    integrations and gateways are then pulled in its own tenant sessions), and the control
+    tick's list of live tenants (likewise: each tenant's schedules, commands and write locks
+    are then read and written in its own tenant sessions).
     """
     async with _transaction() as session:
         await session.execute(_SYSTEM_CONTEXT)
