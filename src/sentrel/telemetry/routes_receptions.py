@@ -43,6 +43,9 @@ class ReceptionOut(CamelModel):
     accepted: int
     duplicates: int
     dropped_readings: dict[str, int]
+    events_inserted: int
+    events_ignored: int
+    events_dropped: int
 
 
 def _out(row: ReceptionRow) -> ReceptionOut:
@@ -61,6 +64,9 @@ def _out(row: ReceptionRow) -> ReceptionOut:
         accepted=row.accepted,
         duplicates=row.duplicates,
         dropped_readings=row.dropped_readings,
+        events_inserted=row.events_inserted,
+        events_ignored=row.events_ignored,
+        events_dropped=row.events_dropped,
     )
 
 

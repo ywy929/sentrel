@@ -6,11 +6,13 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner as TyperRunner
 
 from sentrel.cli import app as cli_app
 from sentrel.simulator import (
+    TINY_PNG,
     SimChannel,
     SimDevice,
     SimGateway,
@@ -21,6 +23,7 @@ from sentrel.simulator import (
     device_readings,
     generate_value,
     radio_properties,
+    snapshot_event,
 )
 from sentrel.telemetry.decoders import DECODERS
 
@@ -88,7 +91,7 @@ def test_simulator_payloads() -> None:
     readings = device_readings(ROOM, {}, rng)
     payload = build_payload(ROOM, readings)
     assert len(payload) == 6
-    (sample,) = DECODERS["coldroom_v1"].decode(payload, NOW)
+    (sample,) = DECODERS["coldroom_v1"].decode(payload, NOW).samples
     assert sample.readings["door.open"] == readings["door.open"]
     assert sample.readings["air.temperature"] == pytest.approx(
         readings["air.temperature"], abs=0.01
@@ -100,7 +103,7 @@ def test_simulator_payloads() -> None:
     doc = json.loads(build_payload(MIXED, readings))
     assert doc == {"readings": readings}
     assert set(doc["readings"]) == {"control.setpoint", "cycle.count", "defrost.active", "firmware"}
-    (sample,) = DECODERS["passthrough"].decode(build_payload(MIXED, readings), NOW)
+    (sample,) = DECODERS["passthrough"].decode(build_payload(MIXED, readings), NOW).samples
     assert sample.ts == NOW
 
     # Readings continue from the previous tick's values.
@@ -120,7 +123,7 @@ def test_simulator_excursion_payload() -> None:
     readings = device_readings(ROOM, {}, rng, excursion=True)
     assert readings["air.temperature"] == 12.0
     assert readings["air.humidity"] != 12.0
-    (sample,) = DECODERS["coldroom_v1"].decode(build_payload(ROOM, readings), NOW)
+    (sample,) = DECODERS["coldroom_v1"].decode(build_payload(ROOM, readings), NOW).samples
     assert sample.readings["air.temperature"] == 12.0
 
     # The excursion holds on later ticks, whatever the walk would do.
@@ -160,6 +163,7 @@ def test_simulate_cli_rejects_an_unknown_excursion_device(tmp_path: Path) -> Non
 
 def test_simulator_config_round_trips(tmp_path: Path) -> None:
     gateway_id = uuid.uuid4()
+    device_id = uuid.uuid4()
     doc = {
         "brokerUrl": "mqtt://localhost:1883",
         "gateways": [
@@ -172,6 +176,8 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                         "externalId": "rs-1",
                         "decoder": "coldroom_v1",
                         "channels": [{"key": "air.temperature", "dataType": "number"}],
+                        "deviceId": str(device_id),
+                        "snapshotEvery": 3,
                     }
                 ],
             }
@@ -190,6 +196,8 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                     external_id="rs-1",
                     decoder="coldroom_v1",
                     channels=[SimChannel(key="air.temperature", data_type="number")],
+                    device_id=device_id,
+                    snapshot_every=3,
                 )
             ],
         )
@@ -255,3 +263,91 @@ def test_defrost_is_true_for_one_uplink_then_resumes_and_setpoint_stays_held() -
     assert after["defrost.active"] is False
     assert after["control.setpoint"] == -19.5 and after["hold:control.setpoint"] is True
     assert device_readings(MIXED, after, rng)["defrost.active"] is False
+
+
+DEVICE_ID = uuid.UUID("11111111-1111-4111-8111-111111111111")
+KEY = f"t/{uuid.uuid4()}/d/{DEVICE_ID}/2026/11/21/abc.png"
+
+
+def _minted(upload: dict[str, object]) -> dict[str, object]:
+    return {
+        "key": KEY,
+        "upload": upload,
+        "expiresAt": "2026-11-21T12:05:00Z",
+        "maxBytes": len(TINY_PNG),
+    }
+
+
+async def test_simulator_snapshot_flow_unit() -> None:
+    assert TINY_PNG.startswith(b"\x89PNG\r\n\x1a\n")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/uploads"):
+            upload = {
+                "method": "PUT",
+                "url": "https://store.example/blob/token",
+                "headers": {"Content-Type": "image/png"},
+                "fields": {},
+            }
+            return httpx.Response(201, json=_minted(upload))
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(
+        base_url="http://api.example", transport=httpx.MockTransport(handler)
+    ) as http:
+        event = await snapshot_event(http, "sk_test", DEVICE_ID, NOW)
+    mint, put = seen
+    assert mint.url == f"http://api.example/api/v1/devices/{DEVICE_ID}/uploads"
+    assert mint.headers["authorization"] == "Bearer sk_test"
+    assert json.loads(mint.content) == {"contentType": "image/png", "size": len(TINY_PNG)}
+    assert (put.method, str(put.url)) == ("PUT", "https://store.example/blob/token")
+    assert put.content == TINY_PNG
+    assert put.headers["content-type"] == "image/png"
+    assert "authorization" not in put.headers  # the service key never goes to the store
+    assert event == {
+        "type": "snapshot",
+        "ts": NOW.isoformat(),
+        "body": {"key": KEY, "contentType": "image/png", "size": len(TINY_PNG)},
+    }
+
+
+async def test_simulator_snapshot_post_form_puts_file_last() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/uploads"):
+            upload = {
+                "method": "POST",
+                "url": "https://store.example/",
+                "headers": {},
+                "fields": {"key": KEY, "policy": "p"},
+            }
+            return httpx.Response(201, json=_minted(upload))
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(
+        base_url="http://api.example", transport=httpx.MockTransport(handler)
+    ) as http:
+        assert await snapshot_event(http, "sk_test", DEVICE_ID, NOW) is not None
+    form = seen[1].content
+    assert form.index(b'name="key"') < form.index(b'name="policy"') < form.index(b'name="file"')
+    assert TINY_PNG in form
+
+
+@pytest.mark.parametrize("failing", ["mint", "upload"])
+async def test_simulator_snapshot_failure_skips(failing: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/uploads"):
+            if failing == "mint":
+                return httpx.Response(403, json={})
+            upload = {"method": "PUT", "url": "https://s.example/x", "headers": {}, "fields": {}}
+            return httpx.Response(201, json=_minted(upload))
+        return httpx.Response(403)
+
+    async with httpx.AsyncClient(
+        base_url="http://api.example", transport=httpx.MockTransport(handler)
+    ) as http:
+        assert await snapshot_event(http, "sk_test", DEVICE_ID, NOW) is None

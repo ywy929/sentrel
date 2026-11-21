@@ -14,8 +14,9 @@ The order of work is the contract:
    tenant. Otherwise ``dropped unknown_gateway``, no reception.
 3. Ensure the reception month's partition, then in one ``tenant_session``: a message
    already logged is a ``duplicate`` and nothing else happens.
-4. to 7. Find the device under that gateway, check the size, decode, ingest, evaluate the
-   device's threshold rules if anything was stored, and log the reception (``dropped`` with
+4. to 7. Find the device under that gateway, check the size, decode, ingest the readings and
+   the events (never rejecting an event, only dropping it), evaluate the device's threshold
+   rules if a reading was stored, and log the reception (``dropped`` with
    a reason, or ``stored`` with counts).
 
 The device and its tenant come from the attributes the forwarder copied from the topic,
@@ -45,6 +46,7 @@ from sentrel.broker.gateways import find_live_broker_gateway
 from sentrel.catalogue.models import DeviceType
 from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import EXTERNAL_ID_PATTERN, Device
+from sentrel.events.ingest import ingest_events
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.internal.auth import require_caller
 from sentrel.schemas import CamelModel
@@ -71,12 +73,19 @@ DropReason = Literal[
 ]
 
 
+class EventCountsOut(CamelModel):
+    inserted: int = 0
+    ignored: int = 0
+    dropped: int = 0
+
+
 class PushOut(CamelModel):
     result: PushResult
     reason: DropReason | None = None
     accepted: int = 0
     duplicates: int = 0
     dropped: list[DroppedOut] = Field(default_factory=list)
+    events: EventCountsOut = Field(default_factory=EventCountsOut)
 
 
 class _PubSubMessage(CamelModel):
@@ -188,6 +197,7 @@ def _reception(
     accepted: int = 0,
     duplicates: int = 0,
     dropped_readings: Mapping[str, int] | None = None,
+    events: EventCountsOut | None = None,
 ) -> Reception:
     return Reception(
         gateway_id=message.gateway_id,
@@ -205,6 +215,9 @@ def _reception(
         accepted=accepted,
         duplicates=duplicates,
         dropped_readings=dropped_readings or {},
+        events_inserted=events.inserted if events else 0,
+        events_ignored=events.ignored if events else 0,
+        events_dropped=events.dropped if events else 0,
     )
 
 
@@ -219,13 +232,13 @@ async def _already_received(db: AsyncSession, message: _Message) -> bool:
     return found is not None
 
 
-async def _find_device(db: AsyncSession, message: _Message) -> tuple[Device, str] | None:
+async def _find_device(db: AsyncSession, message: _Message) -> tuple[Device, str, UUID] | None:
     """The live device (in a live zone and site) with this external id under this gateway,
-    and its type's decoder. The type row is share-locked, as ``ingest_samples`` does, so the
-    decoder cannot change before the message is stored."""
+    its type's decoder and its site. The type row is share-locked, as ``ingest_samples`` does, so
+    the decoder cannot change before the message is stored."""
     row = (
         await db.execute(
-            select(Device, DeviceType.decoder)
+            select(Device, DeviceType.decoder, Site.id)
             .join(DeviceType, DeviceType.id == Device.device_type_id)
             .join(Zone, Zone.id == Device.zone_id)
             .join(Site, Site.id == Zone.site_id)
@@ -239,7 +252,7 @@ async def _find_device(db: AsyncSession, message: _Message) -> tuple[Device, str
             .with_for_update(read=True, of=DeviceType)
         )
     ).first()
-    return (row[0], row[1]) if row is not None else None
+    return (row[0], row[1], row[2]) if row is not None else None
 
 
 async def _log(db: AsyncSession, tenant_id: UUID, reception: Reception, reply: PushOut) -> PushOut:
@@ -267,7 +280,7 @@ async def _deliver(db: AsyncSession, tenant_id: UUID, message: _Message) -> Push
     found = await _find_device(db, message)
     if found is None:
         return await _drop(db, tenant_id, message, None, "unknown_device")
-    device, decoder_name = found
+    device, decoder_name, site_id = found
     if len(message.payload) > MAX_PAYLOAD_BYTES:
         return await _drop(db, tenant_id, message, device.id, "payload_too_large")
     decoder = DECODERS.get(decoder_name)
@@ -275,15 +288,32 @@ async def _deliver(db: AsyncSession, tenant_id: UUID, message: _Message) -> Push
         detail = "the device type names no known decoder"
         return await _drop(db, tenant_id, message, device.id, "decode_error", detail)
     try:
-        samples = decoder.decode(message.payload, message.received_at)
+        decoded = decoder.decode(message.payload, message.received_at)
     except DecodeError as error:
         detail = str(error)[:MAX_DETAIL_LENGTH]
         return await _drop(db, tenant_id, message, device.id, "decode_error", detail)
 
     now = datetime.now(UTC)
-    result = await ingest_samples(db, device=device, samples=samples, now=now)
+    result = await ingest_samples(db, device=device, samples=decoded.samples, now=now)
     if result.accepted > 0:
         await evaluate_device(db, device=device, now=now)
+    events = EventCountsOut(dropped=decoded.dropped_events)
+    if decoded.events:
+        counts = await ingest_events(
+            db,
+            tenant_id,
+            device.id,
+            site_id,
+            decoded.events,
+            source="broker",
+            now=now,
+            strict=False,
+        )
+        events = EventCountsOut(
+            inserted=counts.inserted,
+            ignored=counts.ignored,
+            dropped=counts.dropped + decoded.dropped_events,
+        )
     reception = _reception(
         message,
         device.id,
@@ -291,12 +321,14 @@ async def _deliver(db: AsyncSession, tenant_id: UUID, message: _Message) -> Push
         accepted=result.accepted,
         duplicates=result.duplicates,
         dropped_readings=dict(Counter(d.reason for d in result.dropped)),
+        events=events,
     )
     reply = PushOut(
         result="stored",
         accepted=result.accepted,
         duplicates=result.duplicates,
         dropped=[DroppedOut(ts=d.ts, key=d.key, reason=d.reason) for d in result.dropped],
+        events=events,
     )
     return await _log(db, tenant_id, reception, reply)
 

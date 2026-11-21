@@ -209,7 +209,14 @@ async def test_seed_writes_simulator_config_and_rotates(
         assert gateway["password"].startswith("gk_") and len(gateway["password"]) == 46
         assert secret_matches(gateway["password"], row.broker_secret_hash)
     by_device = {d["externalId"]: d for g in gateways for d in g["devices"]}
+    device_ids = {
+        d["externalId"]: str(d["id"])
+        for d in (
+            await owner_conn.execute(text('select id, external_id as "externalId" from devices'))
+        ).mappings()
+    }
     assert by_device["quayside-hub-1-rs"] == {
+        "deviceId": device_ids["quayside-hub-1-rs"],
         "externalId": "quayside-hub-1-rs",
         "decoder": "coldroom_v1",
         "channels": [

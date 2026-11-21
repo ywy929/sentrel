@@ -620,16 +620,23 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
     ).all()
     rows = (
         await session.execute(
-            select(Device.gateway_id, Device.external_id, DeviceType.decoder, DeviceType.channels)
+            select(
+                Device.gateway_id,
+                Device.id,
+                Device.external_id,
+                DeviceType.decoder,
+                DeviceType.channels,
+            )
             .join(DeviceType, DeviceType.id == Device.device_type_id)
             .where(Device.gateway_id.in_([g.id for g in gateways]), Device.deleted_at.is_(None))
             .order_by(Device.external_id)
         )
     ).all()
     devices: dict[object, list[dict[str, object]]] = {}
-    for gateway_id, external_id, decoder, channels in rows:
+    for gateway_id, device_id, external_id, decoder, channels in rows:
         devices.setdefault(gateway_id, []).append(
             {
+                "deviceId": str(device_id),
                 "externalId": external_id,
                 "decoder": decoder,
                 "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],

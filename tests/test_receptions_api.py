@@ -94,6 +94,9 @@ async def test_receptions_newest_first_with_cursor_paging(client: httpx.AsyncCli
         "accepted",
         "duplicates",
         "droppedReadings",
+        "eventsInserted",
+        "eventsIgnored",
+        "eventsDropped",
     }
     assert first["payloadSha256"] == hashlib.sha256(b"x").hexdigest()
 

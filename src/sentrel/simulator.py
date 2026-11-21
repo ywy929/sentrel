@@ -12,23 +12,32 @@ gateway would. Value generation and payload building are pure, given a seeded ``
 Each gateway client also listens on its own downlink filter. A commanded ``set_setpoint`` is
 held (not random-walked) from then on; ``start_defrost`` makes ``defrost.active`` true for the
 next uplink only. Anything else, or anything malformed, is logged and ignored.
+
+A device with ``snapshotEvery: N`` (and a ``deviceId``, which the seed writes) also announces a
+snapshot every N ticks: it mints an upload through the API with the service key, uploads a tiny
+PNG, then publishes a ``snapshot`` event on its uplink topic. Without a service key the
+snapshots are skipped, with one log line.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import random
 import zlib
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
 
 import aiomqtt
+import httpx
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
+from pydantic import Field
 
 from sentrel.broker.topics import downlink_filter, parse_downlink_topic, uplink_topic
 from sentrel.catalogue.spec import DataType
@@ -53,6 +62,13 @@ NUMBER_BASES: Mapping[str, float] = {
 }
 
 
+# A valid 1x1 PNG: the simulator needs no image library.
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+)
+PNG_TYPE = "image/png"
+HTTP_TIMEOUT_S = 10
+
 SETPOINT_KEY = "control.setpoint"
 DEFROST_KEY = "defrost.active"
 # Control flags kept in a device's state beside its readings (never published as readings):
@@ -70,6 +86,8 @@ class SimDevice(CamelModel):
     external_id: str
     decoder: str
     channels: list[SimChannel]
+    device_id: UUID | None = None  # the API's id, needed to mint a snapshot upload
+    snapshot_every: int | None = Field(default=None, ge=1)  # ticks between snapshots
 
 
 class SimGateway(CamelModel):
@@ -197,12 +215,48 @@ def _publish_properties(radio: Mapping[str, str]) -> Properties:
     return properties
 
 
+async def snapshot_event(
+    http: httpx.AsyncClient, service_key: str, device_id: UUID, now: datetime
+) -> dict[str, object] | None:
+    """Mint an upload, upload ``TINY_PNG`` as the target says, and return the ``snapshot`` event
+    that announces it (``None`` after a logged failure). ``http`` is bound to the API."""
+    try:
+        minted = await http.post(
+            f"/api/v1/devices/{device_id}/uploads",
+            json={"contentType": PNG_TYPE, "size": len(TINY_PNG)},
+            headers={"Authorization": f"Bearer {service_key}"},
+        )
+        minted.raise_for_status()
+        doc = minted.json()
+        target = doc["upload"]
+        if target["method"] == "POST":  # form fields first, the file last
+            sent = await http.post(
+                target["url"], data=target["fields"], files={"file": ("snap.png", TINY_PNG)}
+            )
+        else:
+            sent = await http.put(target["url"], headers=target["headers"], content=TINY_PNG)
+        sent.raise_for_status()
+        key = doc["key"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("snapshot for %s skipped: %s", device_id, type(exc).__name__)
+        return None
+    return {
+        "type": "snapshot",
+        "ts": now.isoformat(),
+        "body": {"key": key, "contentType": PNG_TYPE, "size": len(TINY_PNG)},
+    }
+
+
 async def _tick(
     clients: Mapping[UUID, aiomqtt.Client],
     config: SimulatorConfig,
     state: dict[tuple[UUID, str], dict[str, Value]],
     rng: random.Random,
     excursion: str | None = None,
+    *,
+    tick: int = 1,
+    api: httpx.AsyncClient | None = None,
+    service_key: str | None = None,
 ) -> int:
     sent = 0
     for gateway in config.gateways:
@@ -224,6 +278,22 @@ async def _tick(
                 properties=properties,
             )
             sent += 1
+            if (
+                api is not None
+                and service_key is not None
+                and device.snapshot_every is not None
+                and device.device_id is not None
+                and tick % device.snapshot_every == 0
+            ):
+                event = await snapshot_event(api, service_key, device.device_id, datetime.now(UTC))
+                if event is not None:
+                    await client.publish(
+                        uplink_topic(gateway.gateway_id, device.external_id),
+                        json.dumps({"events": [event]}).encode("utf-8"),
+                        qos=1,
+                        properties=properties,
+                    )
+                    sent += 1
     return sent
 
 
@@ -254,10 +324,14 @@ async def run(
     once: bool = False,
     seed: int | None = None,
     excursion: str | None = None,
+    api_url: str | None = None,
+    service_key: str | None = None,
 ) -> None:
     """Connect every gateway, then publish a tick every ``interval_s`` (one tick with ``once``).
 
     ``excursion`` names a device (external id) whose ``air.temperature`` reads 12.0 throughout.
+    ``api_url`` and ``service_key`` (``blobs:write``) let devices with ``snapshot_every``
+    announce snapshots; without a key they are skipped, logged once.
 
     A refused connection or a lost link raises ``aiomqtt.MqttError``.
     """
@@ -265,6 +339,14 @@ async def run(
     rng = random.Random(seed)
     state: dict[tuple[UUID, str], dict[str, Value]] = {}
     async with AsyncExitStack() as stack:
+        api: httpx.AsyncClient | None = None
+        if any(d.snapshot_every for g in config.gateways for d in g.devices):
+            if service_key is None or api_url is None:
+                logger.warning("snapshots skipped: no --api-url and --service-key given")
+            else:
+                api = await stack.enter_async_context(
+                    httpx.AsyncClient(base_url=api_url, timeout=HTTP_TIMEOUT_S)
+                )
         clients: dict[UUID, aiomqtt.Client] = {}
         for gateway in config.gateways:
             username = str(gateway.gateway_id)
@@ -286,11 +368,15 @@ async def run(
                 raise aiomqtt.MqttError(f"downlink subscription refused for {gateway.gateway_id}")
             listeners.append(asyncio.create_task(_listen(gateway, client, state)))
         stack.callback(lambda: [task.cancel() for task in listeners])
+        tick = 0
         while True:
+            tick += 1
             for task in listeners:
                 if task.done():
                     task.result()  # a lost link raises here
-            sent = await _tick(clients, config, state, rng, excursion)
+            sent = await _tick(
+                clients, config, state, rng, excursion, tick=tick, api=api, service_key=service_key
+            )
             logger.info("published %d uplinks from %d gateways", sent, len(clients))
             if once:
                 return

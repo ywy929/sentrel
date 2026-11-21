@@ -308,6 +308,16 @@ def simulate(
         str | None,
         typer.Option(help="External id of a device to hold at 12.0 C air temperature (an alarm)."),
     ] = None,
+    api_url: Annotated[
+        str, typer.Option(help="The API, where devices with snapshotEvery mint uploads.")
+    ] = "http://localhost:8000",
+    service_key: Annotated[
+        str | None,
+        typer.Option(
+            envvar="SENTREL_SIMULATOR_SERVICE_KEY",
+            help="A service key with blobs:write; without it snapshots are skipped.",
+        ),
+    ] = None,
 ) -> None:
     """Publish one uplink per simulated device per tick, one MQTT client per gateway."""
     try:
@@ -322,7 +332,14 @@ def simulate(
         raise _fail(f"No simulated device with external id {excursion}")
     try:
         asyncio.run(
-            simulator.run(loaded, interval_s=interval, once=once, excursion=excursion),
+            simulator.run(
+                loaded,
+                interval_s=interval,
+                once=once,
+                excursion=excursion,
+                api_url=api_url,
+                service_key=service_key,
+            ),
             loop_factory=_selector_loop(),
         )
     except KeyboardInterrupt:

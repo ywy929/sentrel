@@ -72,6 +72,9 @@ class ReceptionRow(Base):
     dropped_readings: Mapped[dict[str, int]] = mapped_column(
         JSONB, server_default=sql_text("'{}'::jsonb")
     )
+    events_inserted: Mapped[int] = mapped_column(server_default=sql_text("0"))
+    events_ignored: Mapped[int] = mapped_column(server_default=sql_text("0"))
+    events_dropped: Mapped[int] = mapped_column(server_default=sql_text("0"))
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,10 @@ class Reception:
     duplicates: int = 0
     # Count of dropped readings per drop reason.
     dropped_readings: Mapping[str, int] = field(default_factory=dict)
+    # What became of the message's events: stored, already stored, left out.
+    events_inserted: int = 0
+    events_ignored: int = 0
+    events_dropped: int = 0
 
 
 _PRIMARY_KEY = ["gateway_id", "message_id", "received_at"]
@@ -128,6 +135,9 @@ async def record_reception(db: AsyncSession, *, tenant_id: UUID, reception: Rece
         "accepted": reception.accepted,
         "duplicates": reception.duplicates,
         "dropped_readings": dict(reception.dropped_readings),
+        "events_inserted": reception.events_inserted,
+        "events_ignored": reception.events_ignored,
+        "events_dropped": reception.events_dropped,
     }
     statement = (
         insert(ReceptionRow)

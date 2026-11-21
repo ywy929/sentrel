@@ -241,6 +241,11 @@ Room sensors send `coldroom_v1` frames; controllers send JSON. Values wander slo
 within 0.3 of its base, a boolean flips with probability 0.02, an integer moves by 1), and
 physical gateways add `rssi` and `snr` user properties.
 
+A device in the config may carry `"snapshotEvery": N` (the seed writes each device's `deviceId`).
+With `--api-url` (default `http://localhost:8000`) and `--service-key` (a key with `blobs:write`,
+or `SENTREL_SIMULATOR_SERVICE_KEY`), it mints an upload every N ticks, uploads a tiny PNG and
+announces it as a `snapshot` event; without a key the snapshots are skipped.
+
 The API runs on the host, so the broker reaches it as `host.docker.internal`. Compose takes
 `SENTREL_BROKER_AUTH_URL` (default `http://host.docker.internal:8000/internal/broker/authenticate`)
 and `SENTREL_BROKER_AUTH_SECRET` (default: the development value, as in `.env.example`) and hands

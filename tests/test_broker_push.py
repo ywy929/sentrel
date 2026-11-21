@@ -125,8 +125,18 @@ async def _latest(conn: AsyncConnection, device_id: uuid.UUID) -> dict[str, Any]
     return {r.channel_key: r for r in result}
 
 
+ZERO_EVENTS = {"inserted": 0, "ignored": 0, "dropped": 0}
+
+
 def _dropped(reason: str) -> dict[str, Any]:
-    return {"result": "dropped", "reason": reason, "accepted": 0, "duplicates": 0, "dropped": []}
+    return {
+        "result": "dropped",
+        "reason": reason,
+        "accepted": 0,
+        "duplicates": 0,
+        "dropped": [],
+        "events": ZERO_EVENTS,
+    }
 
 
 async def _soft_delete(model: Any, row_id: uuid.UUID) -> None:
@@ -155,6 +165,7 @@ async def test_coldroom_payload_stored(
         "accepted": 3,
         "duplicates": 0,
         "dropped": [],
+        "events": ZERO_EVENTS,
     }
     latest = await _latest(owner_conn, device.id)
     assert latest["air.temperature"].val_num == -18.5
@@ -232,6 +243,7 @@ async def test_redelivery_is_duplicate(
         "accepted": 0,
         "duplicates": 0,
         "dropped": [],
+        "events": ZERO_EVENTS,
     }
     assert len(await _receptions(owner_conn)) == 1
     assert await _count(owner_conn, "telemetry") == telemetry == 3
