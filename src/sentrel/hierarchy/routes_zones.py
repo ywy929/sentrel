@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.devices.cascade import soft_delete_devices
+from sentrel.control.models import ZoneSchedule
+from sentrel.devices.cascade import soft_delete_devices, soft_delete_schedules
 from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
@@ -147,6 +148,7 @@ async def delete_zone(zone_id: UUID, principal: WriteHierarchy, db: TenantDb) ->
     zone = await load_zone(db, zone_id, lock="update")
     now = datetime.now(UTC)
     deleted = await soft_delete_devices(db, Device.zone_id == zone.id, now)
+    await soft_delete_schedules(db, ZoneSchedule.zone_id == zone.id, now)
     zone.deleted_at = now
     await deleted.clear_alarms(db, now)
     await db.flush()

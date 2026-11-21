@@ -11,7 +11,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.devices.cascade import soft_delete_devices
+from sentrel.control.models import ZoneSchedule
+from sentrel.devices.cascade import soft_delete_devices, soft_delete_schedules
 from sentrel.devices.models import Device, Gateway
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
@@ -156,6 +157,9 @@ async def delete_site(site_id: UUID, principal: WriteHierarchy, db: TenantDb) ->
         update(Zone)
         .where(Zone.site_id == site.id, Zone.deleted_at.is_(None))
         .values(deleted_at=now)
+    )
+    await soft_delete_schedules(
+        db, ZoneSchedule.zone_id.in_(select(Zone.id).where(Zone.site_id == site.id)), now
     )
     # Devices before gateways: the order every cascade locks them in.
     deleted = await soft_delete_devices(

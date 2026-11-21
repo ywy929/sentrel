@@ -28,6 +28,7 @@ from sentrel.control.dispatch import (
     VendorSender,
     command_http,
 )
+from sentrel.control.profiles import profiles_router, schedules_router
 from sentrel.control.routes import router as control_router
 from sentrel.control.routes_commands import router as commands_router
 from sentrel.db import engine as db_engine
@@ -173,6 +174,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sites_router, prefix="/api/v1")
     app.include_router(control_router, prefix="/api/v1")
     app.include_router(commands_router, prefix="/api/v1")
+    app.include_router(profiles_router, prefix="/api/v1")
+    app.include_router(schedules_router, prefix="/api/v1")
     app.include_router(zones_router, prefix="/api/v1")
     app.include_router(device_types_router, prefix="/api/v1")
     app.include_router(gateways_router, prefix="/api/v1")

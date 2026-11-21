@@ -28,6 +28,7 @@ from sentrel.control.commands import (
     issue_command,
 )
 from sentrel.control.dispatch import BrokerSendError, Senders, SendTarget
+from sentrel.control.models import ControlProfile, ZoneSchedule
 from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound, ValidationFailed
@@ -423,12 +424,24 @@ async def test_attribution_user_and_service_key(app: ASGIApp, client: httpx.Asyn
     assert by_key.status_code == 201, by_key.text
     assert by_key.json()["issuedByPrincipalId"] == str(principal.id)
     assert by_key.json()["issuedByUserId"] is None
+    async with system_session() as s:
+        profile = ControlProfile(
+            tenant_id=w.tenant.id, name="p", device_type_id=w.device_type.id, steps=[]
+        )
+        s.add(profile)
+        await s.flush()
+        schedule_row = ZoneSchedule(
+            tenant_id=w.tenant.id,
+            zone_id=(await make_zone(w.site, "Scheduled")).id,
+            profile_id=profile.id,
+        )
+        s.add(schedule_row)
     record = await issue_command(
         w.tenant.id,
         w.device.id,
         "start_defrost",
         {},
-        issuer=ScheduleIssuer(schedule := uuid.uuid4()),
+        issuer=ScheduleIssuer(schedule := schedule_row.id),
         senders=w.senders,
         now=NOW,
     )

@@ -20,6 +20,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
             "integrations:manage",
             "members:manage",
             "principals:manage",
+            "schedules:write",
             "telemetry:read",
         }
     ),

@@ -12,13 +12,14 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sentrel.db.base import Base
+from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
 
 
 class SiteWriteLockEvent(Base):
@@ -53,6 +54,9 @@ class Command(Base):
     __tablename__ = "commands"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "device_id"], ["devices.tenant_id", "devices.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "schedule_id"], ["zone_schedules.tenant_id", "zone_schedules.id"]
+        ),
         CheckConstraint("status IN ('pending', 'dispatched', 'rejected')", name="status"),
         CheckConstraint("transport IN ('broker', 'vendor_api')", name="transport"),
         CheckConstraint(
@@ -79,7 +83,6 @@ class Command(Base):
     vendor_ref: Mapped[str | None] = mapped_column(Text, default=None)
     issued_by_user_id: Mapped[UUID | None] = mapped_column(default=None)
     issued_by_principal_id: Mapped[UUID | None] = mapped_column(default=None)
-    # Its foreign key to schedules comes with the schedules table.
     schedule_id: Mapped[UUID | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -92,3 +95,58 @@ Index(
     Command.device_id,
     Command.created_at.desc(),
 )
+
+
+class ControlProfile(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """A day's plan for one device type: ``steps`` is ``[{"at": "HH:MM", "command", "params"}]``,
+    sorted by ``at``. ``device_type_id`` never changes."""
+
+    __tablename__ = "control_profiles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "device_type_id"], ["device_types.tenant_id", "device_types.id"]
+        ),
+        CheckConstraint("jsonb_typeof(steps) = 'array'", name="steps_array"),
+        Index(
+            "uq_control_profiles_tenant_id_name_live",
+            "tenant_id",
+            func.lower(text("name")),
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    name: Mapped[str] = mapped_column(Text)
+    device_type_id: Mapped[UUID] = mapped_column(index=True)
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class ZoneSchedule(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """The profile a zone follows: at most one live schedule per zone.
+
+    ``last_boundary_at`` is the schedule tick's own progress marker.
+    """
+
+    __tablename__ = "zone_schedules"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id"),
+        ForeignKeyConstraint(["tenant_id", "zone_id"], ["zones.tenant_id", "zones.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "profile_id"], ["control_profiles.tenant_id", "control_profiles.id"]
+        ),
+        Index(
+            "uq_zone_schedules_tenant_id_zone_id_live",
+            "tenant_id",
+            "zone_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    zone_id: Mapped[UUID] = mapped_column()
+    profile_id: Mapped[UUID] = mapped_column(index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    last_boundary_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

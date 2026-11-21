@@ -8,6 +8,7 @@ from sqlalchemy import ColumnElement, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.store import clear_for_targets
+from sentrel.control.models import ZoneSchedule
 from sentrel.devices.models import Device, Gateway
 
 
@@ -64,3 +65,14 @@ async def soft_delete_devices(
             ).all()
         )
     return deleted
+
+
+async def soft_delete_schedules(
+    db: AsyncSession, condition: ColumnElement[bool], now: datetime
+) -> None:
+    """Soft-delete the live zone schedules matching ``condition``: a removed zone has none."""
+    await db.execute(
+        update(ZoneSchedule)
+        .where(ZoneSchedule.deleted_at.is_(None), condition)
+        .values(deleted_at=now)
+    )

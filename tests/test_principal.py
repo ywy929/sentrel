@@ -28,6 +28,7 @@ ADMIN_SCOPES = [
     "integrations:manage",
     "members:manage",
     "principals:manage",
+    "schedules:write",
     "telemetry:read",
 ]
 

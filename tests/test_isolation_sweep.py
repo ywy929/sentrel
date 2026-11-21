@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
 from sentrel.alarms.store import raise_or_touch
-from sentrel.control.models import Command, SiteWriteLockEvent
+from sentrel.control.models import Command, ControlProfile, SiteWriteLockEvent, ZoneSchedule
 from sentrel.db.session import tenant_session
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
@@ -54,6 +54,8 @@ EXPECTED_PREFIXES = (
     f"{API}/integrations",
     f"{API}/devices/{{device_id}}/commands",
     f"{API}/commands",
+    f"{API}/control-profiles",
+    f"{API}/zone-schedules",
 )
 
 
@@ -125,6 +127,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
     assert "vendor_integrations" in tables
     assert "site_write_lock_events" in tables
     assert "commands" in tables
+    assert {"control_profiles", "zone_schedules"} <= tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -154,6 +157,8 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         "vendor_integrations",
         "site_write_lock_events",
         "commands",
+        "control_profiles",
+        "zone_schedules",
     ],
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
@@ -193,6 +198,15 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
                     created_at=datetime.now(UTC),
                 )
             )
+            profile = ControlProfile(
+                tenant_id=tenant.id,
+                name="Night mode",
+                device_type_id=device.device_type_id,
+                steps=[],
+            )
+            s.add(profile)
+            await s.flush()
+            s.add(ZoneSchedule(tenant_id=tenant.id, zone_id=device.zone_id, profile_id=profile.id))
             await raise_or_touch(
                 s,
                 tenant_id=tenant.id,

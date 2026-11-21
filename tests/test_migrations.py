@@ -201,6 +201,30 @@ def test_commands_table_indexes_and_checks(database: Database) -> None:
         assert f"ck_commands_{name}" in constraints, name
 
 
+def test_control_profiles_and_zone_schedules_tables(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("control_profiles", "r", True, True) in snapshot["tables"]
+    assert ("zone_schedules", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("control_profiles", "steps")][2:4] == ("jsonb", "NO")
+    assert columns[("zone_schedules", "enabled")][3:5] == ("NO", "true")
+    assert columns[("zone_schedules", "last_boundary_at")][3] == "YES"
+    indexes = {row[1]: row[2] for row in snapshot["indexes"]}
+    assert indexes["uq_control_profiles_tenant_id_name_live"].endswith(
+        "USING btree (tenant_id, lower(name)) WHERE (deleted_at IS NULL)"
+    )
+    assert indexes["uq_zone_schedules_tenant_id_zone_id_live"].endswith(
+        "USING btree (tenant_id, zone_id) WHERE (deleted_at IS NULL)"
+    )
+    constraints = {(row[0], row[1]): row[2] for row in snapshot["constraints"]}
+    assert constraints[("commands", "fk_commands_tenant_id_schedule_id_zone_schedules")] == (
+        "FOREIGN KEY (tenant_id, schedule_id) REFERENCES zone_schedules(tenant_id, id)"
+    )
+    assert constraints[
+        ("control_profiles", "fk_control_profiles_tenant_id_device_type_id_device_types")
+    ].startswith("FOREIGN KEY (tenant_id, device_type_id) REFERENCES device_types")
+
+
 def test_migrated_database_is_at_head(database: Database) -> None:
     cfg = alembic_config(database.url(OWNER))
     head = ScriptDirectory.from_config(cfg).get_current_head()
