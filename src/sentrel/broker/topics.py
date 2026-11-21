@@ -31,6 +31,11 @@ def downlink_topic(gateway_id: UUID, external_id: str) -> str:
     return f"sentrel/gw/{gateway_id}/down/{external_id}"
 
 
+def downlink_filter(gateway_id: UUID) -> str:
+    """The filter a gateway subscribes to: every device's downlink under its own id."""
+    return f"sentrel/gw/{gateway_id}/down/+"
+
+
 def parse_uplink_topic(topic: str) -> tuple[UUID, str] | None:
     """``(gateway id, device external id)``, or ``None`` if ``topic`` is not an uplink topic."""
     return _parse_topic(topic, "up")

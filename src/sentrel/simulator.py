@@ -30,7 +30,7 @@ import aiomqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from sentrel.broker.topics import parse_downlink_topic, uplink_topic
+from sentrel.broker.topics import downlink_filter, parse_downlink_topic, uplink_topic
 from sentrel.catalogue.spec import DataType
 from sentrel.schemas import CamelModel
 from sentrel.telemetry.decoders import encode_coldroom_v1
@@ -140,7 +140,7 @@ def apply_command(device: SimDevice, state: dict[str, Value], payload: bytes) ->
     """Apply a downlink command to the device's ``state``; ``False`` if it was ignored."""
     try:
         command = json.loads(payload)
-    except ValueError:
+    except (ValueError, RecursionError):
         logger.warning("ignoring a downlink that is not JSON")
         return False
     name = command.get("name") if isinstance(command, dict) else None
@@ -281,7 +281,7 @@ async def run(
         listeners: list[asyncio.Task[None]] = []
         for gateway in config.gateways:
             client = clients[gateway.gateway_id]
-            granted = await client.subscribe(f"sentrel/gw/{gateway.gateway_id}/down/+", qos=1)
+            granted = await client.subscribe(downlink_filter(gateway.gateway_id), qos=1)
             if any((code if isinstance(code, int) else code.value) >= 0x80 for code in granted):
                 raise aiomqtt.MqttError(f"downlink subscription refused for {gateway.gateway_id}")
             listeners.append(asyncio.create_task(_listen(gateway, client, state)))

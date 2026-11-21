@@ -231,6 +231,7 @@ def test_apply_command_setpoint_defrost_and_garbage() -> None:
     for payload in (
         b"not json",
         b"[1]",
+        b"[" * 100_000 + b"]" * 100_000,  # nested past the parser's recursion limit
         b'{"name": 5}',
         _command("reboot"),
         _command("set_setpoint", value="cold"),

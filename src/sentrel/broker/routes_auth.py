@@ -24,7 +24,6 @@ from sentrel.broker.topics import (
 )
 from sentrel.db.session import system_session
 from sentrel.internal.auth import require_caller
-from sentrel.settings import Settings
 
 router = APIRouter(
     prefix="/internal/broker",
@@ -44,18 +43,9 @@ class AuthResponse(BaseModel):
     is_superuser: bool = False
 
 
-def _forwarder_allowed(body: AuthRequest, settings: Settings) -> bool:
-    secret_ok = hmac.compare_digest(
-        body.password.encode("utf-8"), settings.forwarder_secret.encode("utf-8")
-    )
-    return body.clientid.startswith(FORWARDER_CLIENT_PREFIX) and secret_ok
-
-
-def _commander_allowed(body: AuthRequest, settings: Settings) -> bool:
-    secret_ok = hmac.compare_digest(
-        body.password.encode("utf-8"), settings.commander_secret.encode("utf-8")
-    )
-    return body.clientid.startswith(COMMANDER_CLIENT_PREFIX) and secret_ok
+def _internal_allowed(body: AuthRequest, secret: str, client_prefix: str) -> bool:
+    secret_ok = hmac.compare_digest(body.password.encode("utf-8"), secret.encode("utf-8"))
+    return body.clientid.startswith(client_prefix) and secret_ok
 
 
 async def _gateway_allowed(body: AuthRequest) -> bool:
@@ -73,9 +63,13 @@ async def _gateway_allowed(body: AuthRequest) -> bool:
 @router.post("/authenticate", response_model=AuthResponse)
 async def authenticate(body: AuthRequest, request: Request) -> AuthResponse:
     if body.username == FORWARDER_USERNAME:
-        allowed = _forwarder_allowed(body, request.app.state.settings)
+        allowed = _internal_allowed(
+            body, request.app.state.settings.forwarder_secret, FORWARDER_CLIENT_PREFIX
+        )
     elif body.username == COMMANDER_USERNAME:
-        allowed = _commander_allowed(body, request.app.state.settings)
+        allowed = _internal_allowed(
+            body, request.app.state.settings.commander_secret, COMMANDER_CLIENT_PREFIX
+        )
     else:
         allowed = await _gateway_allowed(body)
     return AuthResponse(result="allow" if allowed else "deny")

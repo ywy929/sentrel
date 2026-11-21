@@ -7,7 +7,7 @@ per test session, see ``tests/emqx.py``) with the simulator listening as the dev
 import asyncio
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -19,10 +19,17 @@ from sqlalchemy import text
 from starlette.types import ASGIApp
 
 from sentrel import simulator
-from sentrel.broker.topics import DOWNLINK_FILTER, downlink_topic
+from sentrel.broker.topics import (
+    COMMANDER_CLIENT_PREFIX,
+    COMMANDER_USERNAME,
+    DOWNLINK_FILTER,
+    downlink_topic,
+    uplink_topic,
+)
 from sentrel.control import commands
 from sentrel.control.dispatch import (
     BrokerSender,
+    BrokerSendError,
     Senders,
     SendTarget,
     VendorSender,
@@ -133,6 +140,35 @@ async def test_broker_sender_error_becomes_rejected_transient(
     assert (out["status"], out["retryable"]) == ("rejected", True)
     assert out["error"] == {"class": "transient", "message": commands.MESSAGES["transient"]}
     assert "127.0.0.1" not in json.dumps(out)
+
+
+class _FakeClient:
+    """An aiomqtt.Client stand-in: the PUBACK succeeds, the disconnect then fails."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._client = _FakePaho()
+
+    async def __aenter__(self) -> "_FakeClient":
+        return self
+
+    async def publish(self, *args: Any, **kwargs: Any) -> None:
+        self._client.on_publish(self, None, 1, 0, None)
+
+    async def __aexit__(self, *args: Any) -> None:
+        raise aiomqtt.MqttError("disconnect failed")
+
+
+class _FakePaho:
+    def on_publish(self, *args: Any) -> None:
+        return None
+
+
+async def test_failed_disconnect_after_puback_still_counts_as_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(aiomqtt, "Client", _FakeClient)
+    sender = BrokerSender("mqtt://127.0.0.1:1", "secret")
+    assert await sender.send(_target(uuid4())) is None
 
 
 # ---- end to end, against EMQX ------------------------------------------------------------
@@ -253,6 +289,46 @@ async def test_e2e_gateway_cannot_publish_downlink_or_read_other_gateway(
 
         assert await _drain(own, QUIET_WINDOW_S) == []
         assert await _drain(theirs, 0.5) == [other_topic]
+
+
+async def _puback_code(mqtt: aiomqtt.Client, topic: str) -> int:
+    """The reason code of the PUBACK for one QoS 1 publish (aiomqtt does not surface it)."""
+    codes: list[int] = []
+    paho = mqtt._client
+    original = paho.on_publish
+
+    def record(*args: Any) -> None:
+        code = args[3]
+        codes.append(code if isinstance(code, int) else code.value)
+        assert original is not None
+        original(*args)
+
+    paho.on_publish = record
+    await mqtt.publish(topic, b"{}", qos=1)
+    return codes[0]
+
+
+@pytest.mark.e2e
+async def test_e2e_commander_is_exact_and_refused_publish_is_a_send_error(
+    broker: Broker,
+) -> None:
+    commander = broker.client(
+        COMMANDER_USERNAME, TEST_COMMANDER_SECRET, COMMANDER_CLIENT_PREFIX + "acl"
+    )
+    gateway_id = uuid4()
+    async with commander as mqtt:
+        assert await _puback_code(mqtt, downlink_topic(gateway_id, "rc-1")) < 0x80
+        assert await _puback_code(mqtt, uplink_topic(gateway_id, "rc-1")) >= 0x80
+        assert await _granted(mqtt, DOWNLINK_FILTER) is False
+        assert await _granted(mqtt, f"sentrel/gw/{gateway_id}/down/+") is False
+
+    # A topic the ACL refuses (an external id with a "/" adds a level): the broker still sends
+    # a PUBACK, with a failure code, and that must not count as an accepted command.
+    sender = BrokerSender(broker.url, TEST_COMMANDER_SECRET, connect_timeout_s=2.0)
+    refused = replace(_target(gateway_id), external_id="a/b")
+    with pytest.raises(BrokerSendError):
+        await sender.send(refused)
+    assert await sender.send(_target(gateway_id)) is None
 
 
 def _target(gateway_id: UUID) -> SendTarget:
