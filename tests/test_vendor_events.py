@@ -1,0 +1,249 @@
+"""The scheduled vendor event pull: door events from the fake chillnet cloud, stored once.
+
+The worlds are the telemetry pull's (``tests/test_vendor_pull.py``): the fake cloud runs
+in-process through ``httpx.ASGITransport`` and its clock follows the test's ``NOW``.
+"""
+
+import math
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from sentrel.db.session import system_session
+from sentrel.devices.models import Gateway
+from sentrel.fakevendors.data import HISTORY_SECONDS, SLOT_SECONDS, FakeDevice, readings_at
+from sentrel.vendors import base, events
+from sentrel.vendors.base import VendorEvent
+from sentrel.vendors.chillnet import ChillnetAdapter
+from sentrel.vendors.models import VendorIntegration
+from tests.conftest import TEST_SCHEDULER_SECRET
+from tests.test_vendor_pull import APP_TRANSACTIONS, NOW, REF, SECRET, World, _world
+
+SCHEDULER = {"Authorization": f"Bearer {TEST_SCHEDULER_SECRET}"}
+
+
+@pytest.fixture
+def secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(f"SENTREL_VENDOR_SECRET_{REF}", SECRET)
+
+
+def _expected_door_events(vendor_id: str, at: datetime) -> list[tuple[str, datetime]]:
+    """The door transitions of the fake room over its two hours of history, worked out
+    straight from the seeded readings."""
+    device = FakeDevice(vendor_id=vendor_id, kind="room")
+    start = math.ceil((at.timestamp() - HISTORY_SECONDS) / SLOT_SECONDS)
+    end = math.floor(at.timestamp() / SLOT_SECONDS)
+
+    def is_open(slot: int) -> bool:
+        t = datetime.fromtimestamp(slot * SLOT_SECONDS, UTC)
+        return bool(readings_at(device, t, seed=0)["door_open"])
+
+    return [
+        (
+            "door.opened" if is_open(slot) else "door.closed",
+            datetime.fromtimestamp(slot * SLOT_SECONDS, UTC),
+        )
+        for slot in range(start, end + 1)
+        if is_open(slot) != is_open(slot - 1)
+    ]
+
+
+async def _stored(conn: AsyncConnection) -> list[tuple[str, datetime, dict[str, Any], str]]:
+    rows = await conn.execute(text("select type, ts, body, source from events order by ts, type"))
+    return [(r.type, r.ts, r.body, r.source) for r in rows]
+
+
+async def _markers(w: World) -> tuple[Any, ...]:
+    async with system_session() as s:
+        g = (await s.scalars(select(Gateway).where(Gateway.id == w.gateway.id))).one()
+        i = (
+            await s.scalars(
+                select(VendorIntegration).where(VendorIntegration.id == w.integration.id)
+            )
+        ).one()
+    return (
+        g.pull_lease_until,
+        g.last_pull_attempt_at,
+        g.last_pulled_at,
+        g.consecutive_pull_failures,
+        g.last_pull_error,
+        i.last_run_at,
+        i.consecutive_auth_failures,
+        i.status,
+    )
+
+
+async def _set_markers(conn: AsyncConnection, w: World) -> None:
+    """Give every marker the event pull must leave alone a value it would visibly change."""
+    await conn.execute(
+        text(
+            "update gateways set pull_lease_until = :lease, last_pull_attempt_at = :t, "
+            "last_pulled_at = :t, consecutive_pull_failures = 2, "
+            'last_pull_error = \'{"class": "transient"}\' where id = :g'
+        ),
+        {"lease": NOW + timedelta(minutes=2), "t": NOW - timedelta(minutes=9), "g": w.gateway.id},
+    )
+    await conn.execute(
+        text(
+            "update vendor_integrations set last_run_at = :t, consecutive_auth_failures = 1 "
+            "where id = :i"
+        ),
+        {"t": NOW - timedelta(minutes=3), "i": w.integration.id},
+    )
+
+
+async def _pull(w: World) -> events.EventPullCounts:
+    return await events.pull_events_due(w.clock.at, http=w.http)
+
+
+async def test_event_pull_stores_door_events(secret: None, owner_conn: AsyncConnection) -> None:
+    w = await _world(vendor="chillnet")
+    await _set_markers(owner_conn, w)
+    before = await _markers(w)
+    expected = _expected_door_events("room-1", NOW)
+    assert {t for t, _ in expected} == {"door.opened", "door.closed"}  # the data has both
+
+    counts = await _pull(w)
+
+    assert counts == events.EventPullCounts(
+        tenants=1, integrations=1, gateways=1, inserted=len(expected)
+    )
+    stored = await _stored(owner_conn)
+    assert [(t, ts) for t, ts, _, _ in stored] == sorted(expected, key=lambda e: (e[1], e[0]))
+    assert {src for *_, src in stored} == {"vendor"}
+    for type_, _, body, _ in stored:
+        if type_ == "door.opened":
+            assert body == {}
+        else:
+            assert isinstance(body["durationS"], int) and body["durationS"] >= SLOT_SECONDS
+    assert await _markers(w) == before  # no lease, no pull marker, no run or auth counter
+
+
+async def test_rescan_window_stores_nothing_twice(
+    secret: None, owner_conn: AsyncConnection
+) -> None:
+    w = await _world(vendor="chillnet")
+    first = await _pull(w)
+    assert first.inserted > 0
+    rows = await _stored(owner_conn)
+    again = await _pull(w)  # the same window, read again
+    assert (again.inserted, again.ignored) == (0, first.inserted)
+    assert await _stored(owner_conn) == rows
+    # A little later the window has moved on: only the new transitions are added.
+    w.clock.at = NOW + timedelta(hours=1)
+    later = await _pull(w)
+    total = len(await _stored(owner_conn))
+    assert total == len(
+        {e for e in _expected_door_events("room-1", w.clock.at)} | {(t, ts) for t, ts, _, _ in rows}
+    )
+    assert later.inserted == total - len(rows)
+
+
+async def test_vendor_error_ingests_nothing_and_leaves_pull_markers(
+    secret: None, owner_conn: AsyncConnection
+) -> None:
+    w = await _world(
+        vendor="chillnet", vendor_devices=("room-1", "room-2"), our_devices=("room-1", "room-2")
+    )
+    await _set_markers(owner_conn, w)
+    before = await _markers(w)
+    # The second device's request fails; the first device's events must not be kept.
+    w.faults.fail = lambda request: "/room-2/" in request.url.path
+    counts = await _pull(w)
+    assert counts == events.EventPullCounts(tenants=1, integrations=1, gateways=1, failed=1)
+    assert await _stored(owner_conn) == []
+    assert await _markers(w) == before
+
+
+async def test_read_only_adapter_skipped(secret: None, owner_conn: AsyncConnection) -> None:
+    w = await _world(vendor="polarbase")
+    counts = await _pull(w)
+    assert counts == events.EventPullCounts(tenants=1)
+    assert w.faults.requests == 0
+    assert await _stored(owner_conn) == []
+
+
+class GhostChillnet(ChillnetAdapter):
+    """Also reports an event for a device the gateway does not have."""
+
+    slug = "chillnet-ghost"
+
+    async def fetch_events(
+        self, vendor_device_ids: Sequence[str], since: datetime
+    ) -> list[VendorEvent]:
+        real = await super().fetch_events(vendor_device_ids, since)
+        ghost = VendorEvent("ghost-9", "door.opened", NOW - timedelta(minutes=5), {})
+        return [*real, ghost]
+
+
+async def test_unknown_vendor_device_skipped(
+    secret: None, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(base._REGISTRY, GhostChillnet.slug, GhostChillnet)
+    w = await _world(vendor=GhostChillnet.slug)
+    expected = _expected_door_events("room-1", NOW)
+    counts = await _pull(w)
+    assert (counts.skipped, counts.inserted, counts.failed) == (1, len(expected), 0)
+    assert len(await _stored(owner_conn)) == len(expected)
+
+
+class WatchedChillnet(ChillnetAdapter):
+    """Checks, from another connection, that no app transaction is open while it fetches."""
+
+    slug = "chillnet-watched"
+    engine: AsyncEngine
+    seen: list[Any]
+
+    async def fetch_events(
+        self, vendor_device_ids: Sequence[str], since: datetime
+    ) -> list[VendorEvent]:
+        async with self.engine.connect() as conn:
+            await conn.execute(text("select set_config('app.scope', 'system', false)"))
+            self.seen.append(await conn.scalar(APP_TRANSACTIONS))
+        return await super().fetch_events(vendor_device_ids, since)
+
+
+async def test_no_transaction_open_during_fetch(
+    secret: None,
+    owner_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The probe sees an app-role transaction when there is one (so a 0 below means something).
+    async with app_engine.begin() as busy:
+        await busy.execute(text("select 1"))
+        assert await owner_conn.scalar(APP_TRANSACTIONS) == 1
+    seen: list[Any] = []
+    monkeypatch.setattr(WatchedChillnet, "engine", owner_engine, raising=False)
+    monkeypatch.setattr(WatchedChillnet, "seen", seen, raising=False)
+    monkeypatch.setitem(base._REGISTRY, WatchedChillnet.slug, WatchedChillnet)
+    w = await _world(vendor=WatchedChillnet.slug)
+    counts = await _pull(w)
+    assert counts.failed == 0 and counts.inserted > 0
+    assert seen == [0]
+
+
+async def test_events_route_requires_scheduler_secret(client: httpx.AsyncClient) -> None:
+    url = "/internal/vendors/events"
+    assert (await client.post(url)).status_code == 401
+    wrong = await client.post(url, headers={"Authorization": "Bearer nope"})
+    assert wrong.status_code == 401
+    assert wrong.json()["error"]["code"] == "unauthenticated"
+    ok = await client.post(url, headers=SCHEDULER)
+    assert ok.status_code == 200, ok.text
+    assert ok.json() == {
+        "tenants": 0,
+        "integrations": 0,
+        "gateways": 0,
+        "inserted": 0,
+        "ignored": 0,
+        "dropped": 0,
+        "skipped": 0,
+        "failed": 0,
+    }

@@ -1,7 +1,9 @@
-"""``POST /internal/vendors/pull``: the scheduler's vendor pull job, every minute.
+"""``POST /internal/vendors/pull`` and ``/events``: the scheduler's vendor jobs.
 
-Pulls every live tenant's due integrations with ``pull.pull_due`` under its time budget. The
-vendor HTTP client is built here, with the 30 s request timeout, and closed after the run.
+``pull`` pulls every live tenant's due integrations with ``pull.pull_due`` under its time
+budget, every minute. ``events`` reads the vendors' events with ``events.pull_events_due``,
+every five minutes. The vendor HTTP client is built here, with the 30 s request timeout, and
+closed after the run.
 """
 
 from datetime import UTC, datetime
@@ -11,7 +13,7 @@ from fastapi import APIRouter, Depends
 
 from sentrel.internal.auth import require_caller
 from sentrel.schemas import CamelModel
-from sentrel.vendors import pull
+from sentrel.vendors import events, pull
 from sentrel.vendors.http import VendorHttp
 
 REQUEST_TIMEOUT_S = 30.0
@@ -41,3 +43,21 @@ async def pull_vendors() -> PullResult:
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S) as client:
         counts = await pull.pull_due(datetime.now(UTC), http=VendorHttp(client))
     return PullResult(**vars(counts))
+
+
+class EventPullResult(CamelModel):
+    tenants: int
+    integrations: int
+    gateways: int
+    inserted: int
+    ignored: int
+    dropped: int
+    skipped: int
+    failed: int
+
+
+@router.post("/events", response_model=EventPullResult)
+async def pull_vendor_events() -> EventPullResult:
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S) as client:
+        counts = await events.pull_events_due(datetime.now(UTC), http=VendorHttp(client))
+    return EventPullResult(**vars(counts))

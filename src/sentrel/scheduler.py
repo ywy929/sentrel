@@ -1,8 +1,9 @@
 """The scheduler process: calls the API's internal job routes on their own intervals.
 
-Four jobs: partition maintenance (every six hours by default), the alarm sweep, the vendor
-pull and the control tick (each every minute). All run at start; then one loop tracks each
-job's next due time and sleeps until the earliest. Jobs due at once run in that order.
+Five jobs: partition maintenance (every six hours by default), the alarm sweep, the vendor
+pull and the control tick (each every minute), and the vendor event pull (every five
+minutes). All run at start; then one loop tracks each job's next due time and sleeps until
+the earliest. Jobs due at once run in that order.
 
 It holds no database access of its own; it authenticates to the API as caller ``scheduler``.
 A failed call is logged and the loop carries on, so one bad run never stops the next, and a
@@ -25,16 +26,20 @@ DEFAULT_MAINTENANCE_INTERVAL_S = 21600.0  # six hours
 DEFAULT_SWEEP_INTERVAL_S = 60.0
 DEFAULT_PULL_INTERVAL_S = 60.0
 DEFAULT_TICK_INTERVAL_S = 60.0
+DEFAULT_EVENTS_INTERVAL_S = 300.0
 REQUEST_TIMEOUT_S = 60.0
 # The pull route works through due gateways for up to 120 s, and a gateway started near the
 # end of that budget may take a few vendor timeouts more.
 PULL_TIMEOUT_S = 300.0
 # The tick sends its commands one at a time, each up to the 30 s command timeout.
 TICK_TIMEOUT_S = 300.0
+# The event pull asks each device in turn, with no time budget of its own.
+EVENTS_TIMEOUT_S = 300.0
 MAINTENANCE_PATH = "/internal/maintenance/partitions"
 SWEEP_PATH = "/internal/alarms/sweep"
 PULL_PATH = "/internal/vendors/pull"
 TICK_PATH = "/internal/control/tick"
+EVENTS_PATH = "/internal/vendors/events"
 
 
 @dataclass
@@ -69,6 +74,7 @@ async def run(
     sweep_interval_s: float = DEFAULT_SWEEP_INTERVAL_S,
     pull_interval_s: float = DEFAULT_PULL_INTERVAL_S,
     tick_interval_s: float = DEFAULT_TICK_INTERVAL_S,
+    events_interval_s: float = DEFAULT_EVENTS_INTERVAL_S,
     client: httpx.AsyncClient | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -86,6 +92,7 @@ async def run(
         _Job("alarm sweep", SWEEP_PATH, sweep_interval_s, start),
         _Job("vendor pull", PULL_PATH, pull_interval_s, start, PULL_TIMEOUT_S),
         _Job("control tick", TICK_PATH, tick_interval_s, start, TICK_TIMEOUT_S),
+        _Job("vendor events", EVENTS_PATH, events_interval_s, start, EVENTS_TIMEOUT_S),
     ]
     try:
         if once:

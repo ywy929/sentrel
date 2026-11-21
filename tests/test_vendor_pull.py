@@ -117,7 +117,7 @@ async def _world(
         lag_seconds=lag_seconds,
         rate_limit_per_s=rate_limit_per_s,
     )
-    fake = fake_chillnet if vendor == "chillnet" else fake_polarbase
+    fake = fake_chillnet if vendor.startswith("chillnet") else fake_polarbase
     faults = Faults(httpx.ASGITransport(app=fake.create_app(config, clock=clock)))
     client = httpx.AsyncClient(transport=faults, base_url=BASE)
     tenant = await make_tenant(slug)
@@ -803,8 +803,9 @@ def test_both_adapters_registered_by_the_app() -> None:
     assert out.stdout.strip() == "['chillnet', 'polarbase']"
 
 
-async def test_scheduler_runs_three_jobs(app: ASGIApp) -> None:
-    """The pull is a third job on its own interval, after maintenance and the sweep."""
+async def test_scheduler_runs_five_jobs(app: ASGIApp) -> None:
+    """The pull is a third job on its own interval, after maintenance and the sweep.
+    The events job follows the tick (a fifth), here every 100 s."""
     calls: list[tuple[str, float]] = []
     now = [1000.0]
 
@@ -829,6 +830,7 @@ async def test_scheduler_runs_three_jobs(app: ASGIApp) -> None:
                 sweep_interval_s=60,
                 pull_interval_s=45,
                 tick_interval_s=1000,
+                events_interval_s=100,
                 client=http,
                 sleep=sleep,
                 clock=lambda: now[0],
@@ -838,8 +840,10 @@ async def test_scheduler_runs_three_jobs(app: ASGIApp) -> None:
         ("/internal/alarms/sweep", 0),
         ("/internal/vendors/pull", 0),
         ("/internal/control/tick", 0),
+        ("/internal/vendors/events", 0),
         ("/internal/vendors/pull", 45),
         ("/internal/alarms/sweep", 60),
         ("/internal/vendors/pull", 90),
+        ("/internal/vendors/events", 100),
         ("/internal/alarms/sweep", 120),
     ]

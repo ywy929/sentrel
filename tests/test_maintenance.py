@@ -98,6 +98,7 @@ async def test_scheduler_once_calls_every_job(app: ASGIApp) -> None:
         ("POST", "/internal/alarms/sweep"),
         ("POST", "/internal/vendors/pull"),
         ("POST", "/internal/control/tick"),
+        ("POST", "/internal/vendors/events"),
     ]
     assert all(r.headers["authorization"] == f"Bearer {TEST_SCHEDULER_SECRET}" for r in seen)
     assert clock.sleeps == []
@@ -174,10 +175,11 @@ async def test_scheduler_survives_a_raising_job(app: ASGIApp) -> None:
         "/internal/alarms/sweep",
         "/internal/vendors/pull",
         "/internal/control/tick",
+        "/internal/vendors/events",
     ]
 
 
-async def test_scheduler_runs_four_jobs(app: ASGIApp) -> None:
+async def test_scheduler_runs_the_tick_after_the_pull(app: ASGIApp) -> None:
     """The control tick runs after the vendor pull, on its own interval."""
     calls: list[tuple[str, float]] = []
     clock = _Clock()
@@ -199,6 +201,7 @@ async def test_scheduler_runs_four_jobs(app: ASGIApp) -> None:
                 sweep_interval_s=1000,
                 pull_interval_s=1000,
                 tick_interval_s=30,
+                events_interval_s=1000,
                 client=http,
                 sleep=sleep,
                 clock=clock,
@@ -208,6 +211,7 @@ async def test_scheduler_runs_four_jobs(app: ASGIApp) -> None:
         ("/internal/alarms/sweep", 0),
         ("/internal/vendors/pull", 0),
         ("/internal/control/tick", 0),
+        ("/internal/vendors/events", 0),
         ("/internal/control/tick", 30),
         ("/internal/control/tick", 60),
         ("/internal/control/tick", 90),

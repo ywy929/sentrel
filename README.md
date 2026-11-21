@@ -498,7 +498,10 @@ reporting behind a healthy feed still raises `silence`, after that threshold.
 - When a chillnet device answers 404 it is skipped; when every device does, the pull fails as
   `permanent` (most likely a wrong base URL).
 - Secrets come from environment variables only; there is no secret store or rotation flow.
-- Pulls only read telemetry: no commands, schedules or vendor events yet.
+- The telemetry pull only reads telemetry. Vendor events (chillnet door events) are pulled by a
+  separate job, `POST /internal/vendors/events` (the scheduler's fifth job, every 300 s,
+  `--events-interval`): it re-reads the last six hours with no lease and none of the pull markers,
+  and the content-derived event id makes the overlap, and concurrent runs, harmless.
 - Under sustained overload past the 120 s budget, gateways take turns: each run starts with
   those attempted least recently, so each is pulled less often than its interval, not never.
 - Transient retries are per request (at most 2 each), not per pull, so a pull of many devices

@@ -74,6 +74,7 @@ class _Capabilities(CamelModel):
     filters_by_time: bool
     pull_margin_seconds: int
     commands: bool
+    events: bool
 
 
 class VendorOut(CamelModel):
@@ -98,6 +99,7 @@ async def list_vendors(principal: ReadHierarchy) -> list[VendorOut]:
                     filters_by_time=caps.filters_by_time,
                     pull_margin_seconds=caps.pull_margin_seconds,
                     commands=caps.commands,
+                    events=caps.events,
                 ),
             )
         )

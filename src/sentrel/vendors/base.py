@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sentrel.vendors.http import VendorHttp
@@ -48,11 +48,20 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class VendorEvent:
+    vendor_device_id: str
+    type: str
+    ts: datetime
+    body: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Capabilities:
     filters_by_time: bool = False
     pull_margin_seconds: int = 1800
     page_size: int | None = None
     commands: bool = False
+    events: bool = False
 
 
 class VendorAdapter(ABC):
@@ -80,6 +89,15 @@ class VendorAdapter(ABC):
         Only adapters whose ``capabilities().commands`` is true override this.
         """
         raise VendorPermanentError("vendor does not accept commands")
+
+    async def fetch_events(
+        self, vendor_device_ids: Sequence[str], since: datetime
+    ) -> list[VendorEvent]:
+        """The vendor's events for these devices since ``since``, as sentrel event types.
+
+        Only adapters whose ``capabilities().events`` is true override this.
+        """
+        raise VendorPermanentError("vendor does not provide events")
 
 
 _REGISTRY: dict[str, type[VendorAdapter]] = {}

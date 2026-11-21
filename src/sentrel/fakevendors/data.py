@@ -3,9 +3,9 @@
 import math
 import random
 import zlib
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -79,3 +79,33 @@ def readings_at(device: FakeDevice, t: datetime, *, seed: int) -> dict[str, floa
         "compressor_running": rng.random() < 0.6,
         "defrost": rng.random() < 0.05,
     }
+
+
+def door_events(
+    device: FakeDevice, first_slot: int, last_slot: int, *, seed: int
+) -> list[dict[str, Any]]:
+    """Door transitions of a room in the slots ``first_slot..last_slot``, from the same seeded
+    ``door_open`` readings: ``door_open`` where a slot is open after a closed one, ``door_closed``
+    where it is closed after an open one, with the seconds it was open. A fridge has no door."""
+    if device.kind != "room":
+        return []
+
+    def is_open(slot: int) -> bool:
+        t = datetime.fromtimestamp(slot * SLOT_SECONDS, UTC)
+        return bool(readings_at(device, t, seed=seed)["door_open"])
+
+    out: list[dict[str, Any]] = []
+    for slot in range(first_slot, last_slot + 1):
+        now_open, was_open = is_open(slot), is_open(slot - 1)
+        if now_open == was_open:
+            continue
+        if now_open:
+            out.append({"type": "door_open", "t": slot * SLOT_SECONDS})
+        else:
+            start = slot - 1
+            while is_open(start - 1):
+                start -= 1
+            out.append(
+                {"type": "door_closed", "t": slot * SLOT_SECONDS, "durationS": (slot - start) * 60}
+            )
+    return out

@@ -113,7 +113,7 @@ async def test_db_upgrade_at_head_succeeds(cli_runner: CliRunner) -> None:
 async def test_scheduler_command_passes_options(
     cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[tuple[bool, float, float, float, float]] = []
+    calls: list[tuple[bool, float, float, float, float, float]] = []
 
     async def fake_run(
         settings: object,
@@ -123,9 +123,17 @@ async def test_scheduler_command_passes_options(
         sweep_interval_s: float,
         pull_interval_s: float,
         tick_interval_s: float,
+        events_interval_s: float,
     ) -> bool:
         calls.append(
-            (once, maintenance_interval_s, sweep_interval_s, pull_interval_s, tick_interval_s)
+            (
+                once,
+                maintenance_interval_s,
+                sweep_interval_s,
+                pull_interval_s,
+                tick_interval_s,
+                events_interval_s,
+            )
         )
         return True
 
@@ -142,10 +150,15 @@ async def test_scheduler_command_passes_options(
             "20",
             "--tick-interval",
             "25",
+            "--events-interval",
+            "35",
         ]
     )
     assert result.exit_code == 0, result.output
     # --interval stays as an alias of --maintenance-interval.
     result = await cli_runner.invoke(["scheduler", "--interval", "40"])
     assert result.exit_code == 0, result.output
-    assert calls == [(True, 30.0, 15.0, 20.0, 25.0), (False, 40.0, 60.0, 60.0, 60.0)]
+    assert calls == [
+        (True, 30.0, 15.0, 20.0, 25.0, 35.0),
+        (False, 40.0, 60.0, 60.0, 60.0, 300.0),
+    ]

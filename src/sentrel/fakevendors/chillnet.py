@@ -1,5 +1,6 @@
 """Fake vendor cloud with a per-device sample endpoint, a time filter and rate limiting.
 
+It lists door events (``door_open`` / ``door_closed``) derived from the same seeded readings.
 It also takes commands: ``setpoint`` (``args.value``) and ``defrost``. A ``setpoint`` makes
 the device report the new value from the command's 60 s slot on.
 """
@@ -23,6 +24,7 @@ from sentrel.fakevendors.data import (
     FakeConfig,
     FakeDevice,
     Overrides,
+    door_events,
     is_malformed,
     readings_at,
     slot_of,
@@ -96,6 +98,23 @@ def create_app(
         return {
             "deviceId": device_id,
             "samples": [sample(device, slot) for slot in range(start, end + 1)],
+        }
+
+    @app.get(
+        "/api/devices/{device_id}/events", dependencies=[Depends(authorize)], response_model=None
+    )
+    def events(device_id: str, from_: Annotated[float, Query(alias="from")]) -> Any:
+        if (limited := rate_limited()) is not None:
+            return limited
+        device = devices.get(device_id)
+        if device is None:
+            raise HTTPException(status_code=404, detail="unknown device")
+        now = clock().timestamp()
+        start = math.ceil(max(from_, now - HISTORY_SECONDS) / SLOT_SECONDS)
+        end = math.floor(now / SLOT_SECONDS)
+        return {
+            "deviceId": device_id,
+            "events": door_events(device, start, end, seed=config.seed),
         }
 
     @app.post(
