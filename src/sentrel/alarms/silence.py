@@ -25,10 +25,10 @@ of them first (sorted). Keep it to one target per transaction.
   the ``FOR SHARE`` itself, so a pull's marker ``UPDATE`` waits for us (or we for it) and the
   markers cannot move mid-decision.
 - *Device:* the device's alarm lock first, then a plain re-read of the device (deleted, in
-  service, its type's silence settings), then plain reads and the alarm write (``FOR KEY
-  SHARE`` on the device through the foreign key). As in threshold evaluation, a delete or a
-  take-out-of-service that committed while we waited for the lock has already cleared the
-  device's alarms, and the re-read sees it and raises nothing.
+  service, its type's silence settings, and a vendor gateway's pull interval), then plain
+  reads and the alarm write (``FOR KEY SHARE`` on the device through the foreign key). As in
+  threshold evaluation, a delete or a take-out-of-service that committed while we waited for
+  the lock has already cleared the device's alarms, and the re-read sees it and raises nothing.
 
 Both orders follow the store's rule: row locks on devices/gateways before the target lock,
 nothing stronger than ``FOR KEY SHARE`` after it.
@@ -47,6 +47,11 @@ has ``consecutive_pull_failures`` of at least 3 (``pull_failures``), or no pull 
 for more than 3 pull intervals (``no_recent_pull``); the first that holds is the reason. A
 down feed raises or touches one ``feed_failure`` alarm on the gateway; an up feed clears it as
 ``recovered``; a gateway with no live device left has it cleared as ``rule_removed``.
+
+A device behind a ``vendor_cloud`` gateway is read once per pull, so its latest reading is up
+to a pull interval old by design. Its silence threshold is therefore the larger of its type's
+and ``(FAILURES_BEFORE_FEED_DOWN + 1)`` pull intervals: device silence cannot fire before a
+failing feed has had the pulls it needs to be declared down (and suppress it).
 
 **Suppression.** Gateways are swept before devices. A device whose gateway this sweep found
 silent, or whose feed it found down, is counted as ``suppressed`` and its silence alarm is
@@ -164,6 +169,15 @@ def feed_down_reason(
     if now - reference > timedelta(seconds=PULL_INTERVALS_BEFORE_FEED_DOWN * pull_interval):
         return "no_recent_pull"
     return None
+
+
+def vendor_silence_threshold(threshold: int, pull_interval: int | None) -> int:
+    """A device's silence threshold given its gateway's pull interval (``None`` when the
+    gateway is not a vendor feed): at least one pull interval per pull the feed may fail
+    before it is down, plus the one the reading was already old by."""
+    if pull_interval is None:
+        return threshold
+    return max(threshold, (FAILURES_BEFORE_FEED_DOWN + 1) * pull_interval)
 
 
 # The same rule as silence_threshold, in SQL, for the smallest threshold behind a gateway.
@@ -361,8 +375,15 @@ async def sweep_device(
                     Device.gateway_id,
                     DeviceType.reporting_interval_seconds,
                     DeviceType.stale_after_seconds,
+                    VendorIntegration.pull_interval_seconds,
                 )
                 .join(DeviceType, DeviceType.id == Device.device_type_id)
+                .outerjoin(Gateway, Gateway.id == Device.gateway_id)
+                .outerjoin(
+                    VendorIntegration,
+                    (VendorIntegration.id == Gateway.integration_id)
+                    & (Gateway.kind == "vendor_cloud"),
+                )
                 .where(Device.id == device_id)
             )
         ).one_or_none()
@@ -377,6 +398,7 @@ async def sweep_device(
             return TargetOutcome("skipped", cleared)
         if not row.in_service:
             return TargetOutcome("skipped")
+        threshold = vendor_silence_threshold(threshold, row.pull_interval_seconds)
         if row.gateway_id in silent_gateways:
             return TargetOutcome("suppressed")
         if row.gateway_id in uncertain_gateways:

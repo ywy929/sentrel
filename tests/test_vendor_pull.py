@@ -581,7 +581,7 @@ async def test_pull_due_respects_interval_and_budget(
     await make_gateway(site, "Gateway 3", kind="vendor_cloud", integration=resting)
     await owner_conn.execute(
         text("update vendor_integrations set last_run_at = :t where id = :i"),
-        {"t": NOW - timedelta(seconds=299), "i": resting.id},
+        {"t": NOW - timedelta(seconds=294), "i": resting.id},  # 6 s short: not due
     )
     elapsed = [0.0]
     w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)  # each fetch: 200 s
@@ -609,10 +609,24 @@ async def test_pull_due_respects_interval_and_budget(
     assert [g for g, at in attempts.items() if at is not None] == [pulled]
     assert runs[w.integration.id] == NOW
 
-    soon = await pull.pull_due(NOW + timedelta(seconds=299), http=w.http, clock=lambda: 0.0)
+    soon = await pull.pull_due(NOW + timedelta(seconds=294), http=w.http, clock=lambda: 0.0)
     assert (soon.integrations, soon.gateways) == (1, 1)  # only "Cloud 2" is due now
     due = await pull.pull_due(NOW + timedelta(seconds=300), http=w.http, clock=lambda: 0.0)
     assert (due.integrations, due.gateways, due.ok) == (1, 2, 2)
+
+
+async def test_pull_due_tolerates_an_early_tick(secret: None, owner_conn: AsyncConnection) -> None:
+    """Due when last run + interval <= now + 5 s: a tick a few seconds early (the sweep runs
+    first) does not push the pull to the next tick."""
+    w = await _world()  # pull interval 300 s
+    for early, due in ((6, False), (4, True)):
+        await owner_conn.execute(
+            text("update vendor_integrations set last_run_at = :t where id = :i"),
+            {"t": NOW - timedelta(seconds=300 - early), "i": w.integration.id},
+        )
+        counts = await pull.pull_due(NOW, http=w.http, clock=lambda: 0.0)
+        assert counts.integrations == (1 if due else 0), early
+    assert pull.DUE_TOLERANCE == timedelta(seconds=5)
 
 
 SCHEDULER = {"Authorization": f"Bearer {TEST_SCHEDULER_SECRET}"}

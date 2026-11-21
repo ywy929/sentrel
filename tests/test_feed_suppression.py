@@ -30,6 +30,7 @@ from tests.test_alarm_sweep import (
 )
 
 PULL_INTERVAL = 300  # feed down after 900 s without a pull attempt
+VENDOR_SILENT = 1201  # seconds; past a vendor device's threshold, 4 pull intervals
 
 
 async def _vendor_gateway(w: World, n: int = 1) -> tuple[Gateway, VendorIntegration]:
@@ -76,8 +77,8 @@ async def test_pull_failures_raise_feed_failure_and_suppress_devices() -> None:
     w = await _world()
     gateway, _ = await _vendor_gateway(w)
     quiet, frozen = await _device(w, 1, gateway), await _device(w, 2, gateway)
-    await _seen(quiet, _ago(900))
-    await _seen(frozen, _ago(900))
+    await _seen(quiet, _ago(VENDOR_SILENT))
+    await _seen(frozen, _ago(VENDOR_SILENT))
     await _markers(gateway, consecutive_pull_failures=2)  # two failures: still up
     counts = await silence.sweep_tenant(w.tenant.id, NOW)
     assert (counts.feeds_down, counts.raised, counts.suppressed) == (0, 2, 0)
@@ -196,7 +197,7 @@ async def test_feed_recovery_clears_and_devices_evaluated() -> None:
     gateway, _ = await _vendor_gateway(w)
     fresh, quiet = await _device(w, 1, gateway), await _device(w, 2, gateway)
     for device in (fresh, quiet):
-        await _seen(device, _ago(900))
+        await _seen(device, _ago(VENDOR_SILENT))
     await _markers(gateway, consecutive_pull_failures=5)
     await silence.sweep_tenant(w.tenant.id, NOW)
     await _feed_alarm(gateway)
@@ -254,6 +255,40 @@ async def test_failed_feed_evaluation_keeps_devices_suppressed(
     assert await _open(device_id=device.id) == []
 
 
+# ---- vendor device silence follows the pull cadence ---------------------------------
+
+
+async def test_vendor_device_silent_after_four_pull_intervals() -> None:
+    """Behind a healthy feed, a vendor device that stops reporting goes silent after
+    max(type threshold, (FAILURES_BEFORE_FEED_DOWN + 1) x pull interval): 1200 s here."""
+    w = await _world()  # type threshold 180 s
+    gateway, _ = await _vendor_gateway(w)
+    device = await _device(w, 1, gateway)
+    await _seen(device, _ago(1200))
+    counts = await silence.sweep_tenant(w.tenant.id, NOW)
+    assert (counts.feeds_down, counts.raised, counts.ok) == (0, 0, 2)  # the feed and the device
+    assert await _open(device_id=device.id) == []
+
+    await _seen(device, _ago(1201))
+    counts = await silence.sweep_tenant(w.tenant.id, NOW)
+    assert (counts.feeds_down, counts.raised) == (0, 1)
+    [alarm] = await _open(device_id=device.id)
+    assert alarm.kind == "silence"
+    assert alarm.last_value == {"lastSeen": _ago(1201).isoformat(), "thresholdSeconds": 1200}
+
+
+async def test_vendor_device_keeps_a_longer_type_threshold() -> None:
+    w = await _world(stale_after=1500)  # longer than 4 pull intervals (1200 s)
+    gateway, _ = await _vendor_gateway(w)
+    device = await _device(w, 1, gateway)
+    await _seen(device, _ago(1500))
+    assert (await silence.sweep_tenant(w.tenant.id, NOW)).raised == 0
+    await _seen(device, _ago(1501))
+    assert (await silence.sweep_tenant(w.tenant.id, NOW)).raised == 1
+    [alarm] = await _open(device_id=device.id)
+    assert alarm.last_value["thresholdSeconds"] == 1500
+
+
 # ---- physical gateways, and the list filter -------------------------------------------
 
 
@@ -265,7 +300,7 @@ async def test_physical_gateway_unaffected() -> None:
     # A vendor gateway with a healthy feed and a stale reception gets no gateway_silence.
     vendor, _ = await _vendor_gateway(w)
     behind_vendor = await _device(w, 2, vendor)
-    await _seen(behind_vendor, _ago(900))
+    await _seen(behind_vendor, _ago(VENDOR_SILENT))
     await _heard(vendor, _ago(900))
 
     counts = await silence.sweep_tenant(w.tenant.id, NOW)

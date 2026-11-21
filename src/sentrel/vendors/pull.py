@@ -63,6 +63,9 @@ LEASE = timedelta(minutes=5)
 FIRST_WINDOW = timedelta(hours=1)
 AUTH_FAILURES_TO_STOP = 3
 DEFAULT_BUDGET_S = 120.0
+# An integration a few seconds short of its interval is due: the scheduler's tick runs the
+# sweep first, so it reaches the pull a little late, and the next tick a little early.
+DUE_TOLERANCE = timedelta(seconds=5)
 
 ErrorClass = Literal["auth", "transient", "permanent", "config", "database", "unexpected"]
 
@@ -350,8 +353,8 @@ class PullRunCounts:
 
 
 async def _due_gateways(tenant_id: UUID, now: datetime) -> tuple[int, list[UUID]]:
-    """Mark the tenant's due integrations as run now; their live gateways, integration by
-    integration and each in id order."""
+    """Mark the tenant's due integrations (last run + interval <= now + ``DUE_TOLERANCE``) as
+    run now; their live gateways, integration by integration and each in id order."""
     async with tenant_session(tenant_id) as db:
         interval = func.make_interval(0, 0, 0, 0, 0, 0, VendorIntegration.pull_interval_seconds)
         due = (
@@ -362,7 +365,7 @@ async def _due_gateways(tenant_id: UUID, now: datetime) -> tuple[int, list[UUID]
                     VendorIntegration.enabled.is_(True),
                     VendorIntegration.status == "ok",
                     VendorIntegration.last_run_at.is_(None)
-                    | (VendorIntegration.last_run_at + interval <= now),
+                    | (VendorIntegration.last_run_at + interval <= now + DUE_TOLERANCE),
                 )
                 .values(last_run_at=now)
                 .returning(VendorIntegration.id)
