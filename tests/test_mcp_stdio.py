@@ -94,6 +94,32 @@ async def test_stdio_list_tools_and_call_over_real_subprocess(
         assert key not in errlog.read()
 
 
+async def test_stdio_other_tenants_device_is_not_found(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    key, _ = await _seed()
+    other = await make_tenant("globex")
+    other_site = await make_site(other, "far-away", "Far Away")
+    foreign = await make_device(
+        await make_zone(other_site, "Hall"), await make_device_type(other), "x-1"
+    )
+    params = StdioServerParameters(
+        command="uv", args=_command("--service-key", key)[1:], env=_env(test_settings)
+    )
+    with (tmp_path / "stderr.log").open("w+") as errlog:
+        async with (
+            asyncio.timeout(TIMEOUT_S),
+            stdio_client(params, errlog=errlog) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            result = await session.call_tool("get_device", {"deviceId": str(foreign.id)})
+    assert result.isError is True
+    assert text_of(result) == (
+        "No site/zone/device with that id; call list_sites / find_devices to get one."
+    )
+
+
 async def test_stdio_bad_key_exits_2(test_settings: Settings) -> None:
     acme = await make_tenant("acme")
     _, no_scope = await make_service_key(acme, ("hierarchy:read",))

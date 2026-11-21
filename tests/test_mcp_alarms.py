@@ -232,3 +232,41 @@ async def test_rest_alarm_list_unchanged(app: ASGIApp) -> None:
         assert everything["nextCursor"] is None
         bad = await c.get("/api/v1/alarms", headers=headers, params={"cursor": "x"})
         assert bad.status_code == 400
+
+
+async def test_open_and_shelved_agree_across_alarm_tools(door: ASGIApp) -> None:
+    w = await _world()
+    now = datetime.now(UTC)
+    await _alarm(w, raised=now - timedelta(minutes=3))
+    await _alarm(
+        w, status="acknowledged", rule_key="threshold:b", raised=now - timedelta(minutes=2)
+    )
+    await _alarm(w, status="shelved", rule_key="threshold:a", raised=now - timedelta(minutes=1))
+    await _alarm(w, status="cleared", rule_key="threshold:c", cleared=now)
+    async with mcp_session(door, w.key) as session:
+        overview = _data(await session.call_tool("site_overview", {"siteId": str(w.site.id)}))
+        overview_text = text_of(
+            await session.call_tool("site_overview", {"siteId": str(w.site.id)})
+        )
+        device = _data(await session.call_tool("get_device", {"deviceId": str(w.device.id)}))
+        listed = _data(await session.call_tool("list_alarms", {"siteId": str(w.site.id)}))
+        listed_device = _data(
+            await session.call_tool("list_alarms", {"deviceId": str(w.device.id)})
+        )
+        under_open = await session.call_tool("list_alarms", {"state": "open"})
+    assert listed["counts"]["open"] == 2 and listed["counts"]["shelved"] == 1
+    assert overview["openAlarms"] == listed["counts"]["open"]
+    assert overview["shelvedAlarms"] == listed["counts"]["shelved"]
+    assert device["openAlarms"] == listed_device["counts"]["open"]
+    assert device["shelvedAlarms"] == listed_device["counts"]["shelved"]
+    assert "2 open alarms" in overview_text and "1 shelved" in overview_text
+    # The state filter narrows the page, not the counts.
+    opened = _data(under_open)
+    assert [a["state"] for a in opened["alarms"]] == ["open", "open"]
+    assert opened["counts"] == {"open": 2, "shelved": 1, "cleared": 1}
+    assert "1 shelved" in text_of(under_open)
+    # Without alarms:read both counts are left out.
+    narrow = await make_service_key(w.tenant, ("mcp:use", "hierarchy:read"), name="narrow")
+    async with mcp_session(door, narrow[1]) as session:
+        data = _data(await session.call_tool("get_device", {"deviceId": str(w.device.id)}))
+    assert data["openAlarms"] is None and data["shelvedAlarms"] is None

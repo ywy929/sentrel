@@ -4,7 +4,8 @@
 2. Auth: only a live service key holding ``mcp:use``; anything else is ``401`` with a
    ``WWW-Authenticate: Bearer`` challenge (there is no OAuth discovery: keys are not tokens).
 3. Rate: 120 requests a minute per principal, counted in Postgres; over it is ``429`` with
-   ``Retry-After``. Refused requests count too; the wait never outlasts the minute.
+   ``Retry-After``. Every authenticated request counts (``tools/list`` included); Origin and
+   auth refusals do not. The wait never outlasts the minute.
 
 The admitted principal is bound for the request, so the tools see it.
 """

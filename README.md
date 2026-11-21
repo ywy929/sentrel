@@ -960,13 +960,13 @@ Hub?"); the tools answer with a text block for the model and the same facts as s
 | Tool | Scope | What it does |
 | --- | --- | --- |
 | `list_sites` | `hierarchy:read` | Sites with id, slug, name, time zone, write lock, and zone and device counts. |
-| `site_overview` | `hierarchy:read` | One site's device counts (reporting, silent, unknown, out of service), open alarms when the key may read alarms, and the 20 worst devices. |
+| `site_overview` | `hierarchy:read` | One site's device counts (reporting, silent, unknown, out of service), open and shelved alarms when the key may read alarms, and the 20 worst devices. |
 | `list_zones` | `hierarchy:read` | The zones of one site with their device counts. |
-| `find_devices` | `hierarchy:read` | Devices narrowed by site, zone, liveness (`reporting`, `silent`, `unknown`; needs a site or zone) or part of a name. |
-| `get_device` | `hierarchy:read` | One device: type, channels, gateway kind and transport, liveness; latest readings with `telemetry:read`; open alarm count with `alarms:read`. |
+| `find_devices` | `hierarchy:read` | Devices narrowed by site, zone, liveness (`reporting`, `silent`, `unknown`; in-service devices only, needs a site or zone) or part of a name. |
+| `get_device` | `hierarchy:read` | One device: type, channels, gateway kind and transport, liveness; latest readings with `telemetry:read`; open and shelved alarm counts with `alarms:read`. |
 | `latest_readings` | `telemetry:read` | The most recent value of every channel of up to 50 devices, with ages; unknown ids come back as not found. |
-| `reading_history` | `telemetry:read` | One device, 1 to 5 channel keys, a window of at most the telemetry range limit (`from`, optional `to`). |
-| `list_alarms` | `alarms:read` | Alarms by state (`open`, `shelved`, `cleared`, `active` = open plus shelved, the default), site, device or severity. |
+| `reading_history` | `telemetry:read` | One device, 1 to 5 channel keys, a window of at most 31 days (`from`, optional `to`). |
+| `list_alarms` | `alarms:read` | Alarms by state (`open`, `shelved`, `cleared`, `active` = open plus shelved, the default), site, device or severity; its counts cover the whole scope, whatever the state. |
 
 A key sees only the tools whose scope it holds, plus `mcp:use` to connect at all; a tool called
 without its scope answers with a sentence naming the missing scope.
@@ -1052,8 +1052,8 @@ A missing, unknown, revoked or `mcp:use`-less key gets `401` with `WWW-Authentic
 A request carrying an `Origin` header that is not in `SENTREL_MCP_ALLOWED_ORIGINS` (a JSON list,
 empty by default) gets `403`; a request with no `Origin` (desktop clients, curl) is accepted.
 Each principal may make 120 HTTP requests a minute; over that is `429` with `Retry-After`.
-The limit counts every HTTP request, `tools/list` and refused requests included, not only tool
-calls. stdio is not rate limited.
+The limit counts every authenticated HTTP request, `tools/list` included, not only tool calls;
+requests refused for their `Origin` or their key are not counted. stdio is not rate limited.
 
 ### What is logged
 

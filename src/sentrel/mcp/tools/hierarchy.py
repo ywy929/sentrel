@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import Field
-from sqlalchemy import Select, and_, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.models import Alarm
@@ -176,6 +176,7 @@ class SiteOverviewOut(ToolOut):
     site: Ref
     counts: Counts
     open_alarms: int | None
+    shelved_alarms: int | None
     worst: list[DeviceItem]
     more: int
 
@@ -217,7 +218,23 @@ class GetDeviceOut(ToolOut):
     gateway: GatewayInfo
     channels: list[ChannelItem]
     open_alarms: int | None
+    shelved_alarms: int | None
     readings: list[ReadingItem] | None
+
+
+async def _alarm_counts(db: AsyncSession, target: ColumnElement[bool]) -> tuple[int, int]:
+    """(open, shelved) alarms on a target, as list_alarms counts them: open is active plus
+    acknowledged; shelved and cleared ones are not open."""
+    by_status = dict(
+        (
+            await db.execute(
+                select(Alarm.status, func.count()).where(target).group_by(Alarm.status)
+            )
+        ).all()
+    )
+    return by_status.get("active", 0) + by_status.get("acknowledged", 0), by_status.get(
+        "shelved", 0
+    )
 
 
 def _device_rows() -> Select[Device, str, Zone, Site]:
@@ -318,7 +335,7 @@ async def site_overview(
     )
     worst, more = ranked[:WORST_CAP], max(0, len(ranked) - WORST_CAP)
 
-    open_alarms = None
+    open_alarms = shelved_alarms = None
     if "alarms:read" in principal.scopes:
         site_devices = (
             select(Device.id)
@@ -332,22 +349,16 @@ async def site_overview(
         site_gateways = select(Gateway.id).where(
             Gateway.site_id == site.id, Gateway.deleted_at.is_(None)
         )
-        open_alarms = (
-            await db.execute(
-                select(func.count())
-                .select_from(Alarm)
-                .where(
-                    Alarm.status != "cleared",
-                    or_(Alarm.device_id.in_(site_devices), Alarm.gateway_id.in_(site_gateways)),
-                )
-            )
-        ).scalar_one()
+        open_alarms, shelved_alarms = await _alarm_counts(
+            db, or_(Alarm.device_id.in_(site_devices), Alarm.gateway_id.in_(site_gateways))
+        )
 
     data = SiteOverviewOut(
         server_now=now,
         site=Ref(id=site.id, name=clip_block(site.name)),
         counts=counts,
         open_alarms=open_alarms,
+        shelved_alarms=shelved_alarms,
         worst=worst,
         more=more,
     )
@@ -361,7 +372,7 @@ async def site_overview(
     if open_alarms is None:
         lines.append("Open alarms are not shown: this key lacks the alarms:read scope.")
     else:
-        lines.append(f"{open_alarms} open alarms at this site.")
+        lines.append(f"{open_alarms} open alarms at this site, {shelved_alarms} shelved.")
     if worst:
         lines.append(f"Worst {len(worst)} devices in service, silent first:")
         lines += [_device_line(item) for item in worst]
@@ -460,8 +471,9 @@ async def find_devices(
         _LivenessName | None,
         Field(
             description=(
-                "Only devices in this liveness state: reporting, silent or unknown. "
-                "Needs siteId or zoneId. Leave out for every state."
+                "Only devices in service in this liveness state: reporting, silent or unknown "
+                "(out-of-service devices are not judged). Needs siteId or zoneId. "
+                "Leave out for every state, out-of-service devices included."
             ),
         ),
     ] = None,
@@ -531,7 +543,7 @@ async def find_devices(
         # Liveness is computed, not stored: judge every device in the (site or zone) scope.
         rows = list((await db.execute(match)).all())
         live = await device_liveness(db, match.with_only_columns(Device.id).order_by(None), now)
-        rows = [row for row in rows if live[row[0].id].state == liveness]
+        rows = [row for row in rows if row[0].in_service and live[row[0].id].state == liveness]
         total = len(rows)
         if after is not None:
             rows = [row for row in rows if (row[0].created_at, row[0].id) > tuple(after)]
@@ -602,15 +614,9 @@ async def get_device(
             )
             for r in latest
         ]
-    open_alarms = None
+    open_alarms = shelved_alarms = None
     if "alarms:read" in principal.scopes:
-        open_alarms = (
-            await db.execute(
-                select(func.count())
-                .select_from(Alarm)
-                .where(Alarm.device_id == device.id, Alarm.status != "cleared")
-            )
-        ).scalar_one()
+        open_alarms, shelved_alarms = await _alarm_counts(db, Alarm.device_id == device.id)
 
     data = GetDeviceOut(
         server_now=now,
@@ -618,6 +624,7 @@ async def get_device(
         gateway=GatewayInfo(id=gateway.id, kind=gateway.kind, transport=gateway.transport),
         channels=channels,
         open_alarms=open_alarms,
+        shelved_alarms=shelved_alarms,
         readings=readings,
     )
     lines = [
@@ -647,7 +654,7 @@ async def get_device(
     if open_alarms is None:
         lines.append("Open alarms are not shown: this key lacks the alarms:read scope.")
     else:
-        lines.append(f"{open_alarms} open alarms on this device.")
+        lines.append(f"{open_alarms} open alarms on this device, {shelved_alarms} shelved.")
     return ToolResult(text="\n".join(lines), data=data)
 
 
@@ -681,8 +688,8 @@ TOOLS = (
                 "reporting, silent, unknown or out of service, and which need attention."
             ),
             returns=(
-                "It returns the counts, the number of open alarms when the key may read "
-                "alarms, and the devices in service that are worst off: silent first, longest "
+                "It returns the counts, the numbers of open and shelved alarms when the key may "
+                "read alarms, and the devices in service that are worst off: silent first, longest "
                 "silence first, then unknown, then reporting."
             ),
             cap=f"The worst list holds {WORST_CAP} devices; the rest are counted as more.",
@@ -734,8 +741,8 @@ TOOLS = (
             use="Use this to look closely at one device whose id you already have.",
             returns=(
                 "It returns the device with its type, channels, gateway kind and transport and "
-                "liveness; its latest readings when the key may read telemetry; and its open "
-                "alarm count when the key may read alarms."
+                "liveness; its latest readings when the key may read telemetry; and its open and "
+                "shelved alarm counts when the key may read alarms."
             ),
             cap="It describes exactly one device, so nothing is capped.",
             then="Use the telemetry and alarm tools for history or the alarms themselves.",

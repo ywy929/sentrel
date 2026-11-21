@@ -306,6 +306,30 @@ async def test_find_devices_filters_paging_and_cursor(door: ASGIApp) -> None:
     assert words.endswith("and 4 more")
 
 
+async def test_find_devices_liveness_agrees_with_overview_counts(door: ASGIApp) -> None:
+    w = await _world()
+    silent = await make_device(w.zone, w.probe, "s", "Silent")
+    fresh = await make_device(w.zone, w.probe, "f", "Fresh")
+    never = await make_device(w.zone, w.probe, "n", "Never")
+    retired = await make_device(w.zone, w.probe, "r", "Retired")
+    await _seen(silent, 1000)
+    await _seen(fresh, 5)
+    await _out_of_service(retired)  # never reported: unknown, but out of service
+    key = await _key(w.tenant)
+    result, _ = await _call(door, key, "site_overview", {"siteId": str(w.site.id)})
+    counts = _data(result)["counts"]
+    assert counts["unknown"] == 1 and never.id != retired.id
+    for state in ("reporting", "silent", "unknown"):
+        found, _ = await _call(
+            door, key, "find_devices", {"siteId": str(w.site.id), "liveness": state}
+        )
+        data = _data(found)
+        assert data["total"] == counts[state] == len(data["devices"]), state
+        assert all(d["inService"] for d in data["devices"])
+    everything, _ = await _call(door, key, "find_devices", {"siteId": str(w.site.id)})
+    assert str(retired.id) in {d["id"] for d in _data(everything)["devices"]}
+
+
 async def test_liveness_needs_scope_sentence(door: ASGIApp) -> None:
     w = await _world()
     key = await _key(w.tenant)

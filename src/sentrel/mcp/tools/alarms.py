@@ -1,6 +1,7 @@
 """The alarm tool: what is raised, shelved or cleared, and for how long."""
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -180,13 +181,15 @@ async def list_alarms(
     )
     after = None if cursor is None else cursors.decode(cursor, _CURSOR, (datetime, UUID))
     rows = (await reads.page(db, filters, after, limit))[:limit]
-    by_status = await reads.count_by_status(db, filters)
+    # The counts describe the scope (site, device, severity), whatever state the page lists.
+    scope = replace(filters, statuses=_STATES["active"] + ("cleared",))
+    by_status = await reads.count_by_status(db, scope)
     counts = Counts(
         open=by_status.get("active", 0) + by_status.get("acknowledged", 0),
         shelved=by_status.get("shelved", 0),
         cleared=by_status.get("cleared", 0),
     )
-    total = counts.open + counts.shelved + counts.cleared
+    total = sum(n for status, n in by_status.items() if status in _STATES[state])
 
     more, next_cursor = 0, None
     if rows:
@@ -206,8 +209,9 @@ async def list_alarms(
         next_cursor=next_cursor,
     )
     lines = [
-        f"{len(alarms)} of {total} alarms, as of {stamp(now)}: "
-        f"{counts.open} open, {counts.shelved} shelved, {counts.cleared} cleared."
+        f"{len(alarms)} of {total} {state} alarms, as of {stamp(now)}. "
+        f"In this scope, whatever the state: {counts.open} open, {counts.shelved} shelved, "
+        f"{counts.cleared} cleared."
     ]
     lines += [_line(item) for item in alarms]
     if more:
