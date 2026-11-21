@@ -12,6 +12,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+import pytest
 from sqlalchemy import update
 
 from sentrel import simulator
@@ -36,6 +37,8 @@ from tests.factories import (
     make_user,
     make_zone,
 )
+
+pytestmark = pytest.mark.e2e
 
 API = "/api/v1"
 POLL_TIMEOUT_S = 10

@@ -34,6 +34,7 @@ from sentrel.settings import Settings
 from sentrel.telemetry import partitions
 from sentrel.tenancy.models import Tenant
 from tests.emqx import broker as broker  # noqa: F401  (session fixture, see tests/emqx.py)
+from tests.emqx import unmarked_broker_items
 from tests.factories import make_tenant, make_user
 
 if sys.platform == "win32":  # aiomqtt needs add_reader, which the Proactor loop lacks
@@ -48,6 +49,15 @@ TEST_JWT_SECRET = "test-secret-0123456789-0123456789-0123456789"
 TEST_FORWARDER_SECRET = "test-forwarder-secret-0123456789-abcdef"
 TEST_BROKER_AUTH_SECRET = "test-broker-auth-secret-0123456789-abcd"
 TEST_SCHEDULER_SECRET = "test-scheduler-secret-0123456789-abcde"
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """A test that starts the broker must carry ``e2e`` so the fast pass never starts EMQX."""
+    unmarked = unmarked_broker_items(items)
+    if unmarked:
+        raise pytest.UsageError(
+            "tests using the broker fixture must be marked e2e: " + ", ".join(unmarked)
+        )
 
 
 def _clear_sentrel_env() -> None:

@@ -56,10 +56,24 @@ A platform admin belongs to no tenant. To act inside one (the tenant-scoped rout
 
 Tests run against a real Postgres started by testcontainers, so Docker must be running.
 
+The suite runs in two passes, each in its own pytest process. Tests that start the EMQX
+broker container (with its in-process API and forwarder) carry the `e2e` marker and run
+separately, so one process never holds Postgres, EMQX and the whole suite in memory at once.
+
 ```bash
-uv run pytest
+uv run pytest -m "not e2e"   # fast pass: Postgres only
+uv run pytest -m e2e         # broker end-to-end pass: Postgres and EMQX
+uv run pytest                # both in one process (needs more memory)
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
 ```
+
+The full gate runs the passes one after the other:
+
+```bash
+uv run ruff check . && uv run ruff format --check . && uv run mypy src   && uv run pytest -W error -q -p no:cacheprovider -m "not e2e"   && uv run pytest -W error -q -p no:cacheprovider -m e2e
+```
+
+A collection guard fails the run if a test uses the `broker` fixture without the `e2e` marker.
 
 ## Phase 1 endpoints
 

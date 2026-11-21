@@ -18,4 +18,6 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
       # Tests start their own Postgres through testcontainers; Docker is preinstalled on the runner.
-      - run: uv run pytest -W error
+      - run: uv run pytest -W error -q -p no:cacheprovider -m "not e2e"
+      # The broker end-to-end tests start EMQX; they run in their own process to bound memory.
+      - run: uv run pytest -W error -q -p no:cacheprovider -m e2e

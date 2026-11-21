@@ -33,6 +33,8 @@ from tests.factories import (
     make_zone,
 )
 
+pytestmark = pytest.mark.e2e
+
 POLL_TIMEOUT_S = 10
 REFUSAL_WINDOW_S = 3
 
