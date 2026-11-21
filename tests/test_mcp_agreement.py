@@ -2,7 +2,7 @@
 
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -75,7 +75,29 @@ async def _world() -> World:
                 ],
                 now=w.now,
             )
+    quiet = await make_device(w.zone, kind, "p-three", "Probe Gamma")
+    async with tenant_session(quiet.tenant_id) as db:
+        await ingest_samples(
+            db,
+            device=quiet,
+            samples=[Sample(ts=w.now - timedelta(hours=3), readings={"air.temperature": 7.5})],
+            now=w.now,
+        )
     async with system_session() as s:
+        s.add(
+            Alarm(
+                tenant_id=tenant.id,
+                device_id=quiet.id,
+                rule_key="threshold:air.temperature",
+                kind="threshold",
+                severity="minor",
+                status="cleared",
+                raised_at=w.now - timedelta(hours=3),
+                last_evaluated_at=w.now,
+                cleared_at=w.now - timedelta(hours=2),
+                clear_reason="recovered",
+            )
+        )
         s.add(
             Alarm(
                 tenant_id=tenant.id,
@@ -103,6 +125,16 @@ def _leaves(value: Any) -> Iterator[Any]:
         yield value
 
 
+def _lists(value: Any) -> Iterator[list[Any]]:
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _lists(item)
+    elif isinstance(value, list):
+        yield value
+        for item in value:
+            yield from _lists(item)
+
+
 def _facts(text: str) -> tuple[set[str], set[float]]:
     wholes = set(_WHOLE.findall(text))
     return wholes, {float(n) for n in _NUMBER.findall(_WHOLE.sub(" ", text))}
@@ -112,6 +144,8 @@ def _text_facts_missing(text: str, data: dict[str, Any]) -> list[str]:
     leaves = list(_leaves(data))
     strings = [v for v in leaves if isinstance(v, str)]
     carried = {float(v) for v in leaves if isinstance(v, int | float) and not isinstance(v, bool)}
+    # a list's length is carried by the list itself ("1 of 3 devices")
+    carried |= {float(len(v)) for v in _lists(data)}
     # a digit inside a structured name or text counts as carried, like the name itself
     for s in strings:
         carried |= _facts(s)[1]
@@ -120,41 +154,54 @@ def _text_facts_missing(text: str, data: dict[str, Any]) -> list[str]:
     return missing + [str(n) for n in sorted(numbers - carried)]
 
 
-def _cases(w: World) -> list[tuple[str, dict[str, Any]]]:
-    since = (w.now - timedelta(hours=2)).isoformat()
-    return [
-        ("list_sites", {}),
-        ("site_overview", {"siteId": str(w.site.id)}),
-        ("list_zones", {"siteId": str(w.site.id)}),
-        ("list_zones", {"siteId": str(w.site.id), "limit": 1}),
-        ("find_devices", {}),
-        ("find_devices", {"limit": 1}),
-        ("find_devices", {"siteId": str(w.site.id), "liveness": "silent"}),
-        ("get_device", {"deviceId": str(w.device.id)}),
-        ("latest_readings", {"deviceIds": [str(w.device.id)]}),
-        (
-            "reading_history",
-            {"deviceId": str(w.device.id), "keys": ["air.temperature"], "from": since},
-        ),
-        (
-            "reading_history",
-            {"deviceId": str(w.device.id), "keys": ["air.temperature", "door.open"], "from": since},
-        ),
-        ("list_alarms", {}),
-        ("list_alarms", {"state": "cleared"}),
-    ]
+def _since(w: World) -> str:
+    return (w.now - timedelta(hours=2)).isoformat()
 
 
-@pytest.mark.parametrize("index", range(13))
-async def test_every_tool_text_facts_in_structured(door: ASGIApp, index: int) -> None:
+CASES: list[tuple[str, Callable[[World], dict[str, Any]]]] = [
+    ("list_sites", lambda w: {}),
+    ("site_overview", lambda w: {"siteId": str(w.site.id)}),
+    ("list_zones", lambda w: {"siteId": str(w.site.id)}),
+    ("list_zones", lambda w: {"siteId": str(w.site.id), "limit": 1}),
+    ("find_devices", lambda w: {}),
+    ("find_devices", lambda w: {"limit": 1}),
+    ("find_devices", lambda w: {"siteId": str(w.site.id), "liveness": "silent"}),
+    ("get_device", lambda w: {"deviceId": str(w.device.id)}),
+    ("latest_readings", lambda w: {"deviceIds": [str(w.device.id)]}),
+    (
+        "reading_history",
+        lambda w: {"deviceId": str(w.device.id), "keys": ["air.temperature"], "from": _since(w)},
+    ),
+    (
+        "reading_history",
+        lambda w: {
+            "deviceId": str(w.device.id),
+            "keys": ["air.temperature", "door.open"],
+            "from": _since(w),
+        },
+    ),
+    ("list_alarms", lambda w: {}),
+    ("list_alarms", lambda w: {"state": "cleared"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("tool", "build"), [pytest.param(t, f, id=f"{i}-{t}") for i, (t, f) in enumerate(CASES)]
+)
+async def test_every_tool_text_facts_in_structured(
+    door: ASGIApp, tool: str, build: Callable[[World], dict[str, Any]]
+) -> None:
     w = await _world()
-    tool, arguments = _cases(w)[index]
+    arguments = build(w)
     async with mcp_session(door, w.key) as session:
         result: CallToolResult = await session.call_tool(tool, arguments)
     assert result.isError is False, result.content
-    assert result.structuredContent is not None
+    data = result.structuredContent
+    assert data is not None
+    if arguments.get("liveness") == "silent" or arguments.get("state") == "cleared":
+        assert data["total"] >= 1  # seeded, so these cases are not vacuous
     text = text_of(result)
-    assert _text_facts_missing(text, result.structuredContent) == [], text
+    assert _text_facts_missing(text, data) == [], text
 
 
 def test_agreement_check_catches_an_unbacked_fact() -> None:

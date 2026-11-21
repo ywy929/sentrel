@@ -18,7 +18,8 @@ from mcp.types import Tool as MCPTool
 from pydantic import ValidationError
 
 from sentrel.db.session import tenant_session
-from sentrel.mcp.principal import bound_principal, require_scope
+from sentrel.identity.principal import Principal
+from sentrel.mcp.principal import ScopeDenied, bound_principal, require_scope
 from sentrel.mcp.results import ToolError, ToolResult, clip_line, render
 from sentrel.mcp.tools import ToolSpec, alarms, hierarchy, telemetry
 
@@ -132,45 +133,17 @@ class SentrelMCP(FastMCP[Any]):
         principal = bound_principal()
         spec = self._specs.get(name)
         outcome = "ok"
-        result: ToolResult | ToolError
         try:
-            tool = self._tool_manager.get_tool(name)
-            if spec is None or tool is None:
-                outcome = "tool_error"
-                raise ToolError(
-                    f"There is no tool named {clip_line(name, 60)}; list the tools to see the "
-                    "ones this key can call."
-                )
-            if principal is None or principal.tenant_id is None:
-                outcome = "tool_error"
-                raise ToolError("This call carries no service key; connect with a key.")
-            if spec.scope not in principal.scopes:
-                outcome = "denied"
-            require_scope(principal, spec.scope)
-            outcome = "tool_error"
-            model = tool.fn_metadata.arg_model
             try:
-                parsed = model.model_validate(tool.fn_metadata.pre_parse_json(arguments))
-            except ValidationError as error:
-                raise _invalid_arguments(name, error) from None
-            async with tenant_session(principal.tenant_id) as db:
-                # By parameter name: a camelCase wire name is an alias of the handler's
-                # parameter, and the SDK renames a parameter that shadows a BaseModel
-                # attribute to ``field_<name>``.
-                names = set(inspect.signature(spec.handler).parameters)
-                kwargs = {
-                    (n if n in names else n.removeprefix("field_")): getattr(parsed, n)
-                    for n in type(parsed).model_fields
-                }
-                result = await spec.handler(db, principal, **kwargs)
-            outcome = "ok"
-        except ToolError as error:
-            result = error
+                reply = render(await self._run(spec, name, principal, arguments))
+            except ToolError as error:
+                outcome = "denied" if isinstance(error, ScopeDenied) else "tool_error"
+                reply = render(error)
         except Exception:
             # Never the exception text: the SDK would hand it to the model as the result.
             outcome = "error"
             logger.error("mcp tool failed", exc_info=True, extra={"tool": spec and spec.name})
-            result = ToolError(SERVER_FAULT)
+            reply = render(ToolError(SERVER_FAULT))
         # Only names and ids: never the arguments or the result.
         principal_id = str(principal.id) if principal is not None else None
         tenant_id = str(principal.tenant_id) if principal is not None else None
@@ -191,7 +164,39 @@ class SentrelMCP(FastMCP[Any]):
                 "ms": ms,
             },
         )
-        return render(result)
+        return reply
+
+    async def _run(
+        self,
+        spec: ToolSpec | None,
+        name: str,
+        principal: Principal | None,
+        arguments: dict[str, Any],
+    ) -> ToolResult:
+        tool = self._tool_manager.get_tool(name)
+        if spec is None or tool is None:
+            raise ToolError(
+                f"There is no tool named {clip_line(name, 60)}; list the tools to see the "
+                "ones this key can call."
+            )
+        if principal is None or principal.tenant_id is None:
+            raise ToolError("This call carries no service key; connect with a key.")
+        require_scope(principal, spec.scope)
+        model = tool.fn_metadata.arg_model
+        try:
+            parsed = model.model_validate(tool.fn_metadata.pre_parse_json(arguments))
+        except ValidationError as error:
+            raise _invalid_arguments(name, error) from None
+        async with tenant_session(principal.tenant_id) as db:
+            # By parameter name: a camelCase wire name is an alias of the handler's
+            # parameter, and the SDK renames a parameter that shadows a BaseModel
+            # attribute to ``field_<name>``.
+            names = set(inspect.signature(spec.handler).parameters)
+            kwargs = {
+                (n if n in names else n.removeprefix("field_")): getattr(parsed, n)
+                for n in type(parsed).model_fields
+            }
+            return await spec.handler(db, principal, **kwargs)
 
 
 def build_server() -> SentrelMCP:

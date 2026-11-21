@@ -150,7 +150,9 @@ def test_settings(database: Database) -> Settings:
 @pytest.fixture(scope="session")
 async def app_engine(test_settings: Settings) -> AsyncIterator[AsyncEngine]:
     """App-role engine (subject to RLS). NullPool: no connection outlives the test using it."""
-    engine = create_async_engine(test_settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(
+        test_settings.database_url, poolclass=NullPool, hide_parameters=True
+    )
     yield engine
     await engine.dispose()
 

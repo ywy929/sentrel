@@ -1,6 +1,7 @@
 """MCP isolation: one tenant's key never reaches another tenant's rows through any tool."""
 
 import logging
+import re
 import traceback
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -9,12 +10,15 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 import pytest
+from sqlalchemy import text
 from starlette.types import ASGIApp
 
 from sentrel.alarms.models import Alarm
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.mcp import server as server_module
+from sentrel.mcp.results import ToolResult
 from sentrel.tenancy.models import Tenant
 from tests.factories import (
     make_device,
@@ -43,7 +47,9 @@ async def _world(slug: str, name: str) -> World:
     tenant = await make_tenant(slug)
     w.site = await make_site(tenant, f"{slug}-site", f"{name} Site")
     w.zone = await make_zone(w.site, f"{name} Zone")
-    w.device = await make_device(w.zone, await make_device_type(tenant))
+    w.device = await make_device(
+        w.zone, await make_device_type(tenant), f"{slug}-probe", f"{name} Probe"
+    )
     now = datetime.now(UTC)
     w.alarm = Alarm(
         tenant_id=tenant.id,
@@ -96,18 +102,36 @@ async def test_every_tool_with_other_tenant_ids_reads_not_found(
         missing = await session.call_tool(tool, build(nowhere))
     shown = text_of(foreign) + repr(foreign.structuredContent)
     assert "Bravo" not in shown and str(b.alarm.id) not in shown
-    # the other tenant's id reads exactly as an id that exists nowhere
+    # the other tenant's id reads exactly as an id that exists nowhere, ids aside
     assert foreign.isError == missing.isError
-    if foreign.isError:
-        assert text_of(foreign) == text_of(missing)
-    else:
+    assert _normal(foreign, b) == _normal(missing, nowhere)
+    if not foreign.isError:
         data = foreign.structuredContent or {}
-        assert all(
-            v == [] for v in data.values() if isinstance(v, list) and v is not data.get("notFound")
-        )
         assert data.get("total", 0) == 0
         if tool == "latest_readings":
             assert data["notFound"] == [str(b.device.id)]
+
+
+def _normal(result: Any, ids: Any) -> str:
+    """The reply with the ids it was asked about replaced by a placeholder."""
+    if isinstance(ids, World):
+        ids = Ids(str(ids.site.id), str(ids.zone.id), str(ids.device.id))
+    shown = text_of(result) + repr(result.structuredContent)
+    shown = re.sub(r"\d{4}-\d\d-\d\dT[\d:.+Z-]+", "<time>", shown)
+    for value in ids:
+        shown = shown.replace(value, "<id>")
+    return shown
+
+
+async def test_zone_of_other_tenant_with_own_site_finds_nothing(door: ASGIApp) -> None:
+    a = await _world("alpha", "Alpha")
+    b = await _world("bravo", "Bravo")
+    async with mcp_session(door, a.key) as session:
+        result = await session.call_tool(
+            "find_devices", {"siteId": str(a.site.id), "zoneId": str(b.zone.id)}
+        )
+    assert "Bravo" not in text_of(result) + repr(result.structuredContent)
+    assert result.isError or (result.structuredContent or {})["total"] == 0
 
 
 async def test_counts_and_totals_never_include_other_tenant(door: ASGIApp) -> None:
@@ -127,6 +151,8 @@ async def test_counts_and_totals_never_include_other_tenant(door: ASGIApp) -> No
         assert str(b.device.id) not in repr(result.structuredContent).replace(
             f"'notFound': ['{b.device.id}']", ""
         )
+    counts = (overview.structuredContent or {})["counts"]
+    assert counts["devices"] == 1 and counts["inService"] == 1
     assert (sites.structuredContent or {})["total"] == 1
     assert (devices.structuredContent or {})["total"] == 1
     alarm_data = alarms.structuredContent or {}
@@ -203,3 +229,49 @@ async def test_one_log_line_per_call_without_arguments(
     logged = mcp_log.text
     for argument in (str(a.device.id), str(a.site.id), "SECRETARG", "Alpha"):
         assert argument not in logged
+
+
+async def test_render_failure_is_generic_sentence_and_outcome_error(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, mcp_log: pytest.LogCaptureFixture
+) -> None:
+    a = await _world("alpha", "Alpha")
+    real = server_module.render
+
+    def render(result: Any) -> Any:
+        if isinstance(result, ToolResult):
+            raise ValueError("unserialisable detail")
+        return real(result)
+
+    monkeypatch.setattr(server_module, "render", render)
+    async with mcp_session(door, a.key) as session:
+        result = await session.call_tool("list_sites", {})
+    assert result.isError is True
+    assert text_of(result) == (
+        "Something went wrong on the server; try again or ask an administrator."
+    )
+    [call] = _calls(mcp_log)
+    assert call.outcome == "error"  # type: ignore[attr-defined]
+
+
+async def test_database_error_logs_no_bound_value(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, mcp_log: pytest.LogCaptureFixture
+) -> None:
+    a = await _world("alpha", "Alpha")
+    real = server_module.tenant_session
+
+    @asynccontextmanager
+    async def failing(tenant_id: uuid.UUID) -> AsyncIterator[Any]:
+        async with real(tenant_id) as db:
+            await db.execute(
+                text("select cast(:v as text) from no_such_table"), {"v": "SECRETBOUNDVALUE"}
+            )
+            yield db
+
+    monkeypatch.setattr(server_module, "tenant_session", failing)
+    async with mcp_session(door, a.key) as session:
+        result = await session.call_tool("list_sites", {})
+    assert text_of(result).startswith("Something went wrong")
+    [failure] = [r for r in mcp_log.records if r.levelno == logging.ERROR]
+    assert failure.exc_info is not None
+    assert "SECRETBOUNDVALUE" not in "".join(traceback.format_exception(*failure.exc_info))
+    assert "SECRETBOUNDVALUE" not in mcp_log.text

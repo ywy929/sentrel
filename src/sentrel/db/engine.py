@@ -44,7 +44,7 @@ def get_engine(database_url: str | None = None) -> AsyncEngine:
     database_url = _resolve(database_url)
     engine = _engines.get(database_url)
     if engine is None:
-        engine = create_async_engine(database_url, pool_pre_ping=True)
+        engine = create_async_engine(database_url, pool_pre_ping=True, hide_parameters=True)
         _engines[database_url] = engine
     return engine
 

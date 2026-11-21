@@ -42,9 +42,13 @@ def bound_principal() -> Principal | None:
     return _current.get(None)
 
 
+class ScopeDenied(ToolError):
+    """The key lacks the scope the tool needs."""
+
+
 def require_scope(principal: Principal, scope: str) -> None:
     if scope not in principal.scopes:
-        raise ToolError(
+        raise ScopeDenied(
             f"This key lacks the {scope} scope that this tool needs; ask an administrator "
             "to grant it, or use a tool the key can already call."
         )
