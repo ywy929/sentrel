@@ -186,7 +186,7 @@ def vendor_silence_threshold(threshold: int, pull_interval: int | None) -> int:
 
 
 # The same rule as silence_threshold, in SQL, for the smallest threshold behind a gateway.
-_THRESHOLD_SQL = func.coalesce(
+THRESHOLD_SQL = func.coalesce(
     DeviceType.stale_after_seconds,
     DeviceType.reporting_interval_seconds * INTERVALS_BEFORE_STALE,
 )
@@ -236,7 +236,7 @@ async def sweep_gateway(tenant_id: UUID, gateway_id: UUID, *, now: datetime) -> 
             select(func.max(ReceptionRow.received_at)).where(ReceptionRow.gateway_id == gateway_id)
         )
         threshold = await db.scalar(
-            select(func.min(_THRESHOLD_SQL))
+            select(func.min(THRESHOLD_SQL))
             .select_from(Device)
             .join(DeviceType, DeviceType.id == Device.device_type_id)
             .where(
@@ -504,7 +504,7 @@ async def _targets(
                 .where(
                     Device.deleted_at.is_(None),
                     or_(
-                        _THRESHOLD_SQL.is_not(None),
+                        THRESHOLD_SQL.is_not(None),
                         # No threshold any more, but an open alarm to clear (rule_removed).
                         exists().where(
                             Alarm.device_id == Device.id,

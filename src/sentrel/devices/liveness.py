@@ -8,13 +8,16 @@ the same helpers ``alarms.silence`` uses (``silence_threshold``, ``vendor_silenc
 2. A device out of service is ``unknown`` (the sweep skips it).
 3. A device behind a vendor feed uses the longer vendor threshold; if its feed is down the
    sweep suppresses its silence, so it is ``unknown`` with the reason ``feed_down``.
-4. Otherwise it is ``silent`` when overdue, ``reporting`` when not, and ``unknown`` when it has
+4. A device behind a physical gateway the sweep finds silent (nothing received for the
+   smallest silence threshold among the gateway's live in-service devices) is ``unknown`` with
+   the reason ``gateway_silent``: the sweep suppresses it.
+5. Otherwise it is ``silent`` when overdue, ``reporting`` when not, and ``unknown`` when it has
    never reported.
 
 ``seconds_since`` is reported whenever a last report exists, whatever the state.
 
-Not mirrored: the sweep also suppresses devices behind a silent *physical* gateway, which
-needs the gateway's reception history; here such a device is judged on its own readings.
+Not mirrored: the sweep's "uncertain gateway" branch (a gateway whose own evaluation failed and
+that has an open alarm), which is a transient failure state rather than a reading of the data.
 """
 
 from collections.abc import Collection
@@ -23,10 +26,11 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.silence import (
+    THRESHOLD_SQL,
     feed_down_reason,
     is_stale,
     silence_threshold,
@@ -35,10 +39,13 @@ from sentrel.alarms.silence import (
 from sentrel.catalogue.models import DeviceType
 from sentrel.devices.models import Device, Gateway
 from sentrel.telemetry.models import LatestRow
+from sentrel.telemetry.receptions import ReceptionRow
 from sentrel.vendors.models import VendorIntegration
 
 State = Literal["reporting", "silent", "unknown"]
-Reason = Literal["out_of_service", "no_expected_interval", "never_reported", "feed_down"]
+Reason = Literal[
+    "out_of_service", "no_expected_interval", "never_reported", "feed_down", "gateway_silent"
+]
 
 
 @dataclass(frozen=True)
@@ -49,7 +56,9 @@ class Liveness:
     reason: Reason | None = None
 
 
-def _judge(row: Any, last: datetime | None, now: datetime) -> tuple[State, Reason | None]:
+def _judge(
+    row: Any, last: datetime | None, gateway_silent: bool, now: datetime
+) -> tuple[State, Reason | None]:
     threshold = silence_threshold(
         row.reporting_interval_seconds,
         row.stale_after_seconds,
@@ -61,7 +70,8 @@ def _judge(row: Any, last: datetime | None, now: datetime) -> tuple[State, Reaso
     threshold = vendor_silence_threshold(threshold, row.pull_interval_seconds)
     if row.gateway_kind == "vendor_cloud":
         down = feed_down_reason(
-            integration_live=row.integration_deleted_at is None,
+            # A vendor gateway with no integration row at all is as good as a deleted one.
+            integration_live=row.integration_id is not None and row.integration_deleted_at is None,
             enabled=bool(row.integration_enabled),
             status=row.integration_status or "",
             consecutive_failures=row.consecutive_pull_failures,
@@ -72,17 +82,56 @@ def _judge(row: Any, last: datetime | None, now: datetime) -> tuple[State, Reaso
         )
         if down is not None:
             return "unknown", "feed_down"
+    if gateway_silent:
+        return "unknown", "gateway_silent"
     stale = is_stale(last, threshold, now)
     if stale is None:
         return "unknown", "never_reported"
     return ("silent" if stale else "reporting"), None
 
 
+async def _silent_physical_gateways(
+    db: AsyncSession, gateway_ids: set[UUID], now: datetime
+) -> set[UUID]:
+    """The live physical gateways ``sweep_gateway`` would find silent: the last reception is
+    older than the smallest silence threshold among the gateway's live in-service devices."""
+    if not gateway_ids:
+        return set()
+    heard = {
+        gateway_id: last
+        for gateway_id, last in await db.execute(
+            select(ReceptionRow.gateway_id, func.max(ReceptionRow.received_at))
+            .where(ReceptionRow.gateway_id.in_(gateway_ids))
+            .group_by(ReceptionRow.gateway_id)
+        )
+    }
+    thresholds = (
+        await db.execute(
+            select(Device.gateway_id, func.min(THRESHOLD_SQL))
+            .join(DeviceType, DeviceType.id == Device.device_type_id)
+            .where(
+                Device.gateway_id.in_(gateway_ids),
+                Device.deleted_at.is_(None),
+                Device.in_service.is_(True),
+            )
+            .group_by(Device.gateway_id)
+        )
+    ).all()
+    return {
+        gateway_id
+        for gateway_id, threshold in thresholds
+        if is_stale(heard.get(gateway_id), threshold, now)
+    }
+
+
 async def device_liveness(
-    db: AsyncSession, device_ids: Collection[UUID], now: datetime
+    db: AsyncSession, device_ids: Collection[UUID] | Select[UUID], now: datetime
 ) -> dict[UUID, Liveness]:
-    """The liveness of each of ``device_ids`` at ``now``; ids not found are left out."""
-    if not device_ids:
+    """The liveness of each of ``device_ids`` at ``now``; ids not found are left out.
+
+    ``device_ids`` is a collection or a select of ids (which keeps a large site's ids out of the
+    statement's bind parameters)."""
+    if not isinstance(device_ids, Select) and not device_ids:
         return {}
     last_report = (
         select(LatestRow.device_id, func.max(LatestRow.ts).label("last_report"))
@@ -90,16 +139,19 @@ async def device_liveness(
         .group_by(LatestRow.device_id)
         .subquery()
     )
-    rows = await db.execute(
+    result_rows = await db.execute(
         select(
             Device.id,
             Device.in_service,
+            Device.gateway_id,
             DeviceType.reporting_interval_seconds,
             DeviceType.stale_after_seconds,
             Gateway.kind.label("gateway_kind"),
+            Gateway.deleted_at.label("gateway_deleted_at"),
             Gateway.created_at.label("gateway_created_at"),
             Gateway.last_pull_attempt_at,
             Gateway.consecutive_pull_failures,
+            VendorIntegration.id.label("integration_id"),
             VendorIntegration.deleted_at.label("integration_deleted_at"),
             VendorIntegration.enabled.label("integration_enabled"),
             VendorIntegration.status.label("integration_status"),
@@ -115,10 +167,20 @@ async def device_liveness(
         .outerjoin(last_report, last_report.c.device_id == Device.id)
         .where(Device.id.in_(device_ids))
     )
+    rows = list(result_rows)
+    silent_gateways = await _silent_physical_gateways(
+        db,
+        {
+            r.gateway_id
+            for r in rows
+            if r.gateway_kind == "physical" and r.gateway_deleted_at is None
+        },
+        now,
+    )
     result: dict[UUID, Liveness] = {}
     for row in rows:
         last: datetime | None = row.last_report
-        state, reason = _judge(row, last, now)
+        state, reason = _judge(row, last, row.gateway_id in silent_gateways, now)
         seconds = max(0, int((now - last).total_seconds())) if last is not None else None
         result[row.id] = Liveness(last, seconds, state, reason)
     return result

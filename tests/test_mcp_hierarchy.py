@@ -1,5 +1,6 @@
 """MCP hierarchy and device tools: site_overview, list_zones, find_devices, get_device."""
 
+import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -11,10 +12,11 @@ from starlette.types import ASGIApp
 
 from sentrel.alarms.models import Alarm
 from sentrel.catalogue.models import DeviceType
-from sentrel.db.session import system_session
+from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.telemetry.models import LatestRow
+from sentrel.telemetry.receptions import Reception, record_reception
 from sentrel.tenancy.models import Tenant
 from tests.factories import (
     make_device,
@@ -458,3 +460,42 @@ async def test_tools_listed_by_scope(door: ASGIApp) -> None:
     async with mcp_session(door, await _key(tenant, "mcp:use", "hierarchy:read")) as session:
         names = {t.name for t in (await session.list_tools()).tools}
     assert {"list_sites", "site_overview", "list_zones", "find_devices", "get_device"} <= names
+
+
+async def _heard(gateway: Gateway, seconds_ago: float) -> None:
+    async with tenant_session(gateway.tenant_id) as db:
+        await record_reception(
+            db,
+            tenant_id=gateway.tenant_id,
+            reception=Reception(
+                gateway_id=gateway.id,
+                received_at=datetime.now(UTC) - timedelta(seconds=seconds_ago),
+                message_id=f"m-{uuid.uuid4()}",
+                device_id=None,
+                external_id="dev-1",
+                payload_sha256=hashlib.sha256(b"x").digest(),
+                payload_size=1,
+                outcome="stored",
+            ),
+        )
+
+
+async def test_device_behind_silent_physical_gateway_is_suppressed_like_the_sweep(
+    door: ASGIApp,
+) -> None:
+    w = await _world()
+    quiet = await make_gateway(w.site, "Quiet box", kind="physical")
+    chatty = await make_gateway(w.site, "Chatty box", kind="physical")
+    behind_quiet = await make_device(w.zone, w.probe, "bq", "Behind quiet", quiet)
+    behind_chatty = await make_device(w.zone, w.probe, "bc", "Behind chatty", chatty)
+    for device in (behind_quiet, behind_chatty):
+        await _seen(device, 1000)  # stale by the type's 180s
+    await _heard(quiet, 1000)
+    await _heard(chatty, 5)
+
+    result, _ = await _call(door, await _key(w.tenant), "find_devices", {"siteId": str(w.site.id)})
+    by_id = {d["id"]: d for d in _data(result)["devices"]}
+    silent_one = by_id[str(behind_quiet.id)]
+    assert silent_one["liveness"] == "unknown"
+    assert silent_one["livenessReason"] == "gateway_silent"
+    assert by_id[str(behind_chatty.id)]["liveness"] == "silent"

@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import Field
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import Select, and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.models import Alarm
@@ -220,7 +220,7 @@ class GetDeviceOut(ToolOut):
     readings: list[ReadingItem] | None
 
 
-def _device_rows() -> Any:
+def _device_rows() -> Select[Device, str, Zone, Site]:
     """Live devices with their type, zone and site, newest last (the order cursors follow)."""
     return (
         select(Device, DeviceType.name, Zone, Site)
@@ -263,7 +263,8 @@ def _state_words(item: DeviceItem) -> str:
 
 def _device_line(item: DeviceItem) -> str:
     return (
-        f"- {clip_line(item.name)} [{item.external_id}] id {item.id}: {_state_words(item)}; "
+        f"- {clip_line(item.name)} [{clip_line(item.external_id)}] id {item.id}: "
+        f"{_state_words(item)}; "
         f"type {clip_line(item.type)}, zone {clip_line(item.zone.name)}, "
         f"site {clip_line(item.site.name)}" + ("" if item.in_service else ", out of service")
     )
@@ -298,8 +299,9 @@ async def site_overview(
 ) -> ToolResult:
     now = server_now()
     site = await _live_site(db, site_id)
-    rows = (await db.execute(_device_rows().where(Zone.site_id == site.id))).all()
-    live = await device_liveness(db, [row[0].id for row in rows], now)
+    in_site = _device_rows().where(Zone.site_id == site.id)
+    rows = (await db.execute(in_site)).all()
+    live = await device_liveness(db, in_site.with_only_columns(Device.id).order_by(None), now)
     items = [_item(row, live[row[0].id]) for row in rows]
 
     in_service = [i for i in items if i.in_service]
@@ -321,9 +323,15 @@ async def site_overview(
         site_devices = (
             select(Device.id)
             .join(Zone, and_(Zone.tenant_id == Device.tenant_id, Zone.id == Device.zone_id))
-            .where(Zone.site_id == site.id, Device.deleted_at.is_(None))
+            .where(
+                Zone.site_id == site.id,
+                Zone.deleted_at.is_(None),
+                Device.deleted_at.is_(None),
+            )
         )
-        site_gateways = select(Gateway.id).where(Gateway.site_id == site.id)
+        site_gateways = select(Gateway.id).where(
+            Gateway.site_id == site.id, Gateway.deleted_at.is_(None)
+        )
         open_alarms = (
             await db.execute(
                 select(func.count())
@@ -344,7 +352,7 @@ async def site_overview(
         more=more,
     )
     lines = [
-        f"Site {clip_line(site.name)} [{site.slug}] id {site.id}, as of {stamp(now)}.",
+        f"Site {clip_line(site.name)} [{clip_line(site.slug)}] id {site.id}, as of {stamp(now)}.",
         f"{counts.devices} devices: {counts.in_service} in service, "
         f"{counts.out_of_service} out of service. "
         f"Of those in service: {counts.reporting} reporting, {counts.silent} silent, "
@@ -503,31 +511,46 @@ async def find_devices(
         match = match.where(Zone.id == zone_id)
     if name_contains is not None:
         match = match.where(Device.name.icontains(name_contains, autoescape=True))
-    rows = list((await db.execute(match)).all())
+    position = tuple_(Device.created_at, Device.id)
     live: dict[UUID, Liveness] = {}
-    if liveness is not None:
-        live = await device_liveness(db, [row[0].id for row in rows], now)
+    if liveness is None:
+        # Paged in SQL: only the page's rows are read.
+        counted = select(func.count()).select_from(match.order_by(None).subquery())
+        total = (await db.execute(counted)).scalar_one()
+        paged = match if after is None else match.where(position > tuple_(*after))
+        fetched = (await db.execute(paged.limit(limit + 1))).all()
+        page = fetched[:limit]
+        more = 0
+        if len(fetched) > limit:
+            last = page[-1][0]
+            beyond = match.where(position > tuple_(last.created_at, last.id))
+            more = (
+                await db.execute(select(func.count()).select_from(beyond.order_by(None).subquery()))
+            ).scalar_one()
+    else:
+        # Liveness is computed, not stored: judge every device in the (site or zone) scope.
+        rows = list((await db.execute(match)).all())
+        live = await device_liveness(db, match.with_only_columns(Device.id).order_by(None), now)
         rows = [row for row in rows if live[row[0].id].state == liveness]
-    total = len(rows)
-    if after is not None:
-        rows = [row for row in rows if (row[0].created_at, row[0].id) > tuple(after)]
-    page, rest = rows[:limit], rows[limit:]
-    missing = [row[0].id for row in page if row[0].id not in live]
-    live.update(await device_liveness(db, missing, now))
+        total = len(rows)
+        if after is not None:
+            rows = [row for row in rows if (row[0].created_at, row[0].id) > tuple(after)]
+        page, more = rows[:limit], max(0, len(rows) - limit)
+    live.update(await device_liveness(db, [r[0].id for r in page if r[0].id not in live], now))
     devices = [_item(row, live[row[0].id]) for row in page]
 
     next_cursor = None
-    if rest:
+    if more:
         last = page[-1][0]
         next_cursor = cursors.encode(_DEVICES, last.created_at, last.id)
     data = FindDevicesOut(
-        server_now=now, devices=devices, total=total, more=len(rest), next_cursor=next_cursor
+        server_now=now, devices=devices, total=total, more=more, next_cursor=next_cursor
     )
     lines = [f"{len(devices)} of {total} devices, as of {stamp(now)}."]
     lines += [_device_line(item) for item in devices]
-    if rest:
+    if more:
         lines.append("Pass nextCursor back as cursor for the rest.")
-    return ToolResult(text=and_more(lines, len(rest)), data=data)
+    return ToolResult(text=and_more(lines, more), data=data)
 
 
 async def get_device(
@@ -598,7 +621,8 @@ async def get_device(
         readings=readings,
     )
     lines = [
-        f"Device {clip_line(item.name)} [{item.external_id}] id {item.id}, as of {stamp(now)}.",
+        f"Device {clip_line(item.name)} [{clip_line(item.external_id)}] id {item.id}, "
+        f"as of {stamp(now)}.",
         f"Type {clip_line(item.type)}; zone {clip_line(item.zone.name)} id {item.zone.id}; "
         f"site {clip_line(item.site.name)} id {item.site.id}; "
         + ("in service." if item.in_service else "out of service."),
@@ -663,8 +687,8 @@ TOOLS = (
             ),
             cap=f"The worst list holds {WORST_CAP} devices; the rest are counted as more.",
             then=(
-                "Pass a device's id to get_device, or call find_devices with the site's id and "
-                "a liveness to list every device in one state."
+                "The full list is find_devices with the site's id and a liveness filter. "
+                "Pass a device's id to get_device for one device."
             ),
         ),
         output=SiteOverviewOut,
