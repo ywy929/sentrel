@@ -183,3 +183,25 @@ def test_validate_registered_snapshot_shapes() -> None:
         with pytest.raises(EventInvalid) as caught:
             validate_registered("snapshot", body, tenant_id=tenant_id, device_id=device_id)
         assert caught.value.field == field
+
+
+def test_event_id_golden_vector() -> None:
+    """Pins the derivation: a change here would re-key every stored event."""
+    ts = datetime(2026, 11, 21, 12, 0, 0, 123456, tzinfo=UTC)
+    got = event_id(
+        uuid.UUID("11111111-2222-3333-4444-555555555555"), "door", ts, {"b": 1, "a": "é"}
+    )
+    assert str(got) == "502dacb2-f25c-50c8-b45a-10892781355a"
+
+
+async def test_out_of_range_ts_rejected_strict_dropped_nonstrict(
+    owner_conn: AsyncConnection,
+) -> None:
+    tenant, device, site_id = await _device()
+    extreme = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14)))
+    events = [EventIn("door", extreme, {}), EventIn("door", NOW, {})]
+    with pytest.raises(StrictEventInvalid) as caught:
+        await _ingest(tenant, device, site_id, events, strict=True)
+    assert (caught.value.index, caught.value.field) == (0, "ts")
+    counts = await _ingest(tenant, device, site_id, events)
+    assert (counts.inserted, counts.ignored, counts.dropped) == (1, 0, 1)

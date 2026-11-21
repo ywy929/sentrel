@@ -102,7 +102,9 @@ controller"), one physical gateway per site (`gw-<site-slug>`), and per zone a r
 
 Same conventions as phase 1. Gateways, devices and device types use `hierarchy:read` /
 `hierarchy:write`; telemetry uses `telemetry:read` (every role and service key) and
-`telemetry:write` (service keys only; no user role has it).
+`telemetry:write` (service keys only; no user role has it). Service keys alone also hold
+`events:write` (push events) and `blobs:write` (mint upload URLs); events are read with
+`telemetry:read`.
 
 | Method | Path | Scope |
 | --- | --- | --- |

@@ -199,23 +199,49 @@ async def test_events_list_filters_and_unknown_filter_404(client: httpx.AsyncCli
     assert r.status_code == 422
 
 
-async def test_events_list_is_newest_first_and_paginated(client: httpx.AsyncClient) -> None:
+async def test_events_list_orders_by_ts_across_batches_and_pages(
+    client: httpx.AsyncClient,
+) -> None:
     _, _, device, headers = await _setup()
-    for n in range(3):
-        r = await client.post(_url(device), json={"events": [_event(n=n)]}, headers=headers)
+    base = datetime.now(UTC) - timedelta(hours=2)
+
+    def at(minutes: int) -> str:
+        return (base + timedelta(minutes=minutes)).isoformat()
+
+    # One batch out of order, a later batch (a backfill) carrying older and newer instants.
+    for batch in ([5, 1, 9, 3], [0, 7, 7, 2]):
+        events = [_event(ts=at(m), m=m, i=i) for i, m in enumerate(batch)]
+        r = await client.post(_url(device), json={"events": events}, headers=headers)
         assert r.status_code == 200
-    seen: list[int] = []
-    cursor: str | None = None
-    while True:
-        params: dict[str, Any] = {"limit": 2}
-        if cursor:
-            params["cursor"] = cursor
-        page = (await client.get(f"{API}/events", params=params, headers=headers)).json()
-        seen += [e["body"]["n"] for e in page["items"]]
-        cursor = page["nextCursor"]
-        if cursor is None:
-            break
-    assert seen == [2, 1, 0]
+    expected = [9, 7, 7, 5, 3, 2, 1, 0]
+    for limit in (3, 50):
+        seen: list[int] = []
+        ids: list[str] = []
+        cursor: str | None = None
+        while True:
+            params: dict[str, Any] = {"limit": limit}
+            if cursor:
+                params["cursor"] = cursor
+            page = (await client.get(f"{API}/events", params=params, headers=headers)).json()
+            seen += [e["body"]["m"] for e in page["items"]]
+            ids += [e["id"] for e in page["items"]]
+            cursor = page["nextCursor"]
+            if cursor is None:
+                break
+        assert seen == expected
+        assert len(set(ids)) == 8
+    bad = await client.get(f"{API}/events", params={"cursor": "bm9wZQ=="}, headers=headers)
+    assert bad.status_code == 400
+
+
+async def test_out_of_range_ts_is_422(client: httpx.AsyncClient) -> None:
+    _, _, device, headers = await _setup()
+    extreme = "0001-01-01T00:00:00+14:00"
+    r = await client.post(
+        _url(device), json={"events": [_event(), _event(ts=extreme)]}, headers=headers
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["details"]["errors"][0]["loc"] == ["body", "events.1.ts"]
 
 
 async def test_read_needs_telemetry_read(client: httpx.AsyncClient) -> None:

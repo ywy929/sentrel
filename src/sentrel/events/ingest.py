@@ -53,7 +53,11 @@ class EventCounts:
 
 
 def canonical_json(body: dict[str, Any]) -> str:
-    """Sorted keys, no whitespace, no ASCII escaping. ``ValueError`` for NaN or infinity."""
+    """Sorted keys, no whitespace, no ASCII escaping. ``ValueError`` for NaN or infinity.
+
+    Numbers keep their JSON spelling (``1`` and ``1.0`` differ), so every lane must pass the
+    parsed JSON unchanged.
+    """
     return json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )
@@ -87,6 +91,10 @@ def _check(event: EventIn, tenant_id: UUID, device_id: UUID) -> None:
         raise EventInvalid("type", "Must match ^[a-z][a-z0-9_.-]{0,63}$")
     if event.ts.tzinfo is None:
         raise EventInvalid("ts", "Must include a time zone")
+    try:
+        event.ts.astimezone(UTC)
+    except OverflowError:
+        raise EventInvalid("ts", "The time is out of range") from None
     try:
         # Encoding fails on an unpaired surrogate; Postgres jsonb refuses NUL anywhere.
         encoded = canonical_json(event.body).encode("utf-8")

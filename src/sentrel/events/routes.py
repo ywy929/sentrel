@@ -6,9 +6,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
-from sentrel.cursors import utc_instant
+from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.routes_devices import load_device
 from sentrel.errors import NotFound, body_error
 from sentrel.events.ingest import TYPE_PATTERN, EventIn, StrictEventInvalid, ingest_events
@@ -16,7 +16,7 @@ from sentrel.events.models import Event
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
-from sentrel.pagination import PageQuery, paginate
+from sentrel.pagination import PageQuery
 from sentrel.schemas import CamelModel, Page
 
 router = APIRouter(tags=["events"])
@@ -118,7 +118,25 @@ async def list_events(
         stmt = stmt.where(Event.ts >= utc_instant(from_))
     if to is not None:
         stmt = stmt.where(Event.ts < utc_instant(to))
-    rows, next_cursor = await paginate(db, stmt, Event, params, newest_first=True)
+    # Newest first by event time; the cursor is the last row's ``ts|id``.
+    if params.cursor is not None:
+        try:
+            stamp, sep, ident = decode_cursor(params.cursor).partition("|")
+            if not sep:
+                raise ValueError("no separator")
+            moment = datetime.fromisoformat(stamp)
+            if moment.tzinfo is None:
+                raise ValueError("naive timestamp")
+            after = tuple_(utc_instant(moment), UUID(ident))
+        except (ValueError, OverflowError):
+            raise invalid_cursor() from None
+        stmt = stmt.where(tuple_(Event.ts, Event.id) < after)
+    stmt = stmt.order_by(Event.ts.desc(), Event.id.desc()).limit(params.limit + 1)
+    rows = list((await db.scalars(stmt)).all())
+    next_cursor = None
+    if len(rows) > params.limit:
+        rows = rows[: params.limit]
+        next_cursor = encode_cursor(f"{rows[-1].ts.isoformat()}|{rows[-1].id}")
     return Page[EventOut](items=[_out(e) for e in rows], next_cursor=next_cursor)
 
 

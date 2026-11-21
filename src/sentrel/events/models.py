@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, synonym
+from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base
 
@@ -14,8 +14,7 @@ from sentrel.db.base import Base
 class Event(Base):
     """One event from one device. ``id`` is derived from the content (see ``ingest.event_id``).
 
-    ``site_id`` is the device's site when the event arrived. ``created_at`` is the same column
-    as ``received_at``: the shared pager orders and pages on that name.
+    ``site_id`` is the device's site when the event arrived.
     """
 
     __tablename__ = "events"
@@ -34,7 +33,6 @@ class Event(Base):
     body: Mapped[dict[str, Any]] = mapped_column(JSONB)
     source: Mapped[str] = mapped_column(Text)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    created_at = synonym("received_at")
 
 
 Index("ix_events_tenant_id_device_id_ts", Event.tenant_id, Event.device_id, Event.ts.desc())
