@@ -27,6 +27,8 @@ snapshots). The first site of the first demo tenant has one camera, ``<site-slug
 first zone, reporting for itself, and a service key ``demo-camera`` holding ``blobs:write`` and
 ``events:write``. The key is created once and handed back only then (the database keeps just its
 hash); a later run finds it and says so. ``simulator_config`` gives the camera ``snapshotEvery``.
+The same tenant gets a read-only key ``demo-mcp`` (``mcp:use``, ``hierarchy:read``,
+``telemetry:read``, ``alarms:read``) for MCP clients, handled the same way.
 
 Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
 ``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, one
@@ -118,6 +120,9 @@ DEVICE_TYPES: dict[str, list[dict[str, object]]] = {
 CAMERA_TYPE = "Door camera"
 SERVICE_KEY_NAME = "demo-camera"
 SERVICE_KEY_SCOPES = ["blobs:write", "events:write"]
+# The demo MCP key (same tenant): read-only, for a client of the MCP server.
+MCP_KEY_NAME = "demo-mcp"
+MCP_KEY_SCOPES = ["mcp:use", "hierarchy:read", "telemetry:read", "alarms:read"]
 SNAPSHOT_EVERY: dict[str, int] = {CAMERA_TYPE: 3}
 
 # device type name -> decoder; types not listed use passthrough
@@ -210,6 +215,7 @@ class SeedSummary:
     sign_ins: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     service_key: str | None = None  # the demo key's plaintext, only on the run that created it
+    mcp_service_key: str | None = None  # the same for the demo MCP key
 
 
 async def _get_or_create_user(
@@ -441,36 +447,38 @@ async def _ensure_device(
     summary.created["devices"] += 1
 
 
-async def _ensure_service_key(session: AsyncSession, summary: SeedSummary, tenant: Tenant) -> None:
-    """The tenant's demo service key, by name. Its plaintext goes into ``summary`` only when
-    created: nothing recoverable is stored."""
+async def _ensure_service_key(
+    session: AsyncSession, summary: SeedSummary, tenant: Tenant, name: str, scopes: list[str]
+) -> str | None:
+    """The tenant's service key ``name``. Returns its plaintext only when created: nothing
+    recoverable is stored."""
     exists = (
         await session.scalars(
             select(ServicePrincipal.id).where(
                 ServicePrincipal.tenant_id == tenant.id,
-                ServicePrincipal.name == SERVICE_KEY_NAME,
+                ServicePrincipal.name == name,
             )
         )
     ).first()
     if exists is not None:
         summary.notes.append(
-            f"service key '{SERVICE_KEY_NAME}' of {tenant.slug} already exists "
+            f"service key '{name}' of {tenant.slug} already exists "
             "(its value was shown when it was created)"
         )
-        return
+        return None
     key, prefix, key_hash = generate_key()
     session.add(
         ServicePrincipal(
             tenant_id=tenant.id,
-            name=SERVICE_KEY_NAME,
+            name=name,
             key_prefix=prefix,
             key_hash=key_hash,
-            scopes=SERVICE_KEY_SCOPES,
+            scopes=scopes,
         )
     )
     await session.flush()
-    summary.service_key = key
     summary.created["service_keys"] += 1
+    return key
 
 
 async def _arm_site(session: AsyncSession, summary: SeedSummary, site: Site, admin: User) -> None:
@@ -629,7 +637,12 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     f"{site_name} door camera",
                     None,
                 )
-                await _ensure_service_key(session, summary, tenant)
+                summary.service_key = await _ensure_service_key(
+                    session, summary, tenant, SERVICE_KEY_NAME, SERVICE_KEY_SCOPES
+                )
+                summary.mcp_service_key = await _ensure_service_key(
+                    session, summary, tenant, MCP_KEY_NAME, MCP_KEY_SCOPES
+                )
                 await _ensure_schedule(
                     session, summary, tenant, site_zones[0], types[PROFILE_DEVICE_TYPE]
                 )

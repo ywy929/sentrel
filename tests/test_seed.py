@@ -664,7 +664,10 @@ async def test_seed_blobs_events_idempotent(
     assert [(d["deviceId"], d["snapshotEvery"]) for d in simulated] == [(str(cameras[0].id), 3)]
 
     # One service key, holding exactly the two write scopes, printed once.
-    keys = await rows("select name, scopes, key_hash, revoked_at from service_principals")
+    keys = await rows(
+        "select name, scopes, key_hash, revoked_at from service_principals "
+        "where name = 'demo-camera'"
+    )
     assert [(k.name, sorted(k.scopes), k.revoked_at) for k in keys] == [
         ("demo-camera", ["blobs:write", "events:write"], None)
     ]
@@ -687,3 +690,35 @@ async def test_seed_blobs_events_idempotent(
         "keys": await rows("select id, key_hash from service_principals"),
     }
     assert after == before
+
+
+async def test_seed_mcp_key_idempotent_printed_once(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    first = await cli_runner.invoke(["seed"])
+    assert first.exit_code == 0, first.output
+
+    async def keys() -> list[Any]:
+        sql = (
+            "select p.id, p.name, p.scopes, p.key_hash, p.revoked_at, t.slug "
+            "from service_principals p join tenants t on t.id = p.tenant_id "
+            "where p.name = 'demo-mcp'"
+        )
+        return list((await owner_conn.execute(text(sql))).all())
+
+    (key,) = await keys()
+    assert key.slug == "northwind-cold"
+    assert sorted(key.scopes) == ["alarms:read", "hierarchy:read", "mcp:use", "telemetry:read"]
+    assert key.revoked_at is None
+    printed = re.findall(r"export SENTREL_MCP_SERVICE_KEY=(sk_\S+)", first.output)
+    assert len(printed) == 1
+    assert key_matches(printed[0], key.key_hash)
+
+    second = await cli_runner.invoke(["seed"])
+    assert second.exit_code == 0, second.output
+    assert "SENTREL_MCP_SERVICE_KEY" not in second.output
+    assert "service key 'demo-mcp' of northwind-cold already exists" in second.output
+    assert await keys() == [key]

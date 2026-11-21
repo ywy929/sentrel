@@ -149,7 +149,7 @@ def _write_private(path: Path, text: str) -> None:
 
 async def _seed(
     password: str, simulator_path: Path | None
-) -> tuple[dict[str, int], list[str], int, list[str], str | None]:
+) -> tuple[dict[str, int], list[str], int, list[str], str | None, str | None]:
     settings = Settings()
     db_engine.configure(settings.database_url)
     gateways = 0
@@ -163,7 +163,14 @@ async def _seed(
                 _write_private(simulator_path, json.dumps(config, indent=2) + "\n")
     finally:
         await db_engine.dispose_engines()
-    return summary.created, summary.sign_ins, gateways, summary.notes, summary.service_key
+    return (
+        summary.created,
+        summary.sign_ins,
+        gateways,
+        summary.notes,
+        summary.service_key,
+        summary.mcp_service_key,
+    )
 
 
 def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
@@ -227,7 +234,7 @@ def seed(
         validate_new_password(password)
     except AppError as exc:
         raise _fail(exc.message) from None
-    created, sign_ins, gateways, notes, service_key = asyncio.run(
+    created, sign_ins, gateways, notes, service_key, mcp_key = asyncio.run(
         _seed(password, simulator_config_path)
     )
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
@@ -246,6 +253,9 @@ def seed(
             "Demo service key (shown only now); run this in the shell that starts the simulator:"
         )
         typer.echo(f"  export SENTREL_SIMULATOR_SERVICE_KEY={service_key}")
+    if mcp_key is not None:
+        typer.echo("Demo MCP key (shown only now); run this in the shell that starts the client:")
+        typer.echo(f"  export SENTREL_MCP_SERVICE_KEY={mcp_key}")
     if fakevendor_config_dir is not None:
         _write_fakevendor_configs(fakevendor_config_dir, show_secrets)
 
