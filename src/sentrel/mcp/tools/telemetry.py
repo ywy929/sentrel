@@ -19,11 +19,13 @@ from sentrel.mcp.results import (
 from sentrel.mcp.tools import ToolOut, ToolSpec, describe
 from sentrel.schemas import CamelModel
 from sentrel.telemetry import reads
-from sentrel.telemetry.reads import ReadError
+from sentrel.telemetry.reads import MAX_RANGE, ReadError
 from sentrel.telemetry.values import Value
 
 MAX_DEVICES = 50
 MAX_KEYS = 5
+MAX_KEY_LENGTH = 65  # the longest channel key the catalogue allows
+WINDOW_DAYS = MAX_RANGE.days
 SAMPLE_CAP = 500
 
 
@@ -62,7 +64,7 @@ class Series(CamelModel):
 
 class ReadingHistoryOut(ToolOut):
     device_id: UUID
-    from_: datetime
+    from_: datetime = Field(alias="from")
     to: datetime
     series: list[Series]
     truncated_keys: list[str]
@@ -73,7 +75,9 @@ def _shown(value: Value | None) -> Value | None:
 
 
 def _text(value: Value | None) -> str:
-    return "none" if value is None else clip_line(str(value))
+    if value is None:
+        return "none"
+    return str(value).lower() if isinstance(value, bool) else clip_line(str(value))
 
 
 async def latest_readings(
@@ -164,7 +168,7 @@ async def reading_history(
         ),
     ],
     keys: Annotated[
-        list[str],
+        list[Annotated[str, Field(max_length=MAX_KEY_LENGTH)]],
         Field(
             min_length=1,
             max_length=MAX_KEYS,
@@ -189,7 +193,7 @@ async def reading_history(
         Field(
             description=(
                 "End of the window (exclusive), ISO 8601 with a UTC offset. Leave it out for "
-                "now. The window may not exceed 31 days."
+                f"now. The window may not exceed {WINDOW_DAYS} days."
             ),
         ),
     ] = None,
@@ -197,6 +201,7 @@ async def reading_history(
     now = server_now()
     start = _bound("from", from_)
     end = None if to is None else _bound("to", to)
+    end = now if end is None else end
     series: list[Series] = []
     for key in dict.fromkeys(keys):
         try:
@@ -220,17 +225,16 @@ async def reading_history(
             )
         )
     truncated = [s.key for s in series if s.truncated]
-    window_end = now if end is None else end
     data = ReadingHistoryOut(
         server_now=now,
         device_id=device_id,
         from_=start,
-        to=window_end,
+        to=end,
         series=series,
         truncated_keys=truncated,
     )
     lines = [
-        f"History of device {device_id} from {stamp(start)} to {stamp(window_end)}, "
+        f"History of device {device_id} from {stamp(start)} to {stamp(end)}, "
         f"as of {stamp(now)}. The samples are in the structured content; summary per key:"
     ]
     for s in series:
@@ -242,8 +246,9 @@ async def reading_history(
         lines.append(line)
     if truncated:
         lines.append(
-            f"Cut at {SAMPLE_CAP} samples: {', '.join(truncated)}. Shorten the window "
-            "(a later from, or an earlier to) to see the rest."
+            f"Cut at {SAMPLE_CAP} samples: {', '.join(truncated)}. "
+            f"The samples shown are the OLDEST {SAMPLE_CAP}; shorten the window "
+            "(an earlier to, or a later from) to see the rest."
         )
     return ToolResult(text="\n".join(lines), data=data)
 
@@ -280,7 +285,8 @@ TOOLS = (
             ),
             cap=(
                 f"It holds {SAMPLE_CAP} samples per key, at most {MAX_KEYS} keys, and a window "
-                "of at most 31 days; keys cut at the cap are named, so shorten the window."
+                f"of at most {WINDOW_DAYS} days; keys cut "
+                "at the cap are named, so shorten the window."
             ),
             then="Use get_device to find a device's channel keys.",
         ),

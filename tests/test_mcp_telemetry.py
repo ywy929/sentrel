@@ -81,6 +81,7 @@ async def test_latest_readings_age_seconds(door: ASGIApp) -> None:
     assert 90 <= temp["ageSeconds"] < 120
     assert by_key["door.open"]["value"] is True
     text = text_of(result)
+    assert "door.open = true" in text and "True" not in text
     assert str(device.id) in text and "air.temperature" in text and "4.5" in text
     assert data["notFound"] == []
 
@@ -127,6 +128,12 @@ async def test_history_window_validation_sentences(door: ASGIApp) -> None:
     assert "UTC offset" in naive_to and "to" in naive_to
     garbage = await fail(**{"from": "yesterday"})
     assert "ISO 8601" in garbage
+    out_of_range = await fail(**{"from": "0001-01-01T00:00:00+14:00"})
+    assert "out of range" in out_of_range
+    long_key = await _call(
+        door, key, "reading_history", {**base, "keys": ["k" * 5000], "from": _iso(now)}
+    )
+    assert long_key.isError is True and "keys" in text_of(long_key)
     unknown_key = await _call(
         door,
         key,
@@ -163,6 +170,32 @@ async def test_history_returns_samples_per_key(door: ASGIApp) -> None:
     assert [p["value"] for p in series["door.open"]["samples"]] == [True, False, True]
     assert data["truncatedKeys"] == []
     assert "air.temperature" in text_of(result)
+    assert datetime.fromisoformat(data["from"]) == start - timedelta(minutes=1)
+    assert "from_" not in data
+    assert datetime.fromisoformat(data["to"]) == datetime.fromisoformat(data["serverNow"])
+    assert all(
+        datetime.fromisoformat(p["ts"]) < datetime.fromisoformat(data["to"])
+        for s in data["series"]
+        for p in s["samples"]
+    )
+
+
+async def test_history_accepts_z_and_fractional_seconds(door: ASGIApp) -> None:
+    _, device, key = await _setup()
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    await _ingest(device, [(start + timedelta(minutes=1), {"door.open": True})])
+    begin = (start - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.250Z")
+    finish = (start + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.5+00:00")
+    result = await _call(
+        door,
+        key,
+        "reading_history",
+        {"deviceId": str(device.id), "keys": ["door.open"], "from": begin, "to": finish},
+    )
+    data = _data(result)
+    assert [p["value"] for p in data["series"][0]["samples"]] == [True]
+    assert datetime.fromisoformat(data["from"]) == datetime.fromisoformat(begin)
+    assert datetime.fromisoformat(data["to"]) == datetime.fromisoformat(finish)
 
 
 async def test_history_truncation_named(door: ASGIApp) -> None:
@@ -189,7 +222,10 @@ async def test_history_truncation_named(door: ASGIApp) -> None:
     assert series["air.temperature"]["samples"][0]["value"] == 0.0
     assert data["truncatedKeys"] == ["air.temperature"]
     text = text_of(result)
-    assert "air.temperature" in text and "shorten" in text.lower()
+    assert "air.temperature" in text and "shorten" in text.lower() and "OLDEST 500" in text
+    temp = series["air.temperature"]
+    assert temp["count"] == 500 and temp["min"] == 0.0 and temp["max"] == 499.0
+    assert "air.temperature: 500 samples" in text and "min 0.0, max 499.0" in text
 
 
 async def test_history_cross_tenant_device_not_found(door: ASGIApp) -> None:
