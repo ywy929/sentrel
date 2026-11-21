@@ -11,10 +11,9 @@ import contextlib
 import logging
 import socket
 import time
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import aiomqtt
 import pytest
@@ -100,15 +99,6 @@ async def _wait_until_broker_admits_forwarder(broker: Broker, container: DockerC
             last = exc
             await asyncio.sleep(1)
     raise RuntimeError(f"EMQX never admitted the forwarder ({last!r}); log:\n{_logs(container)}")
-
-
-def unmarked_broker_items(items: Iterable[Any]) -> list[str]:
-    """Node ids of collected tests that use the ``broker`` fixture without the ``e2e`` marker."""
-    return [
-        item.nodeid
-        for item in items
-        if "broker" in item.fixturenames and item.get_closest_marker("e2e") is None
-    ]
 
 
 @pytest.fixture(scope="session")
