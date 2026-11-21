@@ -185,8 +185,9 @@ async def load_integration(
 ) -> VendorIntegration:
     """The live integration with this id in the caller's tenant, or NotFound (RLS hides others).
 
-    ``lock="share"`` is for creating a gateway on it; ``lock="update"`` for deleting it. The
-    two conflict, so a gateway is never created on an integration being deleted.
+    ``lock="share"`` is for creating a gateway on it; ``lock="update"`` for changing or
+    deleting it. The two conflict, so a gateway is never created on an integration being
+    deleted.
     """
     stmt = select(VendorIntegration).where(
         VendorIntegration.id == integration_id, VendorIntegration.deleted_at.is_(None)
@@ -253,8 +254,14 @@ async def get_integration(
 async def update_integration(
     integration_id: UUID, body: IntegrationUpdate, principal: ManageIntegrations, db: TenantDb
 ) -> IntegrationOut:
-    """Any PATCH also puts a stopped (``auth_failed``) integration back to ``ok``."""
-    row = await load_integration(db, integration_id)
+    """Any PATCH also puts a stopped (``auth_failed``) integration back to ``ok``.
+
+    The row is read ``FOR UPDATE``: a pull's auth-failure ``UPDATE`` either commits before the
+    read (and is then reset here) or waits for this commit. Unlocked, it could commit between
+    the read and the flush, and an unchanged ``status`` would be left out of the ``UPDATE``.
+    No gateway row is touched, so no lock cycle with a pull.
+    """
+    row = await load_integration(db, integration_id, lock="update")
     for field in body.model_fields_set:
         setattr(row, field, getattr(body, field))
     row.status = "ok"

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from collections.abc import Iterator, Sequence
@@ -9,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from sentrel.db.session import tenant_session
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors.base import REGISTRY, Capabilities, Snapshot, VendorAdapter, register
 from tests.conftest import auth_headers
@@ -223,6 +225,51 @@ async def test_patch_resets_auth_status(
     assert (got["status"], got["consecutiveAuthFailures"]) == ("auth_failed", 3)
     patched = (await client.patch(url, json={"enabled": True}, headers=h)).json()
     assert (patched["status"], patched["consecutiveAuthFailures"]) == ("ok", 0)
+
+
+async def test_patch_locks_the_integration_row(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    """PATCH reads the integration FOR UPDATE, so a pull's auth-failure UPDATE cannot commit
+    between its read and its write and leave the row ``auth_failed`` with a count of 0.
+
+    The proof is a holder of FOR KEY SHARE on the row: it conflicts with FOR UPDATE, but not
+    with a plain read nor with the PATCH's own (non-key) UPDATE, so PATCH waits for it only if
+    it takes the lock. Ordering comes from ``pg_blocking_pids``, never from sleeps.
+    """
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    created = (await client.post(INTEGRATIONS, json=VALID, headers=h)).json()
+    url = f"{INTEGRATIONS}/{created['id']}"
+    request: asyncio.Task[httpx.Response] | None = None
+    try:
+        async with tenant_session(acme.id) as holder:
+            await holder.execute(
+                text("select id from vendor_integrations where id = :id for key share"),
+                {"id": uuid.UUID(created["id"])},
+            )
+            holder_pid = await holder.scalar(text("select pg_backend_pid()"))
+            request = asyncio.create_task(
+                client.patch(url, json={"pullIntervalSeconds": 600}, headers=h)
+            )
+            async with asyncio.timeout(10):
+                while not await owner_conn.scalar(
+                    text(
+                        "select exists(select 1 from pg_stat_activity "
+                        "where :holder = any(pg_blocking_pids(pid)))"
+                    ),
+                    {"holder": holder_pid},
+                ):
+                    assert not request.done(), "PATCH did not wait for the row lock"
+                    await asyncio.sleep(0.01)
+            # The holder commits on leaving this block.
+        response = await asyncio.wait_for(request, timeout=10)
+    finally:
+        if request is not None and not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+    assert response.status_code == 200, response.text
+    assert response.json()["pullIntervalSeconds"] == 600
 
 
 async def test_delete_in_use_409(client: httpx.AsyncClient) -> None:
