@@ -431,6 +431,7 @@ async def test_sweep_requires_scheduler_secret(client: httpx.AsyncClient) -> Non
     assert response.json() == {
         "tenants": 2,
         "gatewaysSilent": 0,
+        "feedsDown": 0,
         "raised": 2,
         "touched": 0,
         "cleared": 0,

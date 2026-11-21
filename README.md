@@ -331,8 +331,9 @@ day is more than 90 days old. Reads cover at most 31 days per request (default: 
 
 ## Alarms
 
-An alarm targets one device or one gateway. Three kinds exist: a threshold alarm (a device
-channel crossed a rule), a device silence alarm, and a gateway silence alarm. There is at most
+An alarm targets one device or one gateway. Four kinds exist: a threshold alarm (a device
+channel crossed a rule), a device silence alarm, a gateway silence alarm, and a vendor feed
+failure alarm (`feed_failure`, on a `vendor_cloud` gateway). There is at most
 one open alarm per target and rule; a repeat only refreshes the open one. Alarms live under
 `/api/v1/alarms`, and the dashboard-style counts under `/api/v1/alarms/summary`.
 
@@ -384,6 +385,13 @@ in-service device that has a threshold, the open silence alarm is cleared with r
 `rule_removed` rather than left stranded. (A gateway that has a threshold but no reception in
 the retention window is left as it is.) Self-reporting gateways are
 never evaluated for silence; their device is.
+
+Vendor gateways get no `gateway_silence`; the sweep judges their feed instead. A feed is down
+when its integration is disabled, deleted or `auth_failed`, after 3 consecutive failed pulls,
+or when no pull was attempted for 3 pull intervals (counted from the gateway's creation if it
+was never pulled). A down feed raises one `feed_failure` alarm (major) on the gateway, and its
+devices' silence alarms are suppressed as for a silent gateway; recovery clears it as
+`recovered`. The sweep's counts include `feedsDown`.
 
 A device with `inService: false` is skipped everywhere: setting it clears the device's open
 alarms (reason `not_in_service`) and none is raised while it is out of service. Deleting a

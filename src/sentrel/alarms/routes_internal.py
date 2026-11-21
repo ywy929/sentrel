@@ -30,6 +30,7 @@ router = APIRouter(
 class SweepResult(CamelModel):
     tenants: int
     gateways_silent: int
+    feeds_down: int
     raised: int
     touched: int
     cleared: int
