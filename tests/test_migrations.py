@@ -240,6 +240,26 @@ def test_upload_mints_table(database: Database) -> None:
     )
 
 
+def test_events_table(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("events", "r", True, True) in snapshot["tables"]
+    columns = {(r[0], r[1]): r for r in snapshot["columns"]}
+    assert columns[("events", "body")][2:4] == ("jsonb", "NO")
+    assert columns[("events", "ts")][2:4] == ("timestamp with time zone", "NO")
+    assert columns[("events", "received_at")][3] == "NO"
+    constraints = {(row[0], row[1]): row[2] for row in snapshot["constraints"]}
+    assert constraints[("events", "pk_events")] == "PRIMARY KEY (tenant_id, id)"
+    assert constraints[("events", "fk_events_tenant_id_device_id_devices")] == (
+        "FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)"
+    )
+    for name in ("source", "body_object"):
+        assert ("events", f"ck_events_{name}") in constraints, name
+    indexes = {row[1]: row[2] for row in snapshot["indexes"]}
+    assert indexes["ix_events_tenant_id_device_id_ts"].endswith("(tenant_id, device_id, ts DESC)")
+    assert indexes["ix_events_tenant_id_type_ts"].endswith("(tenant_id, type, ts DESC)")
+    assert indexes["ix_events_tenant_id_site_id_ts"].endswith("(tenant_id, site_id, ts DESC)")
+
+
 def test_migrated_database_is_at_head(database: Database) -> None:
     cfg = alembic_config(database.url(OWNER))
     head = ScriptDirectory.from_config(cfg).get_current_head()

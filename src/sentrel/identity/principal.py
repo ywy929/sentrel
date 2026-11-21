@@ -32,6 +32,7 @@ SERVICE_SCOPES = frozenset(
         "alarms:read",
         "blobs:write",
         "commands:write",
+        "events:write",
         "hierarchy:read",
         "hierarchy:write",
         "telemetry:read",

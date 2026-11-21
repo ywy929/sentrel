@@ -18,6 +18,7 @@ from sentrel.alarms.store import raise_or_touch
 from sentrel.blobs import ratelimit
 from sentrel.control.models import Command, ControlProfile, SiteWriteLockEvent, ZoneSchedule
 from sentrel.db.session import tenant_session
+from sentrel.events.ingest import EventIn, ingest_events
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
 from tests.factories import (
@@ -131,6 +132,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
     assert "commands" in tables
     assert {"control_profiles", "zone_schedules"} <= tables
     assert "upload_mints" in tables
+    assert "events" in tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -163,6 +165,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         "control_profiles",
         "zone_schedules",
         "upload_mints",
+        "events",
     ],
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
@@ -212,6 +215,16 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
             await s.flush()
             s.add(ZoneSchedule(tenant_id=tenant.id, zone_id=device.zone_id, profile_id=profile.id))
             await ratelimit.take(s, tenant.id, device.id, datetime.now(UTC))
+            await ingest_events(
+                s,
+                tenant.id,
+                device.id,
+                site.id,
+                [EventIn("door", datetime.now(UTC), {})],
+                source="rest",
+                now=datetime.now(UTC),
+                strict=True,
+            )
             await raise_or_touch(
                 s,
                 tenant_id=tenant.id,

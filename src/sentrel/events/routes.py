@@ -1,0 +1,134 @@
+"""Events: a service principal pushes them for one device; people and services read them."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import AwareDatetime, Field, StringConstraints
+from sqlalchemy import select
+
+from sentrel.cursors import utc_instant
+from sentrel.devices.routes_devices import load_device
+from sentrel.errors import NotFound, body_error
+from sentrel.events.ingest import TYPE_PATTERN, EventIn, StrictEventInvalid, ingest_events
+from sentrel.events.models import Event
+from sentrel.hierarchy.models import Site, Zone
+from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.principal import Principal
+from sentrel.pagination import PageQuery, paginate
+from sentrel.schemas import CamelModel, Page
+
+router = APIRouter(tags=["events"])
+
+WriteEvents = Annotated[Principal, Depends(require("events:write"))]
+ReadTelemetry = Annotated[Principal, Depends(require("telemetry:read"))]
+
+EventType = Annotated[str, StringConstraints(pattern=TYPE_PATTERN.pattern)]
+
+
+class EventPush(CamelModel):
+    type: EventType
+    ts: AwareDatetime
+    body: dict[str, Any]
+
+
+class EventsPush(CamelModel):
+    events: list[EventPush] = Field(min_length=1, max_length=100)
+
+
+class CountsOut(CamelModel):
+    inserted: int
+    ignored: int
+    dropped: int
+
+
+class EventOut(CamelModel):
+    id: UUID
+    device_id: UUID
+    site_id: UUID
+    type: str
+    ts: datetime
+    body: dict[str, Any]
+    source: str
+    received_at: datetime
+
+
+def _out(e: Event) -> EventOut:
+    return EventOut(
+        id=e.id,
+        device_id=e.device_id,
+        site_id=e.site_id,
+        type=e.type,
+        ts=e.ts,
+        body=e.body,
+        source=e.source,
+        received_at=e.received_at,
+    )
+
+
+@router.post("/devices/{device_id}/events")
+async def push_events(
+    device_id: UUID, body: EventsPush, principal: WriteEvents, db: TenantDb
+) -> CountsOut:
+    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
+    device = await load_device(db, device_id)
+    # load_device found the zone live, so the site is known.
+    site_id = await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))
+    assert site_id is not None
+    try:
+        counts = await ingest_events(
+            db,
+            principal.tenant_id,
+            device.id,
+            site_id,
+            [EventIn(type=e.type, ts=e.ts, body=e.body) for e in body.events],
+            source="rest",
+            now=datetime.now(UTC),
+            strict=True,
+        )
+    except StrictEventInvalid as exc:
+        raise body_error(f"events.{exc.index}.{exc.field}", exc.message) from None
+    return CountsOut(inserted=counts.inserted, ignored=counts.ignored, dropped=counts.dropped)
+
+
+@router.get("/events", response_model=Page[EventOut])
+async def list_events(
+    principal: ReadTelemetry,
+    db: TenantDb,
+    params: PageQuery,
+    device_id: Annotated[UUID | None, Query(alias="deviceId")] = None,
+    site_id: Annotated[UUID | None, Query(alias="siteId")] = None,
+    type_: Annotated[EventType | None, Query(alias="type")] = None,
+    from_: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    to: Annotated[AwareDatetime | None, Query()] = None,
+) -> Page[EventOut]:
+    stmt = select(Event).where(Event.tenant_id == principal.tenant_id)
+    if device_id is not None:
+        await load_device(db, device_id)  # an unknown or deleted device is a 404
+        stmt = stmt.where(Event.device_id == device_id)
+    if site_id is not None:
+        live = await db.scalar(select(Site.id).where(Site.id == site_id, Site.deleted_at.is_(None)))
+        if live is None:
+            raise NotFound("Site not found")
+        stmt = stmt.where(Event.site_id == site_id)
+    if type_ is not None:
+        stmt = stmt.where(Event.type == type_)
+    if from_ is not None:
+        stmt = stmt.where(Event.ts >= utc_instant(from_))
+    if to is not None:
+        stmt = stmt.where(Event.ts < utc_instant(to))
+    rows, next_cursor = await paginate(db, stmt, Event, params, newest_first=True)
+    return Page[EventOut](items=[_out(e) for e in rows], next_cursor=next_cursor)
+
+
+@router.get("/events/{event_id}", response_model=EventOut)
+async def get_event(event_id: UUID, principal: ReadTelemetry, db: TenantDb) -> EventOut:
+    event = (
+        await db.scalars(
+            select(Event).where(Event.tenant_id == principal.tenant_id, Event.id == event_id)
+        )
+    ).one_or_none()
+    if event is None:
+        raise NotFound("Event not found")
+    return _out(event)

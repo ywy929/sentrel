@@ -39,6 +39,7 @@ from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
 from sentrel.devices.routes_gateways import router as gateways_router
 from sentrel.errors import UNAUTHENTICATED_MESSAGE, VALIDATION_MESSAGE, AppError
+from sentrel.events.routes import router as events_router
 from sentrel.hierarchy.routes_sites import router as sites_router
 from sentrel.hierarchy.routes_zones import router as zones_router
 from sentrel.identity.routes_auth import router as auth_router
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(alarms_router, prefix="/api/v1")
     app.include_router(vendors_router, prefix="/api/v1")
     app.include_router(uploads_router, prefix="/api/v1")
+    app.include_router(events_router, prefix="/api/v1")
 
     app.include_router(broker_auth_router)
     app.include_router(broker_push_router)

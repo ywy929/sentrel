@@ -12,7 +12,7 @@ from starlette.types import ASGIApp
 from sentrel.db.session import system_session
 from sentrel.identity.deps import require
 from sentrel.identity.models import Membership, User
-from sentrel.identity.principal import Principal
+from sentrel.identity.principal import ROLE_SCOPES, SERVICE_SCOPES, Principal
 from sentrel.settings import Settings
 from tests.conftest import auth_headers
 from tests.factories import make_service_key, make_tenant, make_user
@@ -289,3 +289,8 @@ def test_require_records_its_scope_on_the_dependency() -> None:
     dependency = require("x")
     assert dependency.__sentrel_scope__ == "x"
     assert require("hierarchy:write").__sentrel_scope__ == "hierarchy:write"
+
+
+def test_events_write_is_a_service_scope_no_role_holds() -> None:
+    assert "events:write" in SERVICE_SCOPES
+    assert all("events:write" not in scopes for scopes in ROLE_SCOPES.values())

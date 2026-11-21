@@ -15,6 +15,7 @@ import sentrel.alarms.models  # noqa: F401  (registers tables on Base.metadata)
 import sentrel.catalogue.models  # noqa: F401
 import sentrel.control.models  # noqa: F401
 import sentrel.devices.models  # noqa: F401
+import sentrel.events.models  # noqa: F401
 import sentrel.hierarchy.models  # noqa: F401
 import sentrel.identity.models  # noqa: F401
 import sentrel.telemetry.models  # noqa: F401
