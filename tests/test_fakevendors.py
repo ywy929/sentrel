@@ -1,4 +1,6 @@
 import json
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +13,8 @@ from sentrel.cli import app as cli_app
 from sentrel.fakevendors import chillnet as fake_chillnet
 from sentrel.fakevendors import polarbase as fake_polarbase
 from sentrel.fakevendors.data import FakeConfig, FakeDevice, readings_at, slot_of
-from sentrel.vendors.base import REGISTRY, VendorAuthError
+from sentrel.vendors import polarbase as polarbase_adapter
+from sentrel.vendors.base import REGISTRY, VendorAuthError, VendorPermanentError
 from sentrel.vendors.chillnet import ChillnetAdapter
 from sentrel.vendors.http import VendorHttp
 from sentrel.vendors.polarbase import PolarbaseAdapter
@@ -35,8 +38,8 @@ def _polar(config: FakeConfig) -> FastAPI:
     return fake_polarbase.create_app(config, clock=lambda: NOW)
 
 
-def _chill(config: FakeConfig, **kw: object) -> FastAPI:
-    return fake_chillnet.create_app(config, clock=lambda: NOW, **kw)  # type: ignore[arg-type]
+def _chill(config: FakeConfig, *, monotonic: Callable[[], float] = time.monotonic) -> FastAPI:
+    return fake_chillnet.create_app(config, clock=lambda: NOW, monotonic=monotonic)
 
 
 async def _no_sleep(_: float) -> None:
@@ -80,11 +83,24 @@ async def test_polarbase_pages_and_repeats_boundary_item() -> None:
         assert len(big["units"]) == 200
 
 
+async def test_polarbase_pages_of_one_still_advance() -> None:
+    async with _client(_polar(_config())) as c:
+        seen, token = [], None
+        for _ in range(4):
+            params: dict[str, object] = {"limit": 1}
+            if token is not None:
+                params["page_token"] = token
+            body = (await c.get("/v2/units/readings", params=params, headers=_auth())).json()
+            seen.append(body["units"][0])
+            token = body["nextPageToken"]
+    assert len({json.dumps(u, sort_keys=True) for u in seen}) == 4
+
+
 async def test_polarbase_hides_samples_inside_lag() -> None:
     async with _client(_polar(_config(lag_seconds=600))) as c:
         body = (await c.get("/v2/units/readings", params={"limit": 200}, headers=_auth())).json()
     newest = max(datetime.fromisoformat(u["capturedAt"]) for u in body["units"])
-    assert newest <= NOW - timedelta(seconds=600)
+    assert newest == datetime(2026, 11, 20, 11, 50, tzinfo=UTC)  # the slot of NOW - 600 s
 
 
 async def test_polarbase_bad_secret_401() -> None:
@@ -94,7 +110,7 @@ async def test_polarbase_bad_secret_401() -> None:
         assert (await c.get("/v2/units/readings")).status_code == 401
 
 
-async def test_polarbase_adapter_maps_and_dedups_via_window() -> None:
+async def test_polarbase_adapter_maps_and_filters_by_window() -> None:
     since = NOW - timedelta(minutes=10)
     async with _client(_polar(_config())) as c:
         adapter = PolarbaseAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
@@ -126,7 +142,7 @@ async def test_chillnet_from_filter_and_404() -> None:
         old = (
             await c.get("/api/devices/room-1/samples", params={"from": 0}, headers=headers)
         ).json()
-        assert len(old["samples"]) <= 121
+        assert len(old["samples"]) == 120  # capped at 2 h: 10:01 through 12:00
         missing = await c.get("/api/devices/ghost/samples", params={"from": start}, headers=headers)
         assert missing.status_code == 404
         wrong = await c.get(
@@ -190,9 +206,54 @@ async def test_adapters_drop_rows_without_timestamp(vendor: str) -> None:
     assert sorted(slot_of(s.ts) for s in snaps) == expected
 
 
-async def test_adapters_reject_wrong_shapes() -> None:
-    from sentrel.vendors.base import VendorPermanentError
+async def test_chillnet_adapter_fails_when_no_device_is_known() -> None:
+    async with _client(_chill(_config())) as c:
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        with pytest.raises(VendorPermanentError) as info:
+            await adapter.fetch(["ghost", "phantom"], NOW - timedelta(minutes=3))
+    assert info.value.status == 404
 
+
+async def test_chillnet_adapter_escapes_the_device_id() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.raw_path.decode())
+        return httpx.Response(200, json={"samples": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        await adapter.fetch(["a/b?c"], NOW)
+    assert paths[0].startswith("/api/devices/a%2Fb%3Fc/samples?")
+
+
+async def test_chillnet_adapter_drops_a_sample_without_values() -> None:
+    t = int(NOW.timestamp())
+    body = {"samples": [{"t": t, "v": None}, {"t": t, "v": {"temp": 3.5}}]}
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))
+    ) as c:
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        snaps = await adapter.fetch(["room-1"], NOW - timedelta(minutes=1))
+    assert [s.readings for s in snaps] == [{"air.temperature": 3.5}]
+
+
+async def test_polarbase_adapter_stops_after_the_page_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(polarbase_adapter, "MAX_PAGES", 3)
+    pages = iter(range(100))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"units": [], "nextPageToken": f"p{next(pages)}"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        adapter = PolarbaseAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        with pytest.raises(VendorPermanentError):
+            await adapter.fetch(["room-1"], NOW)
+    assert next(pages) == 3
+
+
+async def test_adapters_reject_wrong_shapes() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"null", headers={"content-type": "application/json"})
 

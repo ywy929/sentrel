@@ -31,14 +31,13 @@ from tests.factories import make_site, make_tenant, make_user, make_zone
 API = "/api/v1"
 SECRET = "e2e-vendor-secret"
 REF = "E2E_KEY"
-START = datetime.now(UTC).replace(microsecond=0)
 
 
 class Clock:
     """The fake cloud's clock and the test's ``now`` are one value, moved by hand."""
 
     def __init__(self) -> None:
-        self.at = START
+        self.at = datetime.now(UTC).replace(microsecond=0)
 
     def __call__(self) -> datetime:
         return self.at
@@ -46,12 +45,6 @@ class Clock:
     def advance(self, seconds: int) -> datetime:
         self.at += timedelta(seconds=seconds)
         return self.at
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 class _CountStatus:
@@ -71,23 +64,29 @@ class _CountStatus:
 
 
 class Cloud:
-    """A fake vendor cloud served by uvicorn on ``port``; ``stop`` and ``start`` can repeat."""
+    """A fake vendor cloud served by uvicorn on ``port``; ``stop`` and ``start`` can repeat.
 
-    def __init__(self, app: ASGIApp, port: int) -> None:
-        self._app, self.port = app, port
+    The first start binds a free port itself and hands the socket to uvicorn, so no other
+    process can take the port between choosing and serving it; later starts rebind it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app, self.port = app, 0
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task[None] | None = None
+        self._sock: socket.socket | None = None
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
     async def start(self) -> None:
-        config = uvicorn.Config(
-            self._app, host="127.0.0.1", port=self.port, log_level="warning", lifespan="off"
-        )
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", self.port))
+        self.port, self._sock = int(sock.getsockname()[1]), sock
+        config = uvicorn.Config(self._app, log_level="warning", lifespan="off")
         self._server = uvicorn.Server(config)
-        self._task = asyncio.create_task(self._server.serve())
+        self._task = asyncio.create_task(self._server.serve(sockets=[sock]))
         for _ in range(200):
             if self._server.started:
                 return
@@ -98,12 +97,14 @@ class Cloud:
         assert self._server is not None and self._task is not None
         self._server.should_exit = True
         await self._task
-        self._server = self._task = None
+        assert self._sock is not None
+        self._sock.close()
+        self._server = self._task = self._sock = None
 
 
 @asynccontextmanager
 async def serving(app: FastAPI | _CountStatus) -> AsyncIterator[Cloud]:
-    cloud = Cloud(app, _free_port())
+    cloud = Cloud(app)
     await cloud.start()
     try:
         yield cloud
@@ -222,7 +223,8 @@ async def lane(client: httpx.AsyncClient) -> Lane:
 
 
 def _room(vendor_id: str) -> FakeDevice:
-    return FakeDevice(vendor_id=vendor_id, kind="room")
+    # A warm room (the default is chilled), so the tests' 8 C limit is over threshold.
+    return FakeDevice(vendor_id=vendor_id, kind="room", room_temp_c=21)
 
 
 async def test_e2e_polarbase_pull_to_latest_and_alarm(lane: Lane) -> None:

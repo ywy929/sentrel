@@ -13,8 +13,10 @@
    A database error stops the writes (devices already written stay written; the window does
    not move, so the next pull writes the rest and counts the rest as duplicates).
 4. **Record.** Success moves ``last_pulled_at`` to the pull's start and clears the failure
-   markers; a failure counts and records a fixed message for its class. The lease is always
-   released.
+   markers; a failure counts and records a fixed message for its class. The lease is released
+   only while it is still this pull's (a pull that overran its lease must not free another
+   pull's). When the pull is cancelled or the record itself fails, the lease is released on
+   its own, best effort.
 
 **Lock order.** The claim and the record lock only the gateway row (their ``UPDATE``) and
 then, in the record, the integration row; neither takes an alarm lock. The per-device writes
@@ -33,7 +35,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import case, func, select, update
@@ -101,13 +103,13 @@ class _Claim:
     secret: str | None
     devices: dict[str, UUID]  # external id -> device id
     since: datetime
+    lease_until: datetime
 
 
 class _Failed(Exception):
-    def __init__(self, error_class: ErrorClass, written: "_Written") -> None:
+    def __init__(self, error_class: ErrorClass) -> None:
         super().__init__(error_class)
         self.error_class = error_class
-        self.written = written
 
 
 @dataclass
@@ -177,6 +179,7 @@ async def _claim(tenant_id: UUID, gateway_id: UUID, now: datetime) -> _Claim | N
         secret=credentials.resolve(ref) if ref is not None else None,
         devices=devices,
         since=since,
+        lease_until=now + LEASE,
     )
 
 
@@ -205,14 +208,20 @@ async def _write_device(
 
 
 async def _write(
-    tenant_id: UUID, gateway_id: UUID, claim: _Claim, snapshots: list[Snapshot], now: datetime
-) -> _Written:
+    tenant_id: UUID,
+    gateway_id: UUID,
+    claim: _Claim,
+    snapshots: list[Snapshot],
+    now: datetime,
+    total: _Written,
+) -> None:
+    """Write the snapshots device by device, adding each device's counts to ``total`` as it
+    commits, so a failure part-way still reports what was written."""
     by_device: dict[UUID, list[Snapshot]] = defaultdict(list)
     for snap in snapshots:
         device_id = claim.devices.get(snap.vendor_device_id)
         if device_id is not None:  # an unknown vendor device is ignored
             by_device[device_id].append(snap)
-    total = _Written()
     try:
         await ensure_months({month_of(s.ts.astimezone(UTC).date()) for s in snapshots})
         for device_id in sorted(by_device):
@@ -223,16 +232,18 @@ async def _write(
             total.devices += done.devices
     except (SQLAlchemyError, ServiceUnavailable):
         logger.warning("vendor pull of gateway %s: storing failed", gateway_id, exc_info=True)
-        raise _Failed("database", total) from None
-    return total
+        raise _Failed("database") from None
 
 
 # ---- step 4: record --------------------------------------------------------------------
 
 
-async def _record_ok(
-    tenant_id: UUID, gateway_id: UUID, integration_id: UUID, now: datetime
-) -> None:
+def _released(lease_until: datetime) -> Any:
+    """The lease column with this pull's lease cleared, and any other pull's kept."""
+    return case((Gateway.pull_lease_until == lease_until, None), else_=Gateway.pull_lease_until)
+
+
+async def _record_ok(tenant_id: UUID, gateway_id: UUID, claim: _Claim, now: datetime) -> None:
     async with tenant_session(tenant_id) as db:
         await db.execute(
             update(Gateway)
@@ -241,22 +252,18 @@ async def _record_ok(
                 last_pulled_at=now,
                 consecutive_pull_failures=0,
                 last_pull_error=None,
-                pull_lease_until=None,
+                pull_lease_until=_released(claim.lease_until),
             )
         )
         await db.execute(
             update(VendorIntegration)
-            .where(VendorIntegration.id == integration_id)
+            .where(VendorIntegration.id == claim.integration_id)
             .values(consecutive_auth_failures=0)
         )
 
 
 async def _record_failure(
-    tenant_id: UUID,
-    gateway_id: UUID,
-    integration_id: UUID,
-    error_class: ErrorClass,
-    now: datetime,
+    tenant_id: UUID, gateway_id: UUID, claim: _Claim, error_class: ErrorClass, now: datetime
 ) -> None:
     error = {"class": error_class, "message": MESSAGES[error_class], "at": now.isoformat()}
     async with tenant_session(tenant_id) as db:
@@ -266,7 +273,7 @@ async def _record_failure(
             .values(
                 consecutive_pull_failures=Gateway.consecutive_pull_failures + 1,
                 last_pull_error=error,
-                pull_lease_until=None,
+                pull_lease_until=_released(claim.lease_until),
             )
         )
         if error_class == "auth":
@@ -275,7 +282,7 @@ async def _record_failure(
             count = VendorIntegration.consecutive_auth_failures + 1
             await db.execute(
                 update(VendorIntegration)
-                .where(VendorIntegration.id == integration_id)
+                .where(VendorIntegration.id == claim.integration_id)
                 .values(
                     consecutive_auth_failures=count,
                     status=case(
@@ -286,25 +293,43 @@ async def _record_failure(
             )
 
 
+async def _release_lease(tenant_id: UUID, gateway_id: UUID, claim: _Claim) -> None:
+    """Free this pull's lease after a cancellation or a failed record; never raises."""
+    try:
+        async with tenant_session(tenant_id) as db:
+            await db.execute(
+                update(Gateway)
+                .where(Gateway.id == gateway_id)
+                .values(pull_lease_until=_released(claim.lease_until))
+            )
+    except Exception:
+        logger.warning("vendor pull of gateway %s: releasing the lease failed", gateway_id)
+
+
 # ---- one gateway -----------------------------------------------------------------------
 
 
 async def _fetch_and_write(
-    tenant_id: UUID, gateway_id: UUID, claim: _Claim, now: datetime, http: VendorHttp
-) -> _Written:
+    tenant_id: UUID,
+    gateway_id: UUID,
+    claim: _Claim,
+    now: datetime,
+    http: VendorHttp,
+    done: _Written,
+) -> None:
     adapter_cls = REGISTRY.get(claim.vendor)
     if adapter_cls is None or claim.secret is None:
-        raise _Failed("config", _Written())
+        raise _Failed("config")
     adapter = adapter_cls(http, claim.base_url, claim.secret)
     try:
         snapshots = await adapter.fetch(sorted(claim.devices), claim.since)
     except VendorAuthError:
-        raise _Failed("auth", _Written()) from None
+        raise _Failed("auth") from None
     except VendorPermanentError:
-        raise _Failed("permanent", _Written()) from None
+        raise _Failed("permanent") from None
     except VendorTransientError:
-        raise _Failed("transient", _Written()) from None
-    return await _write(tenant_id, gateway_id, claim, snapshots, now)
+        raise _Failed("transient") from None
+    await _write(tenant_id, gateway_id, claim, snapshots, now, done)
 
 
 async def pull_gateway(
@@ -314,20 +339,33 @@ async def pull_gateway(
     claim = await _claim(tenant_id, gateway_id, now)
     if claim is None:
         return SKIPPED
+    done = _Written()
+    error_class: ErrorClass | None = None
+    recorded = False
     try:
-        done = await _fetch_and_write(tenant_id, gateway_id, claim, now, http)
-    except _Failed as failed:
-        error_class, done = failed.error_class, failed.written
-    except Exception:
-        logger.exception("vendor pull of gateway %s failed unexpectedly", gateway_id)
-        error_class, done = "unexpected", _Written()
-    else:
-        await _record_ok(tenant_id, gateway_id, claim.integration_id, now)
-        return PullOutcome("ok", done.written, done.duplicates, done.dropped, done.devices)
-    logger.warning("vendor pull of gateway %s failed: %s", gateway_id, error_class)
-    await _record_failure(tenant_id, gateway_id, claim.integration_id, error_class, now)
+        try:
+            await _fetch_and_write(tenant_id, gateway_id, claim, now, http, done)
+        except _Failed as failed:
+            error_class = failed.error_class
+        except Exception:
+            logger.exception("vendor pull of gateway %s failed unexpectedly", gateway_id)
+            error_class = "unexpected"
+        if error_class is None:
+            await _record_ok(tenant_id, gateway_id, claim, now)
+        else:
+            logger.warning("vendor pull of gateway %s failed: %s", gateway_id, error_class)
+            await _record_failure(tenant_id, gateway_id, claim, error_class, now)
+        recorded = True
+    finally:
+        if not recorded:  # cancelled, or the record itself failed
+            await _release_lease(tenant_id, gateway_id, claim)
     return PullOutcome(
-        "failed", done.written, done.duplicates, done.dropped, done.devices, error_class
+        "ok" if error_class is None else "failed",
+        done.written,
+        done.duplicates,
+        done.dropped,
+        done.devices,
+        error_class,
     )
 
 
@@ -354,7 +392,8 @@ class PullRunCounts:
 
 async def _due_gateways(tenant_id: UUID, now: datetime) -> tuple[int, list[UUID]]:
     """Mark the tenant's due integrations (last run + interval <= now + ``DUE_TOLERANCE``) as
-    run now; their live gateways, integration by integration and each in id order."""
+    run now; their live gateways, least recently attempted first (never attempted before any),
+    then by id. A run the budget cut short thus starts next time with the gateways it left."""
     async with tenant_session(tenant_id) as db:
         interval = func.make_interval(0, 0, 0, 0, 0, 0, VendorIntegration.pull_interval_seconds)
         due = (
@@ -381,7 +420,7 @@ async def _due_gateways(tenant_id: UUID, now: datetime) -> tuple[int, list[UUID]
                     Gateway.deleted_at.is_(None),
                     Gateway.kind == "vendor_cloud",
                 )
-                .order_by(Gateway.integration_id, Gateway.id)
+                .order_by(Gateway.last_pull_attempt_at.asc().nulls_first(), Gateway.id)
             )
         ).scalars()
         return len(due), list(gateways)
@@ -395,6 +434,9 @@ async def pull_due(
     clock: Callable[[], float] = time.monotonic,
 ) -> PullRunCounts:
     """Pull every live tenant's due integrations, until ``budget_s`` seconds have passed.
+
+    ``now`` is the run's start; each gateway is pulled at ``now`` plus the time the run has
+    taken so far, so a late gateway's lease and markers are not stamped in the past.
 
     A gateway of a due integration not started within the budget counts as ``skipped`` (its
     integration waits for its next interval). Tenants not reached before the budget ran out
@@ -424,8 +466,9 @@ async def pull_due(
             if clock() - start >= budget_s:
                 counts.skipped += 1
                 continue
+            at = now + timedelta(seconds=clock() - start)
             try:
-                outcome = await pull_gateway(tenant_id, gateway_id, now=now, http=http)
+                outcome = await pull_gateway(tenant_id, gateway_id, now=at, http=http)
             except Exception:
                 logger.exception("vendor pull of gateway %s failed", gateway_id)
                 counts.errored += 1

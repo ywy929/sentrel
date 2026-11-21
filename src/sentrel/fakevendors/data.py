@@ -16,6 +16,9 @@ HISTORY_SECONDS = 2 * 3600
 class FakeDevice(BaseModel):
     vendor_id: str
     kind: Literal["room", "fridge"]
+    # A room's mean air temperature: a chilled room by default, so a demo with the seeded
+    # ``air.temperature > 8`` rule stays quiet until something warms it.
+    room_temp_c: float = 3.0
 
 
 class FakeConfig(BaseModel):
@@ -46,7 +49,7 @@ def readings_at(device: FakeDevice, t: datetime, *, seed: int) -> dict[str, floa
     wave = math.sin(slot / 30)
     if device.kind == "room":
         return {
-            "temperature": round(21 + 2 * wave + rng.uniform(-0.3, 0.3), 2),
+            "temperature": round(device.room_temp_c + 2 * wave + rng.uniform(-0.3, 0.3), 2),
             "humidity": round(50 + 8 * wave + rng.uniform(-1, 1), 1),
             "door_open": rng.random() < 0.1,
         }

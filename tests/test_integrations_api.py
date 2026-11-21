@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from sentrel.db.session import tenant_session
 from sentrel.tenancy.models import Tenant
-from sentrel.vendors.base import REGISTRY, Capabilities, Snapshot, VendorAdapter, register
+from sentrel.vendors import base
+from sentrel.vendors.base import Capabilities, Snapshot, VendorAdapter, register
 from tests.conftest import auth_headers
 from tests.factories import (
     make_device,
@@ -53,7 +54,7 @@ class DummyAdapter(VendorAdapter):
 def dummy_vendor() -> Iterator[None]:
     register(DummyAdapter)
     yield
-    REGISTRY.pop("dummy", None)
+    base._REGISTRY.pop("dummy", None)
 
 
 async def _headers(tenant: Tenant, role: str = "admin") -> dict[str, str]:

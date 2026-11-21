@@ -6,9 +6,10 @@ No vendor shape crosses this boundary: an adapter turns whatever its vendor send
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -26,7 +27,13 @@ class VendorTransientError(Exception):
 
 
 class VendorPermanentError(Exception):
-    """A failure retrying will not fix: other 4xx, a body that is not JSON."""
+    """A failure retrying will not fix: other 4xx, a body that is not JSON.
+
+    ``status`` is the HTTP status when the vendor answered with one, else ``None``."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class VendorAuthError(VendorPermanentError):
@@ -44,7 +51,6 @@ class Snapshot:
 class Capabilities:
     filters_by_time: bool = False
     pull_margin_seconds: int = 1800
-    stale_after_seconds: int | None = None
     page_size: int | None = None
 
 
@@ -66,13 +72,15 @@ class VendorAdapter(ABC):
     async def fetch(self, vendor_device_ids: Sequence[str], since: datetime) -> list[Snapshot]: ...
 
 
-REGISTRY: dict[str, type[VendorAdapter]] = {}
+_REGISTRY: dict[str, type[VendorAdapter]] = {}
+# Read-only view: adapters are added with ``register`` only.
+REGISTRY: Mapping[str, type[VendorAdapter]] = MappingProxyType(_REGISTRY)
 
 
 def register(
     cls: type[VendorAdapter], *, registry: dict[str, type[VendorAdapter]] | None = None
 ) -> type[VendorAdapter]:
-    target = REGISTRY if registry is None else registry
+    target = _REGISTRY if registry is None else registry
     slug = getattr(cls, "slug", None)
     if not isinstance(slug, str) or not slug:
         raise ValueError("adapter has no slug")

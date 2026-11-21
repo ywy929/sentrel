@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -7,6 +8,7 @@ from sentrel.vendors.base import VendorAuthError, VendorPermanentError, VendorTr
 from sentrel.vendors.http import VendorHttp
 
 URL = "https://secret-host.example/v1/things?token=hunter2"
+NOW = datetime(2026, 10, 21, 7, 28, 0, tzinfo=UTC)
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
@@ -22,7 +24,7 @@ def _make(handler: Handler) -> tuple[VendorHttp, list[float], list[int]]:
         sleeps.append(seconds)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(wrapped))
-    return VendorHttp(client, sleep=fake_sleep), sleeps, calls
+    return VendorHttp(client, sleep=fake_sleep, clock=lambda: NOW), sleeps, calls
 
 
 async def test_http_returns_json_and_passes_headers_params() -> None:
@@ -46,6 +48,8 @@ async def test_http_returns_json_and_passes_headers_params() -> None:
         (401, {}, VendorAuthError, False),
         (403, {}, VendorAuthError, False),
         (404, {}, VendorPermanentError, False),
+        (301, {"Location": "https://elsewhere.example/"}, VendorPermanentError, False),
+        (304, {}, VendorPermanentError, False),
         (429, {}, VendorTransientError, True),
         (429, {"Retry-After": "3"}, VendorTransientError, True),
         (500, {}, VendorTransientError, True),
@@ -63,6 +67,8 @@ async def test_http_maps_status_codes(
     if status == 429 and headers:
         assert isinstance(info.value, VendorTransientError)
         assert info.value.retry_after == 3.0
+    if isinstance(info.value, VendorPermanentError):
+        assert info.value.status == status
 
 
 async def test_http_200_ok() -> None:
@@ -91,10 +97,32 @@ async def test_http_honours_retry_after_capped() -> None:
     assert sleeps == [4.0, 10.0]
 
 
-async def test_http_ignores_non_numeric_retry_after() -> None:
+async def test_http_retry_after_http_date_is_seconds_from_now() -> None:
     answers = iter(
         [
-            httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+            httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:05 GMT"}),
+            httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:30:00 GMT"}),
+            httpx.Response(200, json={}),
+        ]
+    )
+    http, sleeps, _ = _make(lambda r: next(answers))
+    assert await http.request("GET", URL) == {}
+    assert sleeps == [5.0, 10.0]  # the second is two minutes away: capped
+
+
+async def test_http_gives_up_on_the_final_attempt_without_waiting() -> None:
+    http, sleeps, calls = _make(lambda r: httpx.Response(429, headers={"Retry-After": "99"}))
+    with pytest.raises(VendorTransientError) as info:
+        await http.request("GET", URL)
+    assert len(calls) == 3
+    assert sleeps == [10.0, 10.0]  # capped; nothing is slept after the last attempt
+    assert info.value.retry_after == 99.0
+
+
+async def test_http_ignores_unusable_retry_after() -> None:
+    answers = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:27:00 GMT"}),
             httpx.Response(503, headers={"Retry-After": "soon"}),
             httpx.Response(200, json={}),
         ]
@@ -135,6 +163,27 @@ async def test_http_non_json_is_permanent(body: bytes) -> None:
     assert sleeps == []
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.UnsupportedProtocol("ftp://secret-host.example hunter2"),
+        httpx.DecodingError("bad gzip from secret-host.example hunter2"),
+    ],
+)
+async def test_http_unsupported_protocol_and_decoding_error_are_permanent(
+    error: httpx.HTTPError,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    http, sleeps, calls = _make(handler)
+    with pytest.raises(VendorPermanentError) as info:
+        await http.request("GET", URL)
+    assert type(info.value) is VendorPermanentError
+    assert len(calls) == 1 and sleeps == []
+    assert info.value.__cause__ is None and info.value.__context__ is None
+
+
 @pytest.mark.parametrize("status", [200, 401, 404, 429, 500])
 async def test_http_error_message_has_no_url_or_secret(status: int) -> None:
     body = b"leaked hunter2 secret-host.example"
@@ -144,7 +193,7 @@ async def test_http_error_message_has_no_url_or_secret(status: int) -> None:
     text = str(info.value) + repr(info.value)
     for forbidden in ("hunter2", "secret-host", "example", "/v1/things", "leaked"):
         assert forbidden not in text
-    assert info.value.__cause__ is None
+    assert info.value.__cause__ is None and info.value.__context__ is None
 
 
 @pytest.mark.parametrize(
@@ -163,5 +212,5 @@ async def test_http_invalid_url_is_permanent_and_sanitised(bad: str) -> None:
     text = str(info.value) + repr(info.value)
     for forbidden in ("hunter2", "secret-host", "99999999"):
         assert forbidden not in text
-    assert info.value.__cause__ is None
+    assert info.value.__cause__ is None and info.value.__context__ is None
     assert calls == [] and sleeps == []

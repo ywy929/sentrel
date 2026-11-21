@@ -52,10 +52,15 @@ def test_adapter_for_unknown_and_global_registry_untouched() -> None:
     assert dict(base.REGISTRY) == before
 
 
+def test_global_registry_is_read_only() -> None:
+    with pytest.raises(TypeError):
+        base.REGISTRY["intruder"] = base.VendorAdapter  # type: ignore[index]
+
+
 def test_capabilities_defaults_and_error_classes() -> None:
     caps = Capabilities()
     assert (caps.filters_by_time, caps.pull_margin_seconds) == (False, 1800)
-    assert (caps.stale_after_seconds, caps.page_size) == (None, None)
+    assert caps.page_size is None
     assert issubclass(VendorAuthError, VendorPermanentError)
     assert VendorTransientError(retry_after=3.0).retry_after == 3.0
     assert VendorTransientError().retry_after is None

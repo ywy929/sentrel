@@ -85,8 +85,9 @@ def create_app(
             except ValueError:
                 raise HTTPException(status_code=400, detail="bad page token") from None
         rows = snapshot(now)
-        # Resume one item early: the last item of the previous page appears again.
-        begin = max(start - 1, 0)
+        # Resume one item early: the last item of the previous page appears again. A page of
+        # one item cannot repeat and still advance, so it resumes where the last one ended.
+        begin = max(start - 1, 0) if limit > 1 else start
         page = rows[begin : begin + limit]
         end = begin + len(page)
         more = end < len(rows)

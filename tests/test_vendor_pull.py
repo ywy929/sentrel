@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -29,8 +30,8 @@ from sentrel.fakevendors import polarbase as fake_polarbase
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
-from sentrel.vendors import pull
-from sentrel.vendors.base import REGISTRY, Capabilities, Snapshot
+from sentrel.vendors import base, pull
+from sentrel.vendors.base import Capabilities, Snapshot
 from sentrel.vendors.http import VendorHttp
 from sentrel.vendors.models import VendorIntegration
 from sentrel.vendors.polarbase import PolarbaseAdapter
@@ -230,7 +231,7 @@ async def test_margin_shorter_than_lag_loses_readings(
 ) -> None:
     """Why the margin exists: a vendor that publishes late needs a window that reaches back
     further than its lag, or the late readings fall between two pulls and are never seen."""
-    monkeypatch.setitem(REGISTRY, TightPolarbase.slug, TightPolarbase)
+    monkeypatch.setitem(base._REGISTRY, TightPolarbase.slug, TightPolarbase)
     w = await _world(vendor=TightPolarbase.slug, lag_seconds=600)
     await _pull(w)
     second = await _pull(w, NOW + timedelta(minutes=5))
@@ -455,7 +456,84 @@ async def test_unexpected_error_is_recorded_and_lease_released(
     assert g.consecutive_pull_failures == 1
 
 
+async def test_unexpected_error_after_a_write_reports_what_was_written(
+    secret: None, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = await _world(vendor_devices=("room-1", "room-2"), our_devices=("room-1", "room-2"))
+    _, second = sorted(w.devices, key=lambda d: d.id)
+    real = pull.ingest_samples
+
+    async def failing(db: Any, *, device: Device, samples: Any, now: datetime) -> Any:
+        if device.id == second.id:
+            raise RuntimeError("boom")
+        return await real(db, device=device, samples=samples, now=now)
+
+    monkeypatch.setattr(pull, "ingest_samples", failing)
+    outcome = await _pull(w)
+    assert (outcome.status, outcome.error_class) == ("failed", "unexpected")
+    assert (outcome.devices, outcome.written) == (1, 60 * ROOM_KEYS)
+    assert await _rows(owner_conn) == outcome.written
+
+
 # ---- the lease -------------------------------------------------------------------------
+
+
+async def test_record_keeps_a_lease_another_pull_took(
+    secret: None, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull that overran its lease records its markers but leaves the new holder's lease."""
+    w = await _world()
+    theirs = NOW + timedelta(minutes=9)
+    real = pull._write
+
+    async def overrun(*args: Any, **kwargs: Any) -> None:
+        await real(*args, **kwargs)
+        await owner_conn.execute(
+            text("update gateways set pull_lease_until = :t where id = :g"),
+            {"t": theirs, "g": w.gateway.id},
+        )
+
+    monkeypatch.setattr(pull, "_write", overrun)
+    assert (await _pull(w)).status == "ok"
+    g = await _gateway(w)
+    assert g.last_pulled_at == NOW
+    assert g.pull_lease_until == theirs
+
+
+async def test_cancelled_pull_releases_its_lease(
+    secret: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = await _world()
+    started = asyncio.Event()
+
+    async def hang(*_: Any, **__: Any) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(pull, "_write", hang)
+    task = asyncio.create_task(_pull(w))
+    await started.wait()
+    assert (await _gateway(w)).pull_lease_until == NOW + pull.LEASE
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    g = await _gateway(w)
+    assert g.pull_lease_until is None
+    assert g.consecutive_pull_failures == 0  # nothing was recorded
+
+
+async def test_failed_record_still_releases_the_lease(
+    secret: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = await _world()
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise OperationalError("update gateways", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(pull, "_record_ok", broken)
+    with pytest.raises(OperationalError):
+        await _pull(w)
+    assert (await _gateway(w)).pull_lease_until is None
 
 
 class GatedPolarbase(PolarbaseAdapter):
@@ -472,7 +550,7 @@ async def test_concurrent_pulls_one_skipped(secret: None, monkeypatch: pytest.Mo
     can only have been skipped because the lease was held."""
     gate = asyncio.Event()
     monkeypatch.setattr(GatedPolarbase, "gate", gate, raising=False)
-    monkeypatch.setitem(REGISTRY, GatedPolarbase.slug, GatedPolarbase)
+    monkeypatch.setitem(base._REGISTRY, GatedPolarbase.slug, GatedPolarbase)
     w = await _world(vendor=GatedPolarbase.slug)
 
     async def one() -> pull.PullOutcome:
@@ -484,6 +562,8 @@ async def test_concurrent_pulls_one_skipped(secret: None, monkeypatch: pytest.Mo
     outcomes = await asyncio.gather(one(), one())
     assert sorted(o.status for o in outcomes) == ["ok", "skipped"]
     assert (await _gateway(w)).pull_lease_until is None
+    ok = next(o for o in outcomes if o.status == "ok")
+    assert ok.written == 60 * ROOM_KEYS  # exactly one pull's rows
 
 
 async def test_expired_lease_is_reclaimed(secret: None, owner_conn: AsyncConnection) -> None:
@@ -546,7 +626,7 @@ async def test_no_transaction_open_during_fetch(
     seen: dict[str, Any] = {}
     monkeypatch.setattr(WatchedPolarbase, "engine", owner_engine, raising=False)
     monkeypatch.setattr(WatchedPolarbase, "seen", seen, raising=False)
-    monkeypatch.setitem(REGISTRY, WatchedPolarbase.slug, WatchedPolarbase)
+    monkeypatch.setitem(base._REGISTRY, WatchedPolarbase.slug, WatchedPolarbase)
     w = await _world(vendor=WatchedPolarbase.slug)
     outcome = await _pull(w)
     assert outcome.status == "ok"
@@ -557,8 +637,8 @@ async def test_no_transaction_open_during_fetch(
 
 
 async def test_pulled_reading_raises_threshold_alarm(secret: None) -> None:
-    # The fake room reads about 21 C.
-    too_warm = {"key": "too_warm", "condition": "air.temperature > 8", "severity": "major"}
+    # The fake room reads about 3 C (never below 0.7 C).
+    too_warm = {"key": "too_warm", "condition": "air.temperature > 0", "severity": "major"}
     w = await _world(rules=[too_warm])
     assert (await _pull(w)).status == "ok"
     async with system_session() as s:
@@ -579,7 +659,7 @@ class LeakyAdapter(PolarbaseAdapter):
 
 
 async def test_error_message_sanitised(secret: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(REGISTRY, LeakyAdapter.slug, LeakyAdapter)
+    monkeypatch.setitem(base._REGISTRY, LeakyAdapter.slug, LeakyAdapter)
     leaky = await _world(vendor=LeakyAdapter.slug)
     assert (await _pull(leaky)).error_class == "unexpected"
     down = await _world(slug="borealis")
@@ -645,6 +725,35 @@ async def test_pull_due_respects_interval_and_budget(
     assert (soon.integrations, soon.gateways) == (1, 1)  # only "Cloud 2" is due now
     due = await pull.pull_due(NOW + timedelta(seconds=300), http=w.http, clock=lambda: 0.0)
     assert (due.integrations, due.gateways, due.ok) == (1, 2, 2)
+
+
+async def test_pull_due_starts_with_gateways_a_budget_left_and_stamps_real_time(
+    secret: None,
+) -> None:
+    w = await _world(vendor_devices=("room-1", "room-2"))  # pull interval 300 s
+    site = await make_site(w.tenant, "depot-south")
+    second = await make_gateway(site, "Gateway 2", kind="vendor_cloud", integration=w.integration)
+    device_type = await make_device_type(w.tenant, "Room sensor 2")
+    await make_device(await make_zone(site), device_type, "room-2", "Room 2", gateway=second)
+    first_id, second_id = sorted([w.gateway.id, second.id])
+    elapsed = [0.0]
+    w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 150)
+
+    async def attempts() -> dict[UUID, datetime | None]:
+        async with system_session() as s:
+            rows = await s.execute(select(Gateway.id, Gateway.last_pull_attempt_at))
+            return {gid: at for gid, at in rows.all()}
+
+    await pull.pull_due(NOW, http=w.http, clock=lambda: elapsed[0])
+    assert (await attempts()) == {first_id: NOW, second_id: None}  # the budget cut it short
+
+    later = NOW + timedelta(seconds=300)
+    elapsed[0] = 0.0
+    # Each pull reads two pages: 50 s a request puts the second pull 100 s in.
+    w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 50)
+    await pull.pull_due(later, http=w.http, clock=lambda: elapsed[0])
+    # The one left out goes first; the other starts 100 s in and is stamped with that time.
+    assert (await attempts()) == {second_id: later, first_id: later + timedelta(seconds=100)}
 
 
 async def test_pull_due_tolerates_an_early_tick(secret: None, owner_conn: AsyncConnection) -> None:

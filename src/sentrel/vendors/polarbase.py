@@ -23,6 +23,8 @@ METRICS = {
     "defrostOn": "defrost.active",
 }
 PAGE_SIZE = 200
+# 2 h of 60 s samples for 50 devices is 30 pages; past this the pull fails rather than loop.
+MAX_PAGES = 100
 BAD_SHAPE = "vendor sent an unexpected response shape"
 
 
@@ -55,7 +57,7 @@ class PolarbaseAdapter(VendorAdapter):
         rows: list[Snapshot] = []
         token: str | None = None
         seen: set[str] = set()
-        while True:
+        for _ in range(MAX_PAGES):
             params = {"limit": str(PAGE_SIZE)}
             if token is not None:
                 params["page_token"] = token
@@ -77,6 +79,8 @@ class PolarbaseAdapter(VendorAdapter):
             if not isinstance(token, str) or token in seen:
                 raise VendorPermanentError(BAD_SHAPE)
             seen.add(token)
+        else:
+            raise VendorPermanentError("vendor sent more pages than the adapter reads")
         caps = self.capabilities()
         return filter_snapshots(
             rows, set(vendor_device_ids), since, filters_by_time=caps.filters_by_time
