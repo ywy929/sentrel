@@ -32,4 +32,15 @@ def store_from_settings(settings: "Settings") -> BlobStore:
         return LocalStore(
             Path(settings.blob_local_dir), settings.blob_signing_secret, settings.api_url
         )
-    raise NotImplementedError(f"blob store {settings.blob_store!r} is not available yet")
+    assert settings.blob_bucket  # Settings validation guarantees it for non-local stores
+    if settings.blob_store == "s3":
+        from sentrel.blobs.s3 import S3Store
+
+        return S3Store(
+            settings.blob_bucket,
+            endpoint_url=settings.s3_endpoint_url,
+            region=settings.s3_region,
+        )
+    from sentrel.blobs.gcs import GcsStore
+
+    return GcsStore(settings.blob_bucket)

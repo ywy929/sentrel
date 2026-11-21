@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     blob_signing_secret: str = DEV_BLOB_SIGNING_SECRET
     blob_max_bytes: int = 10485760
     blob_bucket: str | None = None
+    s3_endpoint_url: str | None = None
+    s3_region: str = "us-east-1"
     api_url: str = "http://localhost:8000"
     broker_url: str = "mqtt://localhost:1883"
     dead_letter_path: str = "var/dead-letter.jsonl"
