@@ -319,6 +319,9 @@ async def test_e2e_commander_is_exact_and_refused_publish_is_a_send_error(
     async with commander as mqtt:
         assert await _puback_code(mqtt, downlink_topic(gateway_id, "rc-1")) < 0x80
         assert await _puback_code(mqtt, uplink_topic(gateway_id, "rc-1")) >= 0x80
+        # Not even under its own username: the rule that lets a gateway publish its own uplinks
+        # must not reach the commander.
+        assert await _puback_code(mqtt, uplink_topic(COMMANDER_USERNAME, "x")) >= 0x80
         assert await _granted(mqtt, DOWNLINK_FILTER) is False
         assert await _granted(mqtt, f"sentrel/gw/{gateway_id}/down/+") is False
 

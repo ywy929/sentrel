@@ -345,8 +345,9 @@ scheduler --every minute--> API /internal/vendors/pull --> adapter --HTTP--> ven
 
 An adapter (`src/sentrel/vendors/`) subclasses `VendorAdapter`, sets `slug`, `display_name` and
 `channel_keys` (the sentrel channels it can fill, e.g. `air.temperature`), declares
-`capabilities()`, and implements one method, `fetch(vendor_device_ids, since)`, which returns
-normalised `Snapshot(vendor_device_id, ts, readings)` rows. No vendor shape crosses that
+`capabilities()`, and implements `fetch(vendor_device_ids, since)`, which returns normalised
+`Snapshot(vendor_device_id, ts, readings)` rows. It overrides `send_command` only when its
+`commands` capability is true; the base raises `VendorPermanentError`. No vendor shape crosses that
 boundary, and core code never branches on a vendor slug; it reads capabilities:
 
 | Capability | Meaning |
@@ -354,6 +355,7 @@ boundary, and core code never branches on a vendor slug; it reads capabilities:
 | `filters_by_time` | The vendor honours `since` itself; otherwise the framework drops older rows. |
 | `pull_margin_seconds` | How far before the last pull the next window reaches back. |
 | `page_size` | The vendor's page size, when it paginates. |
+| `commands` | The adapter implements `send_command`; otherwise a command to its devices is refused. |
 
 A row with no or unparseable timestamp is dropped, never stamped with the current time. A
 vendor id sentrel has no device for is ignored. `GET /api/v1/vendors` lists the registered
@@ -690,7 +692,8 @@ or a schedule.
 - **Broker:** the command is published once, QoS 1, to
   `sentrel/gw/{gatewayId}/down/{externalId}` as `{"commandId", "name", "params"}`, by the broker
   user `sentrel-commander` (password `SENTREL_COMMANDER_SECRET`, which must differ from the other
-  secrets). That user may only publish downlinks; a gateway may only subscribe to its own. A
+  secrets). The broker's ACL lets that user publish downlinks and nothing else (no uplink publish, no
+  subscribe); a gateway may only subscribe to its own downlinks. A
   refusal by the broker (a failure PUBACK) is a failed send. The simulator listens on its
   gateway's downlink and holds a commanded setpoint.
 - **Vendor:** a single call to the vendor cloud's command API, through the vendor client with
@@ -738,6 +741,8 @@ The **tick** (`POST /internal/control/tick`, the scheduler's fourth job, every 6
   changing only its parameters fires nothing until the next boundary.
 - **DST.** A step time in a spring-forward gap fires at the matching instant after the gap; a
   time repeated by a fall-back fires once, at the first occurrence.
+- **New and re-enabled schedules.** A schedule created, re-pointed or re-enabled has a NULL or
+  stale stored boundary, so its current step fires on the next tick.
 - **While locked.** The tick still claims each new boundary but sends nothing (counted as
   `locked`). Unlocking therefore sends nothing: the device stays as it was until the next
   boundary.
@@ -751,7 +756,7 @@ have been sent: check the device before retrying.
 ### Try it
 
 ```bash
-# arm the seed's first site, then command a seeded controller (the seed arms Quayside Hub already)
+# command a seeded controller (the seed arms Quayside Hub already)
 curl -s localhost:8000/api/v1/devices/<deviceId>/commands -H 'authorization: Bearer <accessToken>' \
   -H 'content-type: application/json' -d '{"name":"set_setpoint","params":{"value":-19}}'
 ```
@@ -771,8 +776,9 @@ the setpoint; for a vendor device (`cn-fridge-1`, behind the fake chillnet) the 
 - Commands are not available through MCP or the assistant, which stay read-only.
 - One MQTT connection is opened per command (connect, publish, disconnect), which is fine at
   demo rates.
-- On a DST spring-forward day, two steps whose local times both fall in or at the gap can map to
-  the same instant: only the later step fires that day.
+- On a DST spring-forward day, a step inside the gap and the step exactly one hour later
+  can map to the same instant (Europe/London, 2026-03-29: 01:30 and 02:30 are both 01:30 UTC):
+  only the later step fires that day.
 - The tick has no time budget of its own. It sends serially, and the scheduler's 300 s request
   timeout is the only bound. Overlapping ticks are safe: boundary claims are exclusive.
 - Profile and schedule writes are admin only.

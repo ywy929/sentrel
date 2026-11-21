@@ -22,7 +22,7 @@ from sentrel.control import commands
 from sentrel.control.commands import UserIssuer, issue_command
 from sentrel.control.dispatch import Senders, SendTarget, VendorSender, command_http
 from sentrel.control.models import Command, ControlProfile, ZoneSchedule
-from sentrel.control.tick import TickCounts, run_tick
+from sentrel.control.tick import TickCounts, _apply, _schedules, run_tick
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device
 from sentrel.fakevendors import chillnet as fake_chillnet
@@ -328,6 +328,76 @@ async def test_disabled_schedule_and_deleted_zone_skipped() -> None:
     assert w.broker.targets == []
     assert await _last_boundary(w.schedule) is None
     assert await _last_boundary(gone) is None
+
+
+async def _fire_after_edit(w: World, edit: Any) -> TickCounts:
+    """Snapshot the schedules, apply ``edit`` (an admin's change), then fire from the snapshot."""
+    (due,) = await _schedules(w.tenant.id)
+    async with system_session() as s:
+        await edit(s)
+    counts = TickCounts()
+    await _apply(w.tenant.id, due, at(6, 30), w.senders, counts)
+    return counts
+
+
+@pytest.mark.parametrize("edit", ["disable", "delete", "repoint", "drop_profile"])
+async def test_edit_between_snapshot_and_claim_is_not_fired(edit: str) -> None:
+    """The claim is the gate: a schedule disabled, deleted or re-pointed since the list is idle."""
+    w = await _world(devices=1)
+
+    async def apply(s: Any) -> None:
+        mine = ZoneSchedule.id == w.schedule.id
+        if edit == "disable":
+            await s.execute(update(ZoneSchedule).where(mine).values(enabled=False))
+        elif edit == "delete":
+            await s.execute(update(ZoneSchedule).where(mine).values(deleted_at=at(0)))
+        elif edit == "repoint":
+            other = ControlProfile(
+                tenant_id=w.tenant.id,
+                name="Other",
+                device_type_id=w.device_type.id,
+                steps=[{"at": "06:00", "command": "start_defrost", "params": {}}],
+            )
+            s.add(other)
+            await s.flush()
+            await s.execute(
+                update(ZoneSchedule).where(mine).values(profile_id=other.id, last_boundary_at=None)
+            )
+        else:
+            await s.execute(
+                update(ControlProfile)
+                .where(ControlProfile.id == w.schedule.profile_id)
+                .values(deleted_at=at(0))
+            )
+
+    counts = await _fire_after_edit(w, apply)
+    assert counts == TickCounts()
+    assert w.broker.targets == []
+    assert await _commands() == []
+    assert await _last_boundary(w.schedule) is None
+
+
+async def test_step_edit_between_snapshot_and_claim_is_honoured() -> None:
+    w = await _world(devices=1)
+
+    async def edit(s: Any) -> None:
+        await s.execute(
+            update(ControlProfile)
+            .where(ControlProfile.device_type_id == w.device_type.id)
+            .values(steps=[{"at": "06:00", "command": "set_setpoint", "params": {"value": -5}}])
+        )
+
+    counts = await _fire_after_edit(w, edit)
+    assert counts.fired == 1
+    assert w.sent() == [("fridge-0", "set_setpoint", {"value": -5})]
+
+
+async def test_commands_get_their_own_created_at() -> None:
+    w = await _world(devices=1)
+    await run_tick(at(6, 30), senders=w.senders)  # the injected now is the boundary clock only
+    (row,) = await _commands()
+    assert row.created_at != at(6, 30)
+    assert abs(datetime.now(UTC) - row.created_at) < timedelta(minutes=5)
 
 
 async def test_stale_pending_rejected_abandoned() -> None:

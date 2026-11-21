@@ -73,9 +73,12 @@ async def test_vendor_catalog_lists_registered(client: httpx.AsyncClient) -> Non
             "slug": "dummy",
             "displayName": "Dummy Cloud",
             "channelKeys": ["air.temperature", "air.humidity"],
-            "capabilities": {"filtersByTime": True, "pullMarginSeconds": 900},
+            "capabilities": {"filtersByTime": True, "pullMarginSeconds": 900, "commands": False},
         }
     ]
+    by_slug = {v["slug"]: v["capabilities"]["commands"] for v in response.json()}
+    assert by_slug["chillnet"] is True
+    assert by_slug["polarbase"] is False
 
 
 async def test_integration_crud_admin_only(client: httpx.AsyncClient) -> None:

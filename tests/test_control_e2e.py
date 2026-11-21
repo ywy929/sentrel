@@ -175,8 +175,8 @@ async def test_e2e_tick_drives_broker_device(
 
     now = datetime.now(UTC).replace(second=30, microsecond=0)
     step_at = (now - timedelta(minutes=1)).astimezone(UTC).strftime("%H:%M")
-    # A step one minute before now fires through the tick (unless that minute is the
-    # previous day's: a step later today than now is not crossed, so only test mid-day).
+    # A step one minute before now is the latest crossed boundary (a step just after midnight
+    # still counts: yesterday's candidates are tried too), so the tick fires it.
     profile = await client.post(
         f"{API}/control-profiles",
         json={

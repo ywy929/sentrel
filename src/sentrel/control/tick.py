@@ -9,7 +9,9 @@ request names one), then works on each tenant in its own tenant sessions:
 2. **Schedules.** For each live, enabled schedule of a live zone with a live profile, the
    latest crossed boundary in the site's time zone (``boundaries.latest_crossed``).
 3. **Claim.** A boundary other than the stored one is claimed with a conditional ``UPDATE``,
-   committed; only the claimer goes on, so concurrent ticks fire each boundary once. After
+   committed; only the claimer goes on, so concurrent ticks fire each boundary once. The
+   claim re-reads the schedule and its profile, so a schedule disabled, deleted or re-pointed
+   since the list is not fired and a step edited since is honoured. After
    downtime only the latest boundary fires. Editing a step's time can make another instant
    the latest and fire at once; editing only its params fires nothing until the next one.
 4. **Locked.** On a write-locked site the claim stands but nothing is sent (``locked``), so
@@ -28,7 +30,7 @@ went away (``NotFound``). A schedule or tenant that fails outright is logged; th
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -66,12 +68,16 @@ class TickCounts:
 @dataclass(frozen=True)
 class _Due:
     schedule_id: UUID
-    last_boundary_at: datetime | None
+    profile_id: UUID
     zone_id: UUID
     site_id: UUID
     timezone: str
+
+
+@dataclass(frozen=True)
+class _Claim:
     device_type_id: UUID
-    steps: list[dict[str, Any]]
+    step: dict[str, Any]
 
 
 async def _abandon(tenant_id: UUID, now: datetime) -> int:
@@ -95,12 +101,10 @@ async def _schedules(tenant_id: UUID) -> list[_Due]:
         rows = await db.execute(
             select(
                 ZoneSchedule.id,
-                ZoneSchedule.last_boundary_at,
+                ZoneSchedule.profile_id,
                 Zone.id,
                 Zone.site_id,
                 Site.timezone,
-                ControlProfile.device_type_id,
-                ControlProfile.steps,
             )
             .join(Zone, Zone.id == ZoneSchedule.zone_id)
             .join(Site, Site.id == Zone.site_id)
@@ -117,26 +121,53 @@ async def _schedules(tenant_id: UUID) -> list[_Due]:
         return [_Due(*row) for row in rows]
 
 
-async def _claim(tenant_id: UUID, schedule_id: UUID, boundary: datetime) -> bool:
+async def _claim(tenant_id: UUID, due: _Due, now: datetime) -> _Claim | None:
+    """Claim the schedule's latest boundary, judged on the rows as they are now.
+
+    The list was read some time ago and sends are slow, so the schedule must still be live,
+    enabled and on the same live profile, and the boundary is computed from the profile's
+    current steps. The schedule row is locked while it is read, so concurrent ticks queue and
+    the later one sees the stored boundary.
+    """
     async with tenant_session(tenant_id) as db:
-        claimed = await db.scalar(
-            update(ZoneSchedule)
-            .where(
-                ZoneSchedule.id == schedule_id,
-                ZoneSchedule.last_boundary_at.is_distinct_from(boundary),
+        row = (
+            await db.execute(
+                select(
+                    ZoneSchedule.last_boundary_at,
+                    ControlProfile.device_type_id,
+                    ControlProfile.steps,
+                )
+                .join(ControlProfile, ControlProfile.id == ZoneSchedule.profile_id)
+                .where(
+                    ZoneSchedule.id == due.schedule_id,
+                    ZoneSchedule.profile_id == due.profile_id,
+                    ZoneSchedule.deleted_at.is_(None),
+                    ZoneSchedule.enabled.is_(True),
+                    ControlProfile.deleted_at.is_(None),
+                )
+                .with_for_update(of=ZoneSchedule)
             )
+        ).first()
+        if row is None:
+            return None
+        last_boundary_at, device_type_id, steps = row
+        times = [time.fromisoformat(step["at"]) for step in steps]
+        boundary, index = latest_crossed(times, ZoneInfo(due.timezone), now)
+        if boundary == last_boundary_at:
+            return None
+        await db.execute(
+            update(ZoneSchedule)
+            .where(ZoneSchedule.id == due.schedule_id)
             .values(last_boundary_at=boundary)
-            .returning(ZoneSchedule.id)
         )
-        return claimed is not None
+        return _Claim(device_type_id, steps[index])
 
 
 async def _apply(
     tenant_id: UUID, due: _Due, now: datetime, senders: Senders, counts: TickCounts
 ) -> None:
-    times = [time.fromisoformat(step["at"]) for step in due.steps]
-    boundary, index = latest_crossed(times, ZoneInfo(due.timezone), now)
-    if boundary == due.last_boundary_at or not await _claim(tenant_id, due.schedule_id, boundary):
+    claim = await _claim(tenant_id, due, now)
+    if claim is None:
         return
     async with tenant_session(tenant_id) as db:
         locked = await site_is_locked(db, due.site_id, for_share=False)
@@ -145,7 +176,7 @@ async def _apply(
                 select(Device.id)
                 .where(
                     Device.zone_id == due.zone_id,
-                    Device.device_type_id == due.device_type_id,
+                    Device.device_type_id == claim.device_type_id,
                     Device.in_service.is_(True),
                     Device.deleted_at.is_(None),
                 )
@@ -156,7 +187,7 @@ async def _apply(
         counts.locked += 1
         return
     counts.fired += 1
-    step = due.steps[index]
+    step = claim.step
     for device_id in device_ids:
         counts.commands += 1
         try:
@@ -167,7 +198,7 @@ async def _apply(
                 step["params"],
                 issuer=ScheduleIssuer(due.schedule_id),
                 senders=senders,
-                now=now,
+                now=datetime.now(UTC),
             )
         except (ValidationFailed, Conflict, NotFound) as exc:
             logger.warning(
