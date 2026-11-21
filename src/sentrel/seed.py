@@ -16,6 +16,12 @@ controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reportin
 ``simulator_config`` rotates the broker credentials of every broker gateway of the demo tenants
 and returns them, with each gateway's devices, in the simulator's config shape.
 
+Control: the "Refrigeration controller" type declares ``set_setpoint`` and ``start_defrost``
+(only when it declares no commands yet). Sites are write-locked by default; the first site of the
+first demo tenant is armed, by one lock event attributed to that tenant's seed admin user, and
+only when the site has no lock event yet, so an operator's later lock is never undone. That tenant
+also gets the profile "Night setback" and one schedule of it in the armed site's first zone.
+
 Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
 ``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, one
 per zone of that site in turn. Their external ids are the vendor ids ``fakevendor_configs`` lists.
@@ -32,6 +38,8 @@ from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.broker.credentials import issue_secret
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import ChannelSpec
+from sentrel.control.models import ControlProfile, SiteWriteLockEvent, ZoneSchedule
+from sentrel.control.spec import Commands
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
@@ -102,6 +110,24 @@ DEVICE_DECODERS: dict[str, str] = {"Room sensor": "coldroom_v1"}
 # The decoder every seeded type had before the broker lane; only that one is ever replaced.
 _PHASE_2_DECODER = "passthrough"
 
+# device type name -> commands, in the shape the API takes them
+DEVICE_COMMANDS: dict[str, list[dict[str, object]]] = {
+    "Refrigeration controller": [
+        {
+            "name": "set_setpoint",
+            "params": [{"key": "value", "dataType": "number", "min": -30, "max": 10}],
+        },
+        {"name": "start_defrost"},
+    ],
+}
+
+PROFILE_NAME = "Night setback"
+PROFILE_DEVICE_TYPE = "Refrigeration controller"
+PROFILE_STEPS: list[dict[str, object]] = [
+    {"at": "06:00", "command": "set_setpoint", "params": {"value": -20}},
+    {"at": "22:00", "command": "set_setpoint", "params": {"value": -18}},
+]
+
 # device type name -> (alarm rules in the API's shape, reportingIntervalSeconds)
 DEVICE_ALARMS: dict[str, tuple[list[dict[str, str]], int]] = {
     "Room sensor": (
@@ -154,6 +180,7 @@ def fakevendor_configs(secrets: dict[str, str]) -> dict[str, FakeConfig]:
 
 
 _specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
+_command_specs: TypeAdapter[Commands] = TypeAdapter(Commands)
 
 
 @dataclass
@@ -162,6 +189,7 @@ class SeedSummary:
         default_factory=lambda: (
             {"tenants": 0, "sites": 0, "zones": 0, "users": 0, "memberships": 0}
             | {"device_types": 0, "gateways": 0, "devices": 0, "integrations": 0}
+            | {"profiles": 0, "schedules": 0, "lock_events": 0}
         )
     )
     sign_ins: list[str] = field(default_factory=list)
@@ -233,6 +261,13 @@ async def _get_or_create_device_type(
         summary.created["device_types"] += 1
     elif device_type.decoder == _PHASE_2_DECODER and decoder != _PHASE_2_DECODER:
         device_type.decoder = decoder
+        await session.flush()
+    commands = DEVICE_COMMANDS.get(name)
+    if commands is not None and not device_type.commands:
+        # Stored the way the API stores them (validated, dumped by alias).
+        device_type.commands = [
+            c.model_dump(by_alias=True) for c in _command_specs.validate_python(commands)
+        ]
         await session.flush()
     alarms = DEVICE_ALARMS.get(name)
     if alarms is not None and not device_type.alarm_rules:
@@ -390,6 +425,66 @@ async def _ensure_device(
     summary.created["devices"] += 1
 
 
+async def _arm_site(session: AsyncSession, summary: SeedSummary, site: Site, admin: User) -> None:
+    """Unlock the site by one lock event from ``admin``, unless it already has a lock event."""
+    has_event = (
+        await session.scalars(
+            select(SiteWriteLockEvent.id).where(SiteWriteLockEvent.site_id == site.id)
+        )
+    ).first()
+    if has_event is not None:
+        return
+    before = site.write_locked
+    site.write_locked = False
+    session.add(
+        SiteWriteLockEvent(
+            tenant_id=site.tenant_id,
+            site_id=site.id,
+            locked_before=before,
+            locked_after=False,
+            changed_by_user_id=admin.id,
+        )
+    )
+    await session.flush()
+    summary.created["lock_events"] += 1
+
+
+async def _ensure_schedule(
+    session: AsyncSession, summary: SeedSummary, tenant: Tenant, zone: Zone, device_type: DeviceType
+) -> None:
+    """The demo profile (by name) and, unless the zone has a live schedule, one of it."""
+    profile = (
+        await session.scalars(
+            select(ControlProfile).where(
+                ControlProfile.tenant_id == tenant.id,
+                func.lower(ControlProfile.name) == PROFILE_NAME.lower(),
+                ControlProfile.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if profile is None:
+        profile = ControlProfile(
+            tenant_id=tenant.id,
+            name=PROFILE_NAME,
+            device_type_id=device_type.id,
+            steps=[dict(step) for step in PROFILE_STEPS],
+        )
+        session.add(profile)
+        await session.flush()
+        summary.created["profiles"] += 1
+    scheduled = (
+        await session.scalars(
+            select(ZoneSchedule.id).where(
+                ZoneSchedule.zone_id == zone.id, ZoneSchedule.deleted_at.is_(None)
+            )
+        )
+    ).first()
+    if scheduled is None:
+        session.add(ZoneSchedule(tenant_id=tenant.id, zone_id=zone.id, profile_id=profile.id))
+        await session.flush()
+        summary.created["schedules"] += 1
+
+
 async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
     """Create whatever demo data is missing, in ``session`` (system scope). Never updates."""
     summary = SeedSummary()
@@ -397,7 +492,7 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
         session, summary, PLATFORM_ADMIN_EMAIL, password, "Platform Admin", platform_admin=True
     )
 
-    for slug, (tenant_name, sites) in DEMO.items():
+    for tenant_number, (slug, (tenant_name, sites)) in enumerate(DEMO.items()):
         tenant = (
             await session.scalars(
                 select(Tenant).where(Tenant.slug == slug, Tenant.deleted_at.is_(None))
@@ -414,6 +509,8 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                 session, summary, f"{role}@{slug}.example", password, f"{tenant_name} {role}"
             )
             await _ensure_membership(session, summary, tenant, user, role)
+            if role == "admin":
+                admin = user
 
         types = {
             name: await _get_or_create_device_type(session, summary, tenant, name, channels)
@@ -472,6 +569,11 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
                     f"{site_slug}-{number}-rc",
                     f"{zone_name} controller",
                     None,
+                )
+            if tenant_number == 0 and site_number == 0:
+                await _arm_site(session, summary, site, admin)
+                await _ensure_schedule(
+                    session, summary, tenant, site_zones[0], types[PROFILE_DEVICE_TYPE]
                 )
             if site_number == 0:
                 for vendor, (_, _, vendor_devices) in VENDOR_DEMO.items():

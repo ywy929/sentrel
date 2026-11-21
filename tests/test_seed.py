@@ -510,3 +510,105 @@ async def test_seed_show_secrets_needs_fakevendor_config(
     result = await cli_runner.invoke(["seed", "--show-secrets"])
     assert result.exit_code == 1
     assert "--fakevendor-config" in result.output
+
+
+async def _control_state(conn: AsyncConnection) -> dict[str, object]:
+    async def rows(sql: str) -> list[tuple[object, ...]]:
+        return [tuple(r) for r in (await conn.execute(text(sql))).all()]
+
+    return {
+        "commands": await rows(
+            "select name, commands::text from device_types order by tenant_id, name"
+        ),
+        "profiles": await rows("select id, name, steps::text from control_profiles"),
+        "schedules": await rows("select id, zone_id, profile_id, enabled from zone_schedules"),
+        "events": await rows("select id, site_id from site_write_lock_events"),
+        "unlocked": await rows("select slug from sites where not write_locked order by slug"),
+    }
+
+
+async def test_seed_control_idempotent(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    first = await _control_state(owner_conn)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert await _control_state(owner_conn) == first
+
+    # Only the controller type declares commands, exactly the two the demo needs.
+    by_type: dict[str, set[str]] = {}
+    for name, declared in first["commands"]:  # type: ignore[attr-defined]
+        by_type.setdefault(name, set()).add(declared)
+    assert by_type["Room sensor"] == {"[]"}
+    assert len(by_type["Refrigeration controller"]) == 1
+    declared = json.loads(next(iter(by_type["Refrigeration controller"])))
+    assert [(c["name"], c["params"]) for c in declared] == [
+        ("set_setpoint", [{"key": "value", "dataType": "number", "min": -30, "max": 10}]),
+        ("start_defrost", []),
+    ]
+
+    # One site is armed: the first of the first tenant, by one event from that tenant's admin.
+    assert first["unlocked"] == [("quayside-hub",)]
+    event = (
+        await owner_conn.execute(
+            text(
+                "select e.locked_before, e.locked_after, e.changed_by_principal_id, u.email, "
+                "s.slug from site_write_lock_events e join sites s on s.id = e.site_id "
+                "join users u on u.id = e.changed_by_user_id"
+            )
+        )
+    ).all()
+    assert [tuple(r) for r in event] == [
+        (True, False, None, "admin@northwind-cold.example", "quayside-hub")
+    ]
+
+    # One profile, with its two steps, and one schedule in the armed site's first zone.
+    profile = (
+        await owner_conn.execute(
+            text(
+                "select p.name, p.steps, t.name from control_profiles p join device_types t "
+                "on t.id = p.device_type_id"
+            )
+        )
+    ).all()
+    assert [tuple(r) for r in profile] == [
+        (
+            "Night setback",
+            [
+                {"at": "06:00", "command": "set_setpoint", "params": {"value": -20}},
+                {"at": "22:00", "command": "set_setpoint", "params": {"value": -18}},
+            ],
+            "Refrigeration controller",
+        )
+    ]
+    zone = (
+        await owner_conn.execute(
+            text(
+                "select z.name, s.slug, zs.enabled from zone_schedules zs "
+                "join zones z on z.id = zs.zone_id join sites s on s.id = z.site_id"
+            )
+        )
+    ).all()
+    assert [tuple(r) for r in zone] == [("Blast Freezer 1", "quayside-hub", True)]
+
+
+async def test_seed_control_never_undoes_an_operator(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    # The operator locks the armed site again and changes a type's commands.
+    await owner_conn.execute(text("update sites set write_locked = true"))
+    mine = '[{"name": "reboot", "params": []}]'
+    await owner_conn.execute(
+        text(
+            "update device_types set commands = cast(:c as jsonb) "
+            "where name = 'Refrigeration controller'"
+        ),
+        {"c": mine},
+    )
+    before = await _control_state(owner_conn)
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert await _control_state(owner_conn) == before
+    assert before["unlocked"] == []
