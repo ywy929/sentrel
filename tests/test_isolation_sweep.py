@@ -210,6 +210,7 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
     device = await make_device(zone, device_type, gateway=gateway)
     _, key = await make_service_key(tenant_b, scopes=("hierarchy:read", "telemetry:read"))
     _, write_key = await make_service_key(tenant_b, scopes=("telemetry:write",), name="writer")
+    integration = await make_integration(tenant_b)
     headers_b = auth_headers(admin_b, tenant_b)
 
     paths = [
@@ -218,6 +219,8 @@ async def test_deleted_tenant_is_unreachable_at_every_level(client: httpx.AsyncC
         f"{API}/zones/{zone.id}",
         f"{API}/members",
         f"{API}/service-principals",
+        f"{API}/integrations",
+        f"{API}/integrations/{integration.id}",
     ]
     catalogue_paths = [
         f"{API}/device-types",

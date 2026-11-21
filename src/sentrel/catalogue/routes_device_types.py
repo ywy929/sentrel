@@ -16,7 +16,7 @@ from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
-from sentrel.errors import AppError, Conflict, NotFound
+from sentrel.errors import AppError, Conflict, NotFound, body_error
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
@@ -118,8 +118,7 @@ def _dump_rules(rules: list[AlarmRuleSpec]) -> list[dict[str, object]]:
 
 def _unprocessable(message: str, field: str) -> AppError:
     """The same 422 envelope request validation produces, for a check that needs the stored row."""
-    error = {"type": "value_error", "loc": ["body", field], "msg": message}
-    return AppError("validation_error", "Request validation failed", 422, {"errors": [error]})
+    return body_error(field, message)
 
 
 def _out(device_type: DeviceType) -> DeviceTypeOut:

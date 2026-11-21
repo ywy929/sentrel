@@ -23,7 +23,7 @@ from sentrel.catalogue.routes_device_types import router as device_types_router
 from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
 from sentrel.devices.routes_gateways import router as gateways_router
-from sentrel.errors import UNAUTHENTICATED_MESSAGE, AppError
+from sentrel.errors import UNAUTHENTICATED_MESSAGE, VALIDATION_MESSAGE, AppError
 from sentrel.hierarchy.routes_sites import router as sites_router
 from sentrel.hierarchy.routes_zones import router as zones_router
 from sentrel.identity.routes_auth import router as auth_router
@@ -88,7 +88,7 @@ async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     return _envelope(
         422,
         "validation_error",
-        "Request validation failed",
+        VALIDATION_MESSAGE,
         {"errors": jsonable_encoder(errors, custom_encoder={Exception: str})},
     )
 

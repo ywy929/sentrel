@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.devices.models import Gateway
-from sentrel.errors import AppError, Conflict, NotFound
+from sentrel.errors import AppError, Conflict, NotFound, body_error
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
@@ -179,8 +179,7 @@ def _out(row: VendorIntegration) -> IntegrationOut:
 
 def _unprocessable(message: str, field: str) -> AppError:
     """The same 422 envelope request validation produces, for a check that needs the registry."""
-    error = {"type": "value_error", "loc": ["body", field], "msg": message}
-    return AppError("validation_error", "Request validation failed", 422, {"errors": [error]})
+    return body_error(field, message)
 
 
 async def load_integration(

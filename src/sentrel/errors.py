@@ -45,3 +45,18 @@ class ServiceUnavailable(AppError):
 class BadRequest(AppError):
     def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(code, message, 400, details)
+
+
+VALIDATION_MESSAGE = "Request validation failed"
+
+
+class ValidationFailed(AppError):
+    """The 422 envelope request validation produces, for a check a route makes itself."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        super().__init__("validation_error", VALIDATION_MESSAGE, 422, {"errors": errors})
+
+
+def body_error(field: str, message: str) -> ValidationFailed:
+    """A 422 for one body field, shaped like request validation's own errors."""
+    return ValidationFailed([{"type": "value_error", "loc": ["body", field], "msg": message}])

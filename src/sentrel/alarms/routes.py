@@ -28,7 +28,7 @@ from sentrel.alarms import store
 from sentrel.alarms.models import SEVERITIES, Alarm
 from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.models import Device, Gateway
-from sentrel.errors import AppError, Conflict, NotFound
+from sentrel.errors import AppError, Conflict, NotFound, body_error
 from sentrel.hierarchy.models import Zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -351,8 +351,7 @@ async def shelve(
 
 
 def _bad_until(message: str) -> AppError:
-    error = {"loc": ["body", "until"], "msg": message, "type": "value_error"}
-    return AppError("validation_error", "Request validation failed", 422, {"errors": [error]})
+    return body_error("until", message)
 
 
 @router.post("/{alarm_id}/unshelve", response_model=AlarmOut)
