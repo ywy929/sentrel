@@ -38,6 +38,7 @@ from sentrel.identity.passwords import (
     normalize_email,
     validate_new_password,
 )
+from sentrel.mcp.stdio import run_stdio
 from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
 from sentrel.seed import VENDOR_DEMO, fakevendor_configs, seed_demo, simulator_config
 from sentrel.settings import Settings
@@ -384,3 +385,26 @@ def fakevendor(
         else fake_chillnet.create_app(loaded)
     )
     uvicorn.run(served, host=host, port=port)
+
+
+@app.command("mcp")
+def mcp(
+    service_key: Annotated[
+        str | None,
+        typer.Option(
+            envvar="SENTREL_MCP_SERVICE_KEY",
+            help="A service key holding mcp:use; the session acts as that key.",
+        ),
+    ] = None,
+) -> None:
+    """Serve the MCP tools over stdio (stdout is the protocol; logs go to stderr)."""
+    if not service_key:
+        typer.echo("A service key is required: --service-key or SENTREL_MCP_SERVICE_KEY", err=True)
+        raise typer.Exit(code=2)
+    try:
+        served = asyncio.run(run_stdio(Settings(), service_key))
+    except KeyboardInterrupt:
+        return
+    if not served:
+        typer.echo("The service key is not valid or does not hold mcp:use", err=True)
+        raise typer.Exit(code=2)
