@@ -38,6 +38,26 @@ def slot_of(t: datetime) -> int:
     return math.floor(t.timestamp() / SLOT_SECONDS)
 
 
+class Overrides:
+    """Values set by commands: from its 60 s slot on, a device reports the new value."""
+
+    def __init__(self) -> None:
+        self._set: dict[str, list[tuple[int, str, float]]] = {}
+
+    def record(self, vendor_id: str, slot: int, key: str, value: float) -> None:
+        self._set.setdefault(vendor_id, []).append((slot, key, value))
+
+    def apply(
+        self, vendor_id: str, slot: int, readings: dict[str, float | bool]
+    ) -> dict[str, float | bool]:
+        """``readings`` with the latest override at or before ``slot`` of each key it has."""
+        out = dict(readings)
+        for at, key, value in self._set.get(vendor_id, []):
+            if at <= slot and key in out:
+                out[key] = value
+        return out
+
+
 def is_malformed(config: FakeConfig, slot: int) -> bool:
     return config.malformed_every is not None and slot % config.malformed_every == 0
 

@@ -170,6 +170,37 @@ def test_site_write_lock_events_table(database: Database) -> None:
     assert columns[("sites", "write_locked")][4] == "true"
 
 
+def test_commands_table_indexes_and_checks(database: Database) -> None:
+    snapshot = _snapshot(database.url(OWNER))
+    assert ("commands", "r", True, True) in snapshot["tables"]
+    columns = {(r[1]): r for r in snapshot["columns"] if r[0] == "commands"}
+    assert columns["params"][2:4] == ("jsonb", "NO")
+    for nullable in (
+        "retryable",
+        "error",
+        "vendor_ref",
+        "issued_by_user_id",
+        "issued_by_principal_id",
+        "schedule_id",
+        "finished_at",
+    ):
+        assert columns[nullable][3] == "YES", nullable
+    assert "deleted_at" not in columns  # commands are never deleted
+    indexes = {row[1]: row[2] for row in snapshot["indexes"] if row[0] == "commands"}
+    assert indexes["ix_commands_tenant_id_device_id_created_at"].endswith(
+        "USING btree (tenant_id, device_id, created_at DESC)"
+    )
+    assert indexes["ix_commands_created_at_pending"].endswith(
+        "USING btree (created_at) WHERE (status = 'pending'::text)"
+    )
+    constraints = {row[1]: row[2] for row in snapshot["constraints"] if row[0] == "commands"}
+    assert constraints["fk_commands_tenant_id_device_id_devices"] == (
+        "FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)"
+    )
+    for name in ("status", "transport", "issued_by_exactly_one"):
+        assert f"ck_commands_{name}" in constraints, name
+
+
 def test_migrated_database_is_at_head(database: Database) -> None:
     cfg = alembic_config(database.url(OWNER))
     head = ScriptDirectory.from_config(cfg).get_current_head()

@@ -61,6 +61,7 @@ def test_capabilities_defaults_and_error_classes() -> None:
     caps = Capabilities()
     assert (caps.filters_by_time, caps.pull_margin_seconds) == (False, 1800)
     assert caps.page_size is None
+    assert caps.commands is False
     assert issubclass(VendorAuthError, VendorPermanentError)
     assert VendorTransientError(retry_after=3.0).retry_after == 3.0
     assert VendorTransientError().retry_after is None
@@ -107,3 +108,11 @@ def test_parse_ts(value: object, expected: datetime | None) -> None:
     assert got == expected
     if got is not None:
         assert got.utcoffset() == timedelta(0)
+
+
+async def test_base_adapter_refuses_commands() -> None:
+    adapter = _adapter(slug="alpha", display_name="Alpha")(None, "http://x", "s")  # type: ignore[arg-type]
+    with pytest.raises(VendorPermanentError) as info:
+        await adapter.send_command("dev-1", "start_defrost", {})
+    assert str(info.value) == "vendor does not accept commands"
+    assert info.value.status is None

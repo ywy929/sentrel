@@ -63,11 +63,12 @@ class VendorHttp:
         *,
         headers: Mapping[str, str] | None = None,
         params: Mapping[str, str] | None = None,
+        json: Any = None,
     ) -> Any:
         attempt = 0
         while True:
             try:
-                return await self._once(method, url, headers, params)
+                return await self._once(method, url, headers, params, json)
             except VendorTransientError as exc:
                 if attempt >= self._max_retries:
                     raise
@@ -84,10 +85,13 @@ class VendorHttp:
         url: str,
         headers: Mapping[str, str] | None,
         params: Mapping[str, str] | None,
+        json: Any,
     ) -> httpx.Response | Exception:
         """The response, or the vendor error to raise (returned, so it has no context)."""
         try:
-            return await self._client.request(method, url, headers=headers, params=params)
+            return await self._client.request(
+                method, url, headers=headers, params=params, json=json
+            )
         except httpx.TimeoutException:
             return VendorTransientError(None, "vendor request timed out")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol):
@@ -103,8 +107,9 @@ class VendorHttp:
         url: str,
         headers: Mapping[str, str] | None,
         params: Mapping[str, str] | None,
+        json: Any,
     ) -> Any:
-        sent = await self._send(method, url, headers, params)
+        sent = await self._send(method, url, headers, params, json)
         if isinstance(sent, Exception):
             raise sent
         response = sent

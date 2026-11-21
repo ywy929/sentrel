@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
 from sentrel.alarms.store import raise_or_touch
-from sentrel.control.models import SiteWriteLockEvent
+from sentrel.control.models import Command, SiteWriteLockEvent
 from sentrel.db.session import tenant_session
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
@@ -52,6 +52,8 @@ EXPECTED_PREFIXES = (
     f"{API}/alarms",
     f"{API}/vendors",
     f"{API}/integrations",
+    f"{API}/devices/{{device_id}}/commands",
+    f"{API}/commands",
 )
 
 
@@ -122,6 +124,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
     assert {"sites", "zones", "memberships", "service_principals", "receptions", "alarms"} <= tables
     assert "vendor_integrations" in tables
     assert "site_write_lock_events" in tables
+    assert "commands" in tables
     for table in sorted(tables):
         row = (
             await owner_conn.execute(
@@ -150,6 +153,7 @@ async def test_every_tenant_scoped_table_has_forced_rls(owner_conn: AsyncConnect
         "alarms",
         "vendor_integrations",
         "site_write_lock_events",
+        "commands",
     ],
 )
 async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
@@ -176,6 +180,19 @@ async def test_app_role_sees_only_its_own_tenants_rows(table: str) -> None:
             await make_zone(site, "Chiller"), await make_device_type(tenant), gateway=gateway
         )
         async with tenant_session(tenant.id) as s:
+            s.add(
+                Command(
+                    tenant_id=tenant.id,
+                    device_id=device.id,
+                    site_id=site.id,
+                    name="start_defrost",
+                    params={},
+                    transport="broker",
+                    status="pending",
+                    issued_by_user_id=uuid.uuid4(),
+                    created_at=datetime.now(UTC),
+                )
+            )
             await raise_or_touch(
                 s,
                 tenant_id=tenant.id,

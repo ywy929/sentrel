@@ -8,11 +8,12 @@ _READ = frozenset({"alarms:read", "hierarchy:read", "telemetry:read"})
 
 ROLE_SCOPES: dict[str, frozenset[str]] = {
     "viewer": _READ,
-    "operator": _READ | {"alarms:write"},
+    "operator": _READ | {"alarms:write", "commands:write"},
     "admin": frozenset(
         {
             "alarms:read",
             "alarms:write",
+            "commands:write",
             "control:arm",
             "hierarchy:read",
             "hierarchy:write",
@@ -26,7 +27,14 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
 
 # Scopes a service key may hold. Later phases extend this set.
 SERVICE_SCOPES = frozenset(
-    {"alarms:read", "hierarchy:read", "hierarchy:write", "telemetry:read", "telemetry:write"}
+    {
+        "alarms:read",
+        "commands:write",
+        "hierarchy:read",
+        "hierarchy:write",
+        "telemetry:read",
+        "telemetry:write",
+    }
 )
 
 # Granted to every platform admin, in addition to any tenant scopes.

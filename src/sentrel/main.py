@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -20,7 +21,9 @@ from sentrel.alarms.routes_internal import router as alarm_sweep_router
 from sentrel.broker.routes_auth import router as broker_auth_router
 from sentrel.broker.routes_push import router as broker_push_router
 from sentrel.catalogue.routes_device_types import router as device_types_router
+from sentrel.control.dispatch import COMMAND_TIMEOUT_S, Senders, VendorSender, command_http
 from sentrel.control.routes import router as control_router
+from sentrel.control.routes_commands import router as commands_router
 from sentrel.db import engine as db_engine
 from sentrel.devices.routes_devices import router as devices_router
 from sentrel.devices.routes_gateways import router as gateways_router
@@ -127,9 +130,12 @@ async def _warm_partitions() -> None:
 
 
 @asynccontextmanager
-async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _warm_partitions()
-    yield
+    # The one place the command senders are built; the command routes read them from here.
+    async with httpx.AsyncClient(timeout=COMMAND_TIMEOUT_S) as client:
+        app.state.senders = Senders(broker=None, vendor=VendorSender(command_http(client)))
+        yield
     await db_engine.dispose_engines()
 
 
@@ -156,6 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tenants_router, prefix="/api/v1")
     app.include_router(sites_router, prefix="/api/v1")
     app.include_router(control_router, prefix="/api/v1")
+    app.include_router(commands_router, prefix="/api/v1")
     app.include_router(zones_router, prefix="/api/v1")
     app.include_router(device_types_router, prefix="/api/v1")
     app.include_router(gateways_router, prefix="/api/v1")

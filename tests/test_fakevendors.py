@@ -14,7 +14,12 @@ from sentrel.fakevendors import chillnet as fake_chillnet
 from sentrel.fakevendors import polarbase as fake_polarbase
 from sentrel.fakevendors.data import FakeConfig, FakeDevice, readings_at, slot_of
 from sentrel.vendors import polarbase as polarbase_adapter
-from sentrel.vendors.base import REGISTRY, VendorAuthError, VendorPermanentError
+from sentrel.vendors.base import (
+    REGISTRY,
+    VendorAuthError,
+    VendorPermanentError,
+    VendorTransientError,
+)
 from sentrel.vendors.chillnet import ChillnetAdapter
 from sentrel.vendors.http import VendorHttp
 from sentrel.vendors.polarbase import PolarbaseAdapter
@@ -266,6 +271,102 @@ async def test_adapters_reject_wrong_shapes() -> None:
     await client.aclose()
 
 
+async def _setpoints(c: httpx.AsyncClient, device: str, since: datetime) -> list[float]:
+    body = (
+        await c.get(
+            f"/api/devices/{device}/samples",
+            params={"from": int(since.timestamp())},
+            headers={"X-Api-Key": SECRET},
+        )
+    ).json()
+    return [s["v"]["sp"] for s in body["samples"]]
+
+
+async def test_chillnet_command_endpoint_and_setpoint_override() -> None:
+    clock = [NOW]
+    app = fake_chillnet.create_app(_config(), clock=lambda: clock[0])
+    headers = {"X-Api-Key": SECRET}
+    async with _client(app) as c:
+        url = "/api/devices/fridge-1/commands"
+        r = await c.post(url, json={"op": "setpoint", "args": {"value": -18}}, headers=headers)
+        assert r.status_code == 202
+        assert set(r.json()) == {"ref"}
+        defrost = await c.post(url, json={"op": "defrost", "args": {}}, headers=headers)
+        assert defrost.status_code == 202
+        assert defrost.json()["ref"] != r.json()["ref"]
+        clock[0] = NOW + timedelta(minutes=2)
+        # 11:59 through 12:02: the command arrived at 12:00:30, in the 12:00 slot.
+        assert await _setpoints(c, "fridge-1", NOW - timedelta(minutes=2)) == [4.0, -18, -18, -18]
+        ghost = await c.post(
+            "/api/devices/ghost/commands", json={"op": "defrost", "args": {}}, headers=headers
+        )
+        assert ghost.status_code == 404
+        for bad in (
+            {"op": "explode", "args": {}},
+            {"op": "setpoint", "args": {}},
+            {"op": "setpoint", "args": {"value": True}},
+            {"op": "setpoint", "args": {"value": "cold"}},
+        ):
+            assert (await c.post(url, json=bad, headers=headers)).status_code == 400, bad
+        wrong = await c.post(url, json={"op": "defrost", "args": {}}, headers={"X-Api-Key": "x"})
+        assert wrong.status_code == 403
+
+
+async def test_chillnet_commands_share_the_rate_limit() -> None:
+    app = _chill(_config(rate_limit_per_s=1), monotonic=lambda: 0.0)
+    headers = {"X-Api-Key": SECRET}
+    async with _client(app) as c:
+        ok = await c.get(
+            "/api/devices/room-1/samples", params={"from": int(NOW.timestamp())}, headers=headers
+        )
+        assert ok.status_code == 200
+        limited = await c.post(
+            "/api/devices/fridge-1/commands",
+            json={"op": "defrost", "args": {}},
+            headers=headers,
+        )
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "1"
+
+
+async def test_chillnet_adapter_maps_commands() -> None:
+    seen: list[tuple[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.raw_path.decode(), json.loads(request.content)))
+        assert request.headers["X-Api-Key"] == SECRET
+        return httpx.Response(202, json={"ref": "r-1"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        adapter = ChillnetAdapter(VendorHttp(c, sleep=_no_sleep), BASE, SECRET)
+        assert await adapter.send_command("a/b", "set_setpoint", {"value": -18.0}) == "r-1"
+        assert await adapter.send_command("fridge-1", "start_defrost", {}) == "r-1"
+        with pytest.raises(VendorPermanentError) as info:
+            await adapter.send_command("fridge-1", "reboot", {})
+        assert str(info.value) == "command not supported by vendor"
+    assert seen == [
+        ("/api/devices/a%2Fb/commands", {"op": "setpoint", "args": {"value": -18.0}}),
+        ("/api/devices/fridge-1/commands", {"op": "defrost", "args": {}}),
+    ]
+
+
+async def test_chillnet_adapter_command_errors_through_the_fake() -> None:
+    async with _client(_chill(_config(rate_limit_per_s=1), monotonic=lambda: 0.0)) as c:
+        http = VendorHttp(c, sleep=_no_sleep, max_retries=0)
+        adapter = ChillnetAdapter(http, BASE, SECRET)
+        assert await adapter.send_command("fridge-1", "start_defrost", {}) is not None
+        with pytest.raises(VendorTransientError) as limited:
+            await adapter.send_command("fridge-1", "start_defrost", {})
+        assert limited.value.retry_after == 1.0
+    async with _client(_chill(_config())) as c:
+        http = VendorHttp(c, sleep=_no_sleep, max_retries=0)
+        with pytest.raises(VendorPermanentError) as missing:
+            await ChillnetAdapter(http, BASE, SECRET).send_command("ghost", "start_defrost", {})
+        assert missing.value.status == 404
+        with pytest.raises(VendorAuthError):
+            await ChillnetAdapter(http, BASE, "wrong").send_command("fridge-1", "start_defrost", {})
+
+
 def test_fake_vendor_names_are_invented() -> None:
     assert PolarbaseAdapter.slug == "polarbase"
     assert ChillnetAdapter.slug == "chillnet"
@@ -276,6 +377,8 @@ def test_fake_vendor_names_are_invented() -> None:
     assert PolarbaseAdapter.capabilities().page_size == 200
     assert ChillnetAdapter.capabilities().filters_by_time is True
     assert ChillnetAdapter.capabilities().pull_margin_seconds == 300
+    assert ChillnetAdapter.capabilities().commands is True
+    assert PolarbaseAdapter.capabilities().commands is False
 
 
 def test_cli_fakevendor_serves_the_named_app(

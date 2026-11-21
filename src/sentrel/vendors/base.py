@@ -52,6 +52,7 @@ class Capabilities:
     filters_by_time: bool = False
     pull_margin_seconds: int = 1800
     page_size: int | None = None
+    commands: bool = False
 
 
 class VendorAdapter(ABC):
@@ -70,6 +71,15 @@ class VendorAdapter(ABC):
 
     @abstractmethod
     async def fetch(self, vendor_device_ids: Sequence[str], since: datetime) -> list[Snapshot]: ...
+
+    async def send_command(
+        self, vendor_device_id: str, name: str, params: Mapping[str, object]
+    ) -> str | None:
+        """Send one command; the vendor's reference for it, if it gave one.
+
+        Only adapters whose ``capabilities().commands`` is true override this.
+        """
+        raise VendorPermanentError("vendor does not accept commands")
 
 
 _REGISTRY: dict[str, type[VendorAdapter]] = {}
