@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.types import ASGIApp
 
 from sentrel.db.session import tenant_session
 from sentrel.tenancy.models import Tenant
@@ -438,3 +439,46 @@ def test_valid_base_url_function_rejects_nul_and_backslash() -> None:
         with pytest.raises(ValueError):
             _valid_base_url(bad)
     assert _valid_base_url(" https://x.test/a ") == "https://x.test/a"
+
+
+@pytest.fixture
+def allow_listed(app: ASGIApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The served app with a vendor host allow-list, as a public deploy has."""
+    inner = app.app  # type: ignore[attr-defined]
+    hosts = ["api.example.test", "Fakevendor-Quux"]
+    settings = inner.state.settings.model_copy(update={"vendor_allowed_hosts": hosts})
+    monkeypatch.setattr(inner.state, "settings", settings)
+
+
+@pytest.mark.usefixtures("allow_listed")
+async def test_allow_list_refuses_other_hosts_on_create_and_update(
+    client: httpx.AsyncClient,
+) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    blocked = ("http://api:8000/", "http://db:5432", "https://api.example.test.evil.test/")
+    for url in blocked:
+        r = await client.post(INTEGRATIONS, json={**VALID, "baseUrl": url}, headers=h)
+        assert r.status_code == 422, url
+        assert r.json()["error"]["details"]["errors"][0]["loc"] == ["body", "baseUrl"], url
+    created = await client.post(INTEGRATIONS, json=VALID, headers=h)
+    assert created.status_code == 201, created.text
+    other = {**VALID, "name": "Cloud B", "baseUrl": "http://fakevendor-quux:9101"}
+    assert (await client.post(INTEGRATIONS, json=other, headers=h)).status_code == 201
+    url = f"{INTEGRATIONS}/{created.json()['id']}"
+    for bad in blocked:
+        r = await client.patch(url, json={"baseUrl": bad}, headers=h)
+        assert r.status_code == 422, bad
+        assert r.json()["error"]["details"]["errors"][0]["loc"] == ["body", "baseUrl"], bad
+    assert (await client.get(url, headers=h)).json()["baseUrl"] == VALID["baseUrl"]
+    ok = await client.patch(url, json={"baseUrl": "https://API.example.test/v2"}, headers=h)
+    assert ok.status_code == 200, ok.text
+    # A PATCH that leaves baseUrl alone is not checked against the list.
+    assert (await client.patch(url, json={"name": "Renamed"}, headers=h)).status_code == 200
+
+
+async def test_no_allow_list_admits_any_host(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    r = await client.post(INTEGRATIONS, json={**VALID, "baseUrl": "http://db:5432"}, headers=h)
+    assert r.status_code == 201, r.text

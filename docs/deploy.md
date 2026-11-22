@@ -8,7 +8,8 @@ The machine opens no inbound port. `cloudflared` dials out to Cloudflare, and Cl
 the public hostnames through that tunnel. The overlay:
 
 - sets `SENTREL_ENV=public`, so every process refuses development secrets, the demo seed
-  password and an empty MCP origin list, and logs JSON;
+  password, an empty MCP origin list and an empty vendor host allow-list, and logs JSON;
+- limits vendor integrations' base URLs to the two fake vendor clouds' hosts;
 - reads every secret from a git-ignored `.env.public` and refuses to start without one;
 - publishes no host port: the tunnel is the only door;
 - runs as its own compose project (`sentrel-public`) with its own image tag (`sentrel:public`),
@@ -95,6 +96,7 @@ umask 077
     printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
   done
   printf 'SENTREL_SEED_PASSWORD=%s\n' "$(openssl rand -hex 16)"
+  printf 'SENTREL_SEED_VIEWER_PASSWORD=%s\n' "$(openssl rand -hex 16)"
   printf 'SENTREL_PUBLIC_HOSTNAME=%s\n' 'sentrel.<domain>'
 } > .env.public
 ```
@@ -108,8 +110,10 @@ pbcopy < /dev/null
 ```
 
 `.env.public.example` lists every key. To turn the assistant on, append
-`SENTREL_GEMINI_API_KEY=...` the same way. The demo users sign in with the value of
-`SENTREL_SEED_PASSWORD` (`grep SENTREL_SEED_PASSWORD .env.public`).
+`SENTREL_GEMINI_API_KEY=...` the same way. The platform and tenant admins sign in with the
+value of `SENTREL_SEED_PASSWORD` (`grep SENTREL_SEED_PASSWORD .env.public`), the viewers with
+`SENTREL_SEED_VIEWER_PASSWORD`. The seed refuses a viewer password shorter than 10 characters
+or equal to the admin one.
 
 ### 4. Start it (you run this)
 
@@ -173,6 +177,16 @@ asyncio.run(main())"
 
 A real device uses `wss://mqtt.<domain>/mqtt` with its gateway's broker credentials
 (`POST /api/v1/gateways/{id}/broker-credentials`).
+
+### 6. Share with visitors
+
+Give visitors a viewer account only: `viewer@northwind-cold.example` or
+`viewer@harbour-foods.example`, with the value of `SENTREL_SEED_VIEWER_PASSWORD`. A viewer
+holds the read scopes only: it can't change anything, add a vendor integration or arm control.
+Never share `SENTREL_SEED_PASSWORD`, which opens the tenant admins and the platform admin.
+
+The assistant's limit of 30 questions an hour is per account, so visitors on the same viewer
+account share it. When they use it up, the assistant answers `429` until the hour moves on.
 
 ## Rollback
 

@@ -42,6 +42,8 @@ SENTREL = {
     "fakevendor-chillnet",
 }
 UI_HOST = "zorbic.example.net"
+# The only hosts a public deploy's vendor integrations may call: the two fake vendor clouds.
+VENDOR_HOSTS = ["fakevendor-polarbase", "fakevendor-chillnet"]
 MQTT_HOST = "mqtt.zorbic.example.net"
 
 # A complete, made-up .env.public: every value the overlay requires.
@@ -53,6 +55,7 @@ DUMMY = {
     "SENTREL_COMMANDER_SECRET": "c" * 40,
     "SENTREL_BLOB_SIGNING_SECRET": "l" * 40,
     "SENTREL_SEED_PASSWORD": "quibble-seed-password",
+    "SENTREL_SEED_VIEWER_PASSWORD": "quibble-viewer-password",
     "SENTREL_VENDOR_SECRET_POLARBASE_DEMO": "p" * 40,
     "SENTREL_VENDOR_SECRET_CHILLNET_DEMO": "n" * 40,
     "CLOUDFLARE_TUNNEL_TOKEN": "t" * 120,
@@ -257,6 +260,7 @@ def test_every_sentrel_service_runs_public_with_the_real_secrets(public: dict[st
         for key in SECRET_ENV:
             assert env[key] == DUMMY[key], (name, key)
         assert env["SENTREL_MCP_ALLOWED_ORIGINS"] == f'["https://{UI_HOST}"]', name
+        assert json.loads(env["SENTREL_VENDOR_ALLOWED_HOSTS"]) == VENDOR_HOSTS, name
         # Still the compose network inside: never the tunnel.
         assert env["SENTREL_API_URL"] == "http://api:8000", name
         assert env["SENTREL_BROKER_URL"] == "mqtt://broker:1883", name
@@ -289,6 +293,21 @@ def test_seed_password_and_vendor_secrets_come_from_the_file(public: dict[str, A
         key = f"SENTREL_VENDOR_SECRET_{ref}"
         assert services["seed"]["environment"][key] == DUMMY[key]
         assert services["api"]["environment"][key] == DUMMY[key]
+
+
+@needs_compose
+def test_public_overlay_requires_viewer_password(public: dict[str, Any], tmp_path: Path) -> None:
+    seed = public["services"]["seed"]["environment"]
+    assert seed["SENTREL_SEED_VIEWER_PASSWORD"] == DUMMY["SENTREL_SEED_VIEWER_PASSWORD"]
+    # Only the seed holds the seed passwords.
+    for name, service in public["services"].items():
+        if name != "seed":
+            env = service.get("environment") or {}
+            assert "SENTREL_SEED_VIEWER_PASSWORD" not in env, name
+    values = {k: v for k, v in DUMMY.items() if k != "SENTREL_SEED_VIEWER_PASSWORD"}
+    out = _render(tmp_path, values)
+    assert out.returncode != 0
+    assert "SENTREL_SEED_VIEWER_PASSWORD" in out.stderr
 
 
 @needs_compose
@@ -409,7 +428,9 @@ def _public(**overrides: object) -> Settings:
         "commander_secret": "c" * 40,
         "blob_signing_secret": "l" * 40,
         "seed_password": "quibble-seed-password",
+        "seed_viewer_password": "quibble-viewer-password",
         "mcp_allowed_origins": [f"https://{UI_HOST}"],
+        "vendor_allowed_hosts": VENDOR_HOSTS,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
@@ -419,7 +440,8 @@ def test_public_settings_accept_real_values() -> None:
     settings = _public()
     assert settings.gemini_api_key is None  # the assistant stays optional
     assert settings.blob_store == "local"  # one host: the API serves its own blobs
-    assert _public(seed_password=None).seed_password is None  # only the seed needs it
+    # Only the seed needs them.
+    assert _public(seed_password=None, seed_viewer_password=None).seed_password is None
 
 
 @pytest.mark.parametrize(
@@ -465,6 +487,28 @@ def test_public_settings_refuse_the_demos_vendor_secrets_from_the_environment(
 def test_public_settings_refuse_no_mcp_origin() -> None:
     with pytest.raises(ValidationError, match="mcp_allowed_origins"):
         _public(mcp_allowed_origins=[])
+
+
+def test_public_settings_require_vendor_allow_list() -> None:
+    with pytest.raises(ValidationError, match="vendor_allowed_hosts"):
+        _public(vendor_allowed_hosts=[])
+    assert Settings(_env_file=None).vendor_allowed_hosts == []  # local: no restriction
+
+
+@pytest.mark.parametrize(
+    ("viewer", "needle"),
+    [
+        ("quibble-seed-password", "differ"),
+        ("ninechars", "10 characters"),
+        (" " * 12, "10 characters"),
+        (None, "required"),
+    ],
+)
+def test_public_settings_refuse_a_weak_or_shared_viewer_password(
+    viewer: str | None, needle: str
+) -> None:
+    with pytest.raises(ValidationError, match=f"seed_viewer_password.*{needle}"):
+        _public(seed_viewer_password=viewer)
 
 
 def test_public_rules_bind_only_the_public_env() -> None:

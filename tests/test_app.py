@@ -101,16 +101,39 @@ def test_importing_app_needs_no_environment() -> None:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("secret", ["", "short", DEV_JWT_SECRET])
+# Valid outside local except for what a test overrides, so only the field under test is weak.
+_OUTSIDE_LOCAL: dict[str, object] = {
+    "env": "prod",
+    "jwt_secret": "j" * 40,
+    "forwarder_secret": "f" * 40,
+    "broker_auth_secret": "b" * 40,
+    "scheduler_secret": "s" * 40,
+    "commander_secret": "c" * 40,
+    "blob_signing_secret": "l" * 40,
+    "blob_store": "s3",
+    "blob_bucket": "bkt",
+}
+
+
+def _outside_local(**overrides: object) -> Settings:
+    return Settings(_env_file=None, **(_OUTSIDE_LOCAL | overrides))  # type: ignore[arg-type]
+
+
+def test_outside_local_baseline_is_accepted() -> None:
+    assert _outside_local().env == "prod"
+
+
+@pytest.mark.parametrize("secret", ["", "short", " " * 40, DEV_JWT_SECRET])
 def test_settings_refuse_weak_secret_outside_local(secret: str) -> None:
-    with pytest.raises(ValidationError):
-        Settings(env="prod", jwt_secret=secret)
-    assert Settings(env="local", jwt_secret=secret).env == "local"
+    with pytest.raises(ValidationError, match="jwt_secret"):
+        _outside_local(jwt_secret=secret)
+    assert Settings(_env_file=None, env="local", jwt_secret=secret).env == "local"
 
 
 def test_settings_refuse_default_secret_outside_local() -> None:
-    with pytest.raises(ValidationError):
-        Settings(env="prod")
+    values = {k: v for k, v in _OUTSIDE_LOCAL.items() if k != "jwt_secret"}
+    with pytest.raises(ValidationError, match="jwt_secret"):
+        Settings(_env_file=None, **values)  # type: ignore[arg-type]
 
 
 def test_settings_refuse_a_grant_shorter_than_a_question() -> None:

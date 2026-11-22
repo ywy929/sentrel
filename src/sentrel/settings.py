@@ -3,6 +3,8 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sentrel.identity.passwords import MIN_PASSWORD_LENGTH
+
 # Local-development defaults; identical to the values in .env.example.
 DEV_JWT_SECRET = "local-development-secret-change-me-0123456789"
 DEV_FORWARDER_SECRET = "local-development-forwarder-secret-0123456789"
@@ -50,10 +52,14 @@ class Settings(BaseSettings):
     mcp_allowed_origins: list[str] = []
     # Read by `sentrel seed` (from its environment); here so env "public" can refuse the demo's.
     seed_password: str | None = None
+    # The seeded viewers' own password (SENTREL_SEED_VIEWER_PASSWORD), the one to hand visitors.
+    seed_viewer_password: str | None = None
     # The demo integrations' vendor secrets (SENTREL_VENDOR_SECRET_<ref>, resolved by
     # sentrel.vendors.credentials); here too only so env "public" can refuse compose.yaml's.
     vendor_secret_polarbase_demo: str | None = None
     vendor_secret_chillnet_demo: str | None = None
+    # Hosts a vendor integration's base URL may name; empty, any host.
+    vendor_allowed_hosts: list[str] = []
     # The assistant: off with no key. With no MCP URL it calls the app's own /mcp in process.
     gemini_api_key: str | None = None
     ui_dist_dir: str = "ui/dist"
@@ -66,7 +72,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _reject_weak_secrets_outside_local(self) -> Self:
         if self.env != "local" and (
-            len(self.jwt_secret) < MIN_SECRET_LENGTH or self.jwt_secret == DEV_JWT_SECRET
+            len(self.jwt_secret.strip()) < MIN_SECRET_LENGTH or self.jwt_secret == DEV_JWT_SECRET
         ):
             raise ValueError(
                 f"jwt_secret must be at least {MIN_SECRET_LENGTH} characters and not the "
@@ -81,7 +87,7 @@ class Settings(BaseSettings):
         }
         if self.env != "local":
             for name, (value, default) in internal.items():
-                if len(value) < MIN_SECRET_LENGTH or value == default:
+                if len(value.strip()) < MIN_SECRET_LENGTH or value == default:
                     raise ValueError(
                         f"{name} must be at least {MIN_SECRET_LENGTH} characters and not the "
                         "development default when env is not 'local'"
@@ -95,6 +101,22 @@ class Settings(BaseSettings):
         if self.env == "public":
             if self.seed_password == DEV_SEED_PASSWORD:
                 raise ValueError("seed_password must not be the demo default when env is 'public'")
+            # Visitors get the viewer password; it must not open an admin account too.
+            if self.seed_password is not None or self.seed_viewer_password is not None:
+                viewer = self.seed_viewer_password
+                if viewer is None:
+                    raise ValueError(
+                        "seed_viewer_password is required with seed_password when env is 'public'"
+                    )
+                if len(viewer.strip()) < MIN_PASSWORD_LENGTH:
+                    raise ValueError(
+                        f"seed_viewer_password must be at least {MIN_PASSWORD_LENGTH} "
+                        "characters when env is 'public'"
+                    )
+                if viewer == self.seed_password:
+                    raise ValueError(
+                        "seed_viewer_password must differ from seed_password when env is 'public'"
+                    )
             demo_vendor = {DEV_POLARBASE_VENDOR_SECRET, DEV_CHILLNET_VENDOR_SECRET}
             for name in ("vendor_secret_polarbase_demo", "vendor_secret_chillnet_demo"):
                 if getattr(self, name) in demo_vendor:
@@ -102,6 +124,10 @@ class Settings(BaseSettings):
             if not self.mcp_allowed_origins:
                 raise ValueError(
                     "mcp_allowed_origins must list the public UI origin when env is 'public'"
+                )
+            if not self.vendor_allowed_hosts:
+                raise ValueError(
+                    "vendor_allowed_hosts must list the vendor hosts when env is 'public'"
                 )
         # The one-host public deploy keeps blobs on the API's own disk; anything else, a bucket.
         if self.blob_store == "local" and self.env not in ("local", "test", "public"):

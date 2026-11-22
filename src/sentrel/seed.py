@@ -575,10 +575,15 @@ async def _ensure_schedule(
 
 
 async def seed_demo(
-    session: AsyncSession, password: str, vendor_base_url: str = DEFAULT_VENDOR_BASE_URL
+    session: AsyncSession,
+    password: str,
+    vendor_base_url: str = DEFAULT_VENDOR_BASE_URL,
+    viewer_password: str | None = None,
 ) -> SeedSummary:
     """Create whatever demo data is missing, in ``session`` (system scope). Updates only as the
-    module docstring says; ``vendor_base_url`` is the integrations' base URL template."""
+    module docstring says; ``vendor_base_url`` is the integrations' base URL template.
+
+    New users get ``password``, except viewers, who get ``viewer_password`` when it is given."""
     summary = SeedSummary()
     await _get_or_create_user(
         session, summary, PLATFORM_ADMIN_EMAIL, password, "Platform Admin", platform_admin=True
@@ -597,8 +602,9 @@ async def seed_demo(
             summary.created["tenants"] += 1
 
         for role in ("admin", "viewer"):
+            role_password = viewer_password if role == "viewer" and viewer_password else password
             user = await _get_or_create_user(
-                session, summary, f"{role}@{slug}.example", password, f"{tenant_name} {role}"
+                session, summary, f"{role}@{slug}.example", role_password, f"{tenant_name} {role}"
             )
             await _ensure_membership(session, summary, tenant, user, role)
             if role == "admin":

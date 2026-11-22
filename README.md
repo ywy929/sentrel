@@ -37,8 +37,9 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
 `docker compose --profile demo down` stops it; add `-v` to drop the data.
 
 - The demo password is `demo-password`, for every seeded user; set `SENTREL_SEED_PASSWORD`
-  before `up` to choose another (on a fresh volume; existing users keep theirs). Never use the
-  default anywhere reachable from outside.
+  before `up` to choose another (on a fresh volume; existing users keep theirs), and
+  `SENTREL_SEED_VIEWER_PASSWORD` to give the viewers one of their own. Never use the default
+  anywhere reachable from outside.
 - Its ports (8000, 1883, 5432, 9101, 9102) listen on `127.0.0.1` only. To reach the demo from
   another machine, start it with `SENTREL_BIND_ADDRESS=0.0.0.0`, and only on a network you
   trust: its other secrets are the development values in this repository.

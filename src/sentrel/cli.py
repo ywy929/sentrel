@@ -171,13 +171,17 @@ def _write_private(path: Path, text: str) -> None:
 
 
 async def _seed(
-    settings: Settings, password: str, simulator_path: Path | None, vendor_base_url: str
+    settings: Settings,
+    password: str,
+    viewer_password: str | None,
+    simulator_path: Path | None,
+    vendor_base_url: str,
 ) -> tuple[dict[str, int], list[str], int, list[str], str | None, str | None]:
     db_engine.configure(settings.database_url)
     gateways = 0
     try:
         async with system_session() as session:
-            summary = await seed_demo(session, password, vendor_base_url)
+            summary = await seed_demo(session, password, vendor_base_url, viewer_password)
             if simulator_path is not None:
                 config = await simulator_config(session, settings.broker_url)
                 gateways = len(config["gateways"])  # type: ignore[arg-type]
@@ -265,7 +269,8 @@ def seed(
 ) -> None:
     """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
 
-    Every seeded user gets the password in SENTREL_SEED_PASSWORD. Existing rows are left alone.
+    Every seeded user gets the password in SENTREL_SEED_PASSWORD, except viewers when
+    SENTREL_SEED_VIEWER_PASSWORD is set: they get that one. Existing rows are left alone.
     """
     if show_secrets and fakevendor_config_dir is None:
         raise _fail("--show-secrets needs --fakevendor-config")
@@ -290,15 +295,33 @@ def seed(
         validate_new_password(password)
     except AppError as exc:
         raise _fail(exc.message) from None
+    viewer_password = os.environ.get("SENTREL_SEED_VIEWER_PASSWORD") or None
+    if viewer_password is not None:
+        try:
+            validate_new_password(viewer_password)
+        except AppError as exc:
+            raise _fail(f"SENTREL_SEED_VIEWER_PASSWORD: {exc.message}") from None
     created, sign_ins, gateways, notes, service_key, mcp_key = asyncio.run(
-        _seed(settings, password, simulator_config_path, fakevendor_base_url_template)
+        _seed(
+            settings,
+            password,
+            viewer_password,
+            simulator_config_path,
+            fakevendor_base_url_template,
+        )
     )
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
     for note in notes:
         typer.echo(f"Note: {note}")
     typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
+    viewers = [e for e in sign_ins if e.startswith("viewer@")] if viewer_password else []
     for email in sign_ins:
-        typer.echo(f"  {email}")
+        if email not in viewers:
+            typer.echo(f"  {email}")
+    if viewers:
+        typer.echo("Sign in (password from SENTREL_SEED_VIEWER_PASSWORD) as:")
+        for email in viewers:
+            typer.echo(f"  {email}")
     if simulator_config_path is not None:
         typer.echo(
             f"Rotated broker credentials of {gateways} gateways; simulator config written to "

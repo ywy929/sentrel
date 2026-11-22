@@ -1,5 +1,6 @@
 """Broker credentials for gateways, the broker's authentication route, internal callers."""
 
+import itertools
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -127,7 +128,13 @@ async def test_authenticate_denies(client: httpx.AsyncClient, case: str) -> None
     elif case == "empty_password":
         password = ""
     elif case == "vendor_gateway":
+        # A valid secret on it, so only the transport filter can deny it.
         vendor = await make_gateway(site, name="Cloud", kind="vendor_cloud")
+        password, digest = issue_secret()
+        async with system_session() as s:
+            await s.execute(
+                update(Gateway).where(Gateway.id == vendor.id).values(broker_secret_hash=digest)
+            )
         username = clientid = str(vendor.id)
     response = await _authenticate(client, username=username, password=password, clientid=clientid)
     assert response.status_code == 200
@@ -192,20 +199,22 @@ def _settings(**overrides: str) -> Settings:
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
 
 
+INTERNAL_SECRETS = (
+    "forwarder_secret",
+    "broker_auth_secret",
+    "scheduler_secret",
+    "commander_secret",
+    "blob_signing_secret",
+)
+
+
 def test_settings_reject_weak_or_shared_internal_secrets_outside_local() -> None:
     _settings()
     local = Settings(_env_file=None)
-    for name in ("forwarder_secret", "broker_auth_secret", "scheduler_secret", "commander_secret"):
-        with pytest.raises(ValueError):
-            _settings(**{name: "short"})
-        with pytest.raises(ValueError):
-            _settings(**{name: getattr(local, name)})
-    with pytest.raises(ValueError):
-        _settings(broker_auth_secret="f" * 40)
-    with pytest.raises(ValueError):
-        _settings(scheduler_secret="b" * 40)
-    with pytest.raises(ValueError):
-        _settings(commander_secret="f" * 40)
+    for name in INTERNAL_SECRETS:
+        for weak in ("short", " " * 40, getattr(local, name)):
+            with pytest.raises(ValueError, match=name):
+                _settings(**{name: weak})
     assert local.api_url == "http://localhost:8000"
     assert local.broker_url == "mqtt://localhost:1883"
     assert local.dead_letter_path == "var/dead-letter.jsonl"
@@ -233,10 +242,10 @@ def test_issue_secret_and_match() -> None:
     assert not secret_matches(secret, None)
 
 
-def test_settings_commander_secret_must_differ() -> None:
-    for other in ("forwarder_secret", "broker_auth_secret", "scheduler_secret"):
-        with pytest.raises(ValueError, match="must all differ"):
-            _settings(commander_secret=_settings().model_dump()[other])
+@pytest.mark.parametrize(("one", "other"), list(itertools.combinations(INTERNAL_SECRETS, 2)))
+def test_settings_internal_secrets_must_all_differ(one: str, other: str) -> None:
+    with pytest.raises(ValueError, match="must all differ"):
+        _settings(**{one: _settings().model_dump()[other]})
 
 
 def test_downlink_topic_round_trip() -> None:

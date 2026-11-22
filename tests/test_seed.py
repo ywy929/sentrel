@@ -13,6 +13,7 @@ from sentrel.identity.service_keys import key_matches
 from tests.conftest import CliRunner
 
 PASSWORD = "seed-password-for-tests"
+VIEWER_PASSWORD = "seed-viewer-password-for-tests"
 TABLES = ("tenants", "sites", "zones", "users", "memberships")
 
 
@@ -809,7 +810,9 @@ def _public_env(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.setenv(f"SENTREL_{name}_SECRET", fill * 40)
     monkeypatch.setenv("SENTREL_MCP_ALLOWED_ORIGINS", '["https://zorbic.example.net"]')
+    monkeypatch.setenv("SENTREL_VENDOR_ALLOWED_HOSTS", '["fakevendor-quux"]')
     monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", VIEWER_PASSWORD)
 
 
 async def test_public_seed_never_prints_a_key_value(
@@ -845,3 +848,89 @@ async def test_public_seed_refuses_the_demo_password(
     result = await cli_runner.invoke(["seed"])
     assert result.exit_code != 0
     assert "seed_password" in str(result.exception) + result.output
+
+
+async def _signs_in(client: httpx.AsyncClient, email: str, password: str) -> bool:
+    r = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    return r.status_code == 200
+
+
+ADMINS = ("platform@sentrel.example", "admin@northwind-cold.example", "admin@harbour-foods.example")
+VIEWERS = ("viewer@northwind-cold.example", "viewer@harbour-foods.example")
+
+
+async def test_seed_viewer_password_applies_to_viewers_only(
+    cli_runner: CliRunner, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", VIEWER_PASSWORD)
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    assert VIEWER_PASSWORD not in result.output
+    assert "SENTREL_SEED_VIEWER_PASSWORD" in result.output  # names where viewers' comes from
+    for email in ADMINS:
+        assert await _signs_in(client, email, PASSWORD), email
+        assert not await _signs_in(client, email, VIEWER_PASSWORD), email
+    for email in VIEWERS:
+        assert await _signs_in(client, email, VIEWER_PASSWORD), email
+        assert not await _signs_in(client, email, PASSWORD), email
+    # Existing users keep their passwords.
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", "another-viewer-password")
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    for email in VIEWERS:
+        assert await _signs_in(client, email, VIEWER_PASSWORD), email
+
+
+async def test_seed_without_viewer_password_gives_viewers_the_seed_password(
+    cli_runner: CliRunner, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", "")  # compose's demo passes it empty
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    for email in (*ADMINS, *VIEWERS):
+        assert await _signs_in(client, email, PASSWORD), email
+
+
+async def test_seed_with_weak_viewer_password_exits_1(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", "short")
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 1
+    assert "SENTREL_SEED_VIEWER_PASSWORD" in result.output
+    assert (await _counts(owner_conn))["tenants"] == 0
+
+
+@pytest.mark.parametrize(
+    ("viewer", "needle"),
+    [(PASSWORD, "differ"), ("ninechars", "10 characters"), (None, "required")],
+)
+async def test_public_seed_refuses_equal_or_short_viewer_password(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    viewer: str | None,
+    needle: str,
+) -> None:
+    _public_env(monkeypatch)
+    if viewer is None:
+        monkeypatch.delenv("SENTREL_SEED_VIEWER_PASSWORD")
+    else:
+        monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", viewer)
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code != 0
+    message = str(result.exception) + result.output
+    assert "seed_viewer_password" in message and needle in message
+    assert (await _counts(owner_conn))["tenants"] == 0
+
+
+async def test_public_seed_accepts_a_separate_viewer_password(
+    cli_runner: CliRunner, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _public_env(monkeypatch)
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    assert await _signs_in(client, VIEWERS[0], VIEWER_PASSWORD)
+    assert not await _signs_in(client, VIEWERS[0], PASSWORD)

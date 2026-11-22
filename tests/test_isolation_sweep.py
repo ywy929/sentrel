@@ -20,6 +20,7 @@ from sentrel.blobs import ratelimit
 from sentrel.control.models import Command, ControlProfile, SiteWriteLockEvent, ZoneSchedule
 from sentrel.db.session import tenant_session
 from sentrel.events.ingest import EventIn, ingest_events
+from sentrel.identity.principal import ROLE_SCOPES
 from sentrel.telemetry.receptions import Reception, record_reception
 from tests.conftest import auth_headers
 from tests.factories import (
@@ -456,3 +457,49 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
     bulk = await client.get(f"{API}/telemetry/latest?deviceId={device_b.id}", headers=headers)
     assert bulk.status_code == 200
     assert bulk.json() == {"items": [], "missing": [str(device_b.id)]}
+
+
+# Non-GET routes a viewer may call: they need only read scopes. Asking the assistant is a POST
+# that reads (its tools hold the caller's read scopes); it writes nothing but its rate counter.
+VIEWER_MAY_POST = {("POST", f"{API}/assistant/ask")}
+
+
+def _declared_scopes(route: RouteContext) -> set[str]:
+    out: set[str] = set()
+    for dep in _walk(route.dependant):
+        scope = getattr(dep.call, "__sentrel_scope__", None)
+        if scope is not None:
+            out.update(scope.split("|"))
+    return out
+
+
+async def test_viewer_cannot_write_or_change_integrations(
+    app: ASGIApp, client: httpx.AsyncClient
+) -> None:
+    """Every non-GET API route, read from the app itself, refuses a viewer with 403."""
+    tenant = await make_tenant("acme")
+    viewer = await make_user("viewer@acme.example", tenant=tenant, role="viewer")
+    headers = auth_headers(viewer, tenant)
+    read_only: set[tuple[str, str]] = set()
+    swept = 0
+    for route in _api_routes(app):
+        for method in sorted((route.methods or set()) - {"GET", "HEAD"}):
+            if (method, route.path) in VIEWER_MAY_POST:
+                read_only.add((method, route.path or ""))
+                continue
+            assert not _declared_scopes(route) <= ROLE_SCOPES["viewer"], (method, route.path)
+            url = _url(route.path or "")
+            response = await client.request(method, url, json={}, headers=headers)
+            assert response.status_code == 403, f"{method} {route.path} -> {response.status_code}"
+            assert response.json()["error"]["code"] == "forbidden"
+            swept += 1
+    assert read_only == VIEWER_MAY_POST
+    assert swept >= 40
+    # A real integration: the viewer can't change its base URL, and it stays as it was.
+    integration = await make_integration(tenant)
+    url = f"{API}/integrations/{integration.id}"
+    patch = await client.patch(url, json={"baseUrl": "http://api:8000/"}, headers=headers)
+    assert patch.status_code == 403
+    after = await client.get(url, headers=headers)
+    assert after.status_code == 200
+    assert after.json()["baseUrl"] == integration.base_url

@@ -3,9 +3,10 @@
 import re
 from datetime import UTC, datetime
 from typing import Annotated, Self
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import (
     AfterValidator,
     AnyHttpUrl,
@@ -190,6 +191,16 @@ def _unprocessable(message: str, field: str) -> AppError:
     return body_error(field, message)
 
 
+def _check_allowed_host(request: Request, base_url: str) -> None:
+    """With an allow-list set (a public deploy has one), the base URL's host must be on it."""
+    allowed = request.app.state.settings.vendor_allowed_hosts
+    if not allowed:
+        return
+    host = urlsplit(base_url).hostname
+    if host is None or host not in {h.lower() for h in allowed}:
+        raise _unprocessable("host is not on this deployment's vendor allow-list", "baseUrl")
+
+
 async def load_integration(
     db: AsyncSession, integration_id: UUID, lock: str | None = None
 ) -> VendorIntegration:
@@ -228,11 +239,12 @@ async def _flush(db: AsyncSession) -> None:
     summary="Connect the tenant to a vendor cloud by credential reference",
 )
 async def create_integration(
-    body: IntegrationCreate, principal: ManageIntegrations, db: TenantDb
+    body: IntegrationCreate, principal: ManageIntegrations, db: TenantDb, request: Request
 ) -> IntegrationOut:
     assert principal.tenant_id is not None  # TenantDb has already required a tenant
     if body.vendor not in REGISTRY:
         raise _unprocessable("unknown vendor", "vendor")
+    _check_allowed_host(request, body.base_url)
     row = VendorIntegration(
         tenant_id=principal.tenant_id,
         vendor=body.vendor,
@@ -279,7 +291,11 @@ async def get_integration(
     summary="Change an integration; also resets an auth_failed one to ok",
 )
 async def update_integration(
-    integration_id: UUID, body: IntegrationUpdate, principal: ManageIntegrations, db: TenantDb
+    integration_id: UUID,
+    body: IntegrationUpdate,
+    principal: ManageIntegrations,
+    db: TenantDb,
+    request: Request,
 ) -> IntegrationOut:
     """Any PATCH also puts a stopped (``auth_failed``) integration back to ``ok``.
 
@@ -288,6 +304,8 @@ async def update_integration(
     the read and the flush, and an unchanged ``status`` would be left out of the ``UPDATE``.
     No gateway row is touched, so no lock cycle with a pull.
     """
+    if body.base_url is not None:
+        _check_allowed_host(request, body.base_url)
     row = await load_integration(db, integration_id, lock="update")
     for field in body.model_fields_set:
         setattr(row, field, getattr(body, field))

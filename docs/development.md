@@ -20,7 +20,8 @@ uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-lo
 ```
 
 `seed` is safe to re-run and prints the demo sign-in emails (for example
-`admin@northwind-cold.example`); every seeded user gets the password you chose (10+ characters).
+`admin@northwind-cold.example`); every seeded user gets the password you chose (10+ characters), except viewers when
+`SENTREL_SEED_VIEWER_PASSWORD` is set too: they get that one.
 `SENTREL_SEED_PASSWORD` is read from the process environment only (not from `.env`), so
 export it or pass it inline as above. The app writes its own access log line to stderr, so
 uvicorn's is switched off.

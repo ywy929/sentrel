@@ -97,6 +97,8 @@ services:
       # DEMO ONLY: every seeded user signs in with this password unless you set your own. Never
       # use the default anywhere reachable from outside this machine.
       SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:-demo-password}"
+      # Optional: the viewers' own password. Unset or empty, viewers get the one above.
+      SENTREL_SEED_VIEWER_PASSWORD: "${SENTREL_SEED_VIEWER_PASSWORD:-}"
     # The demo integrations point at the fake vendor containers; the seed writes the fakes'
     # configs with the vendor secrets below, the same values the API resolves.
     command:

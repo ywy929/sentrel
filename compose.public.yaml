@@ -30,6 +30,8 @@ x-public-env: &public-env
   SENTREL_BLOB_SIGNING_SECRET: "${SENTREL_BLOB_SIGNING_SECRET:?set SENTREL_BLOB_SIGNING_SECRET in .env.public}"
   # The UI is served from the same origin; this admits browser MCP clients on that origin only.
   SENTREL_MCP_ALLOWED_ORIGINS: '["https://${SENTREL_PUBLIC_HOSTNAME:?set SENTREL_PUBLIC_HOSTNAME in .env.public}"]'
+  # Vendor integrations may call only the two fake vendor clouds (a JSON list of hosts).
+  SENTREL_VENDOR_ALLOWED_HOSTS: '["fakevendor-polarbase", "fakevendor-chillnet"]'
 
 x-public-vendor-secrets: &public-vendor-secrets
   SENTREL_VENDOR_SECRET_POLARBASE_DEMO: "${SENTREL_VENDOR_SECRET_POLARBASE_DEMO:?set SENTREL_VENDOR_SECRET_POLARBASE_DEMO in .env.public}"
@@ -61,6 +63,8 @@ services:
     environment:
       <<: [*public-env, *public-vendor-secrets]
       SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:?set SENTREL_SEED_PASSWORD in .env.public}"
+      # The viewers' password, the only one to give visitors; it must differ from the one above.
+      SENTREL_SEED_VIEWER_PASSWORD: "${SENTREL_SEED_VIEWER_PASSWORD:?set SENTREL_SEED_VIEWER_PASSWORD in .env.public}"
 
   api:
     image: sentrel:public

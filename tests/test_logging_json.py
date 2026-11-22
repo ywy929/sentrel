@@ -373,6 +373,7 @@ PUBLIC_ENV = {
     "SENTREL_COMMANDER_SECRET": "c" * 40,
     "SENTREL_BLOB_SIGNING_SECRET": "l" * 40,
     "SENTREL_MCP_ALLOWED_ORIGINS": '["https://zorbic.example.net"]',
+    "SENTREL_VENDOR_ALLOWED_HOSTS": '["fakevendor-quux"]',
     # Never reached: the line below is logged before the app starts up.
     "SENTREL_DATABASE_URL": "postgresql+asyncpg://nobody:nothing@127.0.0.1:9/nowhere",
 }

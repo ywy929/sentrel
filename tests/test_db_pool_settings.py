@@ -41,3 +41,10 @@ def test_app_passes_its_settings_to_the_engine() -> None:
 
 def test_ddl_engine_stays_unpooled() -> None:
     assert isinstance(db_engine.get_ddl_engine(URL).pool, NullPool)
+
+
+def test_configured_engine_hides_parameters() -> None:
+    """Bound values (passwords, tokens) never reach error messages or logs from the real
+    engine; the test suite's own engines set this themselves, so only this pins it."""
+    db_engine.configure(URL)
+    assert db_engine.get_engine().sync_engine.hide_parameters is True
