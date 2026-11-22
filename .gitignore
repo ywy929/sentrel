@@ -12,3 +12,6 @@ var/
 ui/node_modules
 ui/dist
 .env.public
+
+# Database backups from the deploy runbook (users and password hashes)
+*.dump

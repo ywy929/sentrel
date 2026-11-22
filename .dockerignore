@@ -17,3 +17,4 @@ tests
 compose*.yaml
 Dockerfile
 .dockerignore
+*.dump
