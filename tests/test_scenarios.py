@@ -286,7 +286,7 @@ def test_book_rejects_unknown_name_bad_target_bad_minutes() -> None:
 
 def _http(book: ScenarioBook, token: str | None) -> httpx.AsyncClient:
     transport = httpx.ASGITransport(app=control_app(book, token))
-    return httpx.AsyncClient(transport=transport, base_url="http://sim")
+    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765")
 
 
 async def test_control_app_post_get_and_token() -> None:
@@ -369,6 +369,26 @@ async def test_control_app_post_get_and_token() -> None:
         good = {"Authorization": "Bearer s3cret"}
         assert (await http.post("/scenarios", json=door, headers=good)).status_code == 201
         assert len((await http.get("/scenarios", headers=good)).json()["runs"]) == 1
+
+
+async def test_control_app_without_a_token_serves_only_a_loopback_host() -> None:
+    # A rebinding page reaches 127.0.0.1 under its own name, so its Host header gives it away.
+    book = ScenarioBook(CONFIG)
+    door = {"name": "door-left-open", "target": "rs-1", "minutes": 5}
+    async with _http(book, None) as http:
+        for host in ("attacker.example", "attacker.example:8765", "127.0.0.1.nip.io:8765"):
+            got = await http.get("/scenarios", headers={"Host": host})
+            assert got.status_code == 403, host
+            assert got.json()["error"]["code"] == "host_not_allowed"
+            posted = await http.post("/scenarios", json=door, headers={"Host": host})
+            assert posted.status_code == 403, host
+        assert book.active(datetime.now(UTC)) == []
+        for host in ("127.0.0.1:8765", "localhost:8765", "LOCALHOST", "[::1]:8765", "127.0.0.2"):
+            assert (await http.get("/scenarios", headers={"Host": host})).status_code == 200, host
+    # With a token, any Host is served: the token is the check.
+    async with _http(ScenarioBook(CONFIG), "s3cret") as http:
+        headers = {"Host": "sim.internal:8765", "Authorization": "Bearer s3cret"}
+        assert (await http.get("/scenarios", headers=headers)).status_code == 200
 
 
 def test_control_endpoint_needs_a_token_off_loopback() -> None:

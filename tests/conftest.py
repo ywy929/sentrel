@@ -147,6 +147,11 @@ def test_settings(database: Database) -> Settings:
         scheduler_secret=TEST_SCHEDULER_SECRET,
         commander_secret=TEST_COMMANDER_SECRET,
         blob_signing_secret=TEST_BLOB_SIGNING_SECRET,
+        # Pinned, not left to the environment: no test reaches the real model or a remote MCP
+        # server (the live test passes LIVE_GEMINI_API_KEY itself).
+        gemini_api_key=None,
+        assistant_mcp_url=None,
+        assistant_enabled=True,
     )
 
 

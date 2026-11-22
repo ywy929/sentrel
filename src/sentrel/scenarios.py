@@ -221,6 +221,14 @@ def bind_control(host: str, port: int) -> socket.socket:
     return sock
 
 
+def _host_name(host_header: str) -> str:
+    """The name or address in a ``Host`` header, without its port or IPv6 brackets."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[1:].partition("]")[0]
+    return host.partition(":")[0]
+
+
 @dataclass(frozen=True)
 class ControlEndpoint:
     """Where the control endpoint is served. A socket bound off loopback needs a token."""
@@ -245,26 +253,29 @@ def _run_json(run: ScenarioRun) -> dict[str, object]:
 def control_app(book: ScenarioBook, token: str | None) -> Starlette:
     """``POST /scenarios {name, target, minutes}`` -> ``201 {run}``; ``GET /scenarios`` ->
     ``{runs}``, the active ones. A bad body is ``422``; with ``token``, a request without
-    ``Authorization: Bearer <token>`` is ``401``."""
+    ``Authorization: Bearer <token>`` is ``401``. Without one, a request whose ``Host`` is not a
+    loopback name or address is ``403``: a DNS-rebinding page reaches 127.0.0.1 under its own
+    name, so the browser sends that name."""
     expected = f"Bearer {token}".encode() if token is not None else None
 
-    def authorized(request: Request) -> bool:
+    def refusal(request: Request) -> JSONResponse | None:
         if expected is None:
-            return True
+            if is_loopback(_host_name(request.headers.get("host", ""))):
+                return None
+            return _error(403, "host_not_allowed", "without a token only loopback is served")
         given = request.headers.get("authorization", "").encode()
-        return secrets.compare_digest(given, expected)
-
-    def unauthenticated() -> JSONResponse:
+        if secrets.compare_digest(given, expected):
+            return None
         return _error(401, "unauthenticated", "Authentication required")
 
     async def list_runs(request: Request) -> JSONResponse:
-        if not authorized(request):
-            return unauthenticated()
+        if (refused := refusal(request)) is not None:
+            return refused
         return JSONResponse({"runs": [_run_json(r) for r in book.active(datetime.now(UTC))]})
 
     async def start_run(request: Request) -> JSONResponse:
-        if not authorized(request):
-            return unauthenticated()
+        if (refused := refusal(request)) is not None:
+            return refused
         # Only JSON is read: a cross-site form or no-cors fetch cannot send it unpreflighted.
         media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if media_type != "application/json":

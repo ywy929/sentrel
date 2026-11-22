@@ -1,6 +1,6 @@
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Local-development defaults; identical to the values in .env.example.
@@ -45,7 +45,8 @@ class Settings(BaseSettings):
     assistant_enabled: bool = True
     assistant_model: str = "gemini-2.5-flash"
     assistant_mcp_url: str | None = None
-    assistant_grant_seconds: int = 120
+    # At least the 90 s question deadline plus session setup, so no grant expires mid-question.
+    assistant_grant_seconds: int = Field(default=120, ge=120)
 
     @model_validator(mode="after")
     def _reject_weak_secrets_outside_local(self) -> Self:

@@ -222,6 +222,20 @@ async def test_eval_run_refused_sign_in_raises(door: ASGIApp) -> None:
             await run_eval(client, "nobody@example.com", "wrong password", None, None, print)
 
 
+@pytest.mark.parametrize("line", [b"data: {not json", b"data: 5", b'data: {"delta": "x"}'])
+async def test_eval_malformed_stream_line_is_a_one_line_failure(line: bytes) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = b'data: {"type": "text", "delta": "hi"}\n\n' + line + b"\n\n"
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(reply), base_url="http://test"
+    ) as client:
+        events = await assistant_eval._ask_once(client, {}, "q")
+    assert isinstance(events, str)
+    assert events.startswith("unreadable stream event") and "\n" not in events
+
+
 async def test_smoke_lists_models_tools_calls_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     async def models(key: str) -> list[str]:
         return ["gemini-2.5-flash", "gemini-2.5-pro"]

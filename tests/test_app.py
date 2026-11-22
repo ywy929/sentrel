@@ -113,6 +113,13 @@ def test_settings_refuse_default_secret_outside_local() -> None:
         Settings(env="prod")
 
 
+def test_settings_refuse_a_grant_shorter_than_a_question() -> None:
+    # The question's 90 s deadline plus session setup must fit inside one grant.
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, assistant_grant_seconds=119)
+    assert Settings(_env_file=None, assistant_grant_seconds=120).assistant_grant_seconds == 120
+
+
 async def test_readyz_ok_when_database_answers(client: httpx.AsyncClient) -> None:
     r = await client.get("/readyz")
     assert r.status_code == 200 and r.json() == {"status": "ok"}

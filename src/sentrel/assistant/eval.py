@@ -310,7 +310,7 @@ async def _get(client: httpx.AsyncClient, path: str, headers: dict[str, str], **
 async def _ask_once(
     client: httpx.AsyncClient, headers: dict[str, str], text: str
 ) -> list[dict[str, Any]] | str:
-    """The question's events, or why it was refused before its stream opened."""
+    """The question's events, or why it was refused or its stream could not be read."""
     body = {"messages": [{"role": "user", "text": text}]}
     async with client.stream(
         "POST", "/api/v1/assistant/ask", json=body, headers=headers
@@ -318,11 +318,19 @@ async def _ask_once(
         if response.status_code != 200:
             await response.aread()
             return f"refused: {_message(response)}"
-        return [
-            json.loads(line[len("data: ") :])
-            async for line in response.aiter_lines()
-            if line.startswith("data: ")
-        ]
+        events: list[dict[str, Any]] = []
+        async for line in response.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            payload = line[len("data: ") :]
+            try:
+                event = json.loads(payload)
+            except ValueError:
+                event = None
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                return f"unreadable stream event: {payload[:60]!r}"
+            events.append(event)
+        return events
 
 
 async def _ask(

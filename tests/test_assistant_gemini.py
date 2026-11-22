@@ -379,6 +379,19 @@ def test_system_instruction_names_missing_scopes() -> None:
     assert "sites" not in " ".join(extra)
 
 
+def test_system_instruction_gives_every_reason_for_unknown_liveness() -> None:
+    full = system_instruction([], NOW)
+    assert "not been judged yet" not in full
+    for reason in (
+        "never reported",
+        "no reporting interval",
+        "out of service",
+        "gateway is silent",
+        "vendor feed is down",
+    ):
+        assert reason in full, reason
+
+
 def test_system_instruction_needs_an_aware_time() -> None:
     with pytest.raises(ValueError):
         system_instruction([], NOW.replace(tzinfo=None))
