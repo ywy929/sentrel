@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { act } from "react";
 import { vi } from "vitest";
 import { StatusTable } from "./StatusTable";
-import { mockFetch } from "./testing";
+import { deferred, jsonResponse, mockFetch } from "./testing";
 
 const status = {
   serverNow: "2026-11-22T10:00:00Z",
@@ -91,4 +91,68 @@ test("status_table_polls_and_pauses_when_hidden", async () => {
   } finally {
     setHidden(false);
   }
+});
+
+const statusFor = (name: string, deviceName = "Probe") => ({
+  ...status,
+  site: { id: "x", name, timezone: "UTC" },
+  devices: [{ ...status.devices[0], name: deviceName }],
+  alarms: [],
+});
+
+test("a_slow_first_response_does_not_overwrite_a_newer_one", async () => {
+  vi.useFakeTimers();
+  const first = deferred<Response>();
+  const calls: Array<Promise<Response>> = [first.promise, Promise.resolve(jsonResponse(statusFor("s", "Second")))];
+  vi.stubGlobal("fetch", vi.fn(() => calls.shift()!));
+
+  render(<StatusTable siteId="s1" />);
+  await act(async () => {});
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(screen.getByText("Second")).toBeInTheDocument();
+
+  await act(async () => {
+    first.resolve(jsonResponse(statusFor("s", "First")));
+  });
+  expect(screen.getByText("Second")).toBeInTheDocument();
+  expect(screen.queryByText("First")).not.toBeInTheDocument();
+});
+
+test("a_stale_response_from_the_previous_site_is_discarded", async () => {
+  const old = deferred<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) =>
+      String(input).includes("/sites/s1/") ? old.promise : Promise.resolve(jsonResponse(statusFor("s2", "Harbour probe"))),
+    ),
+  );
+  const { rerender } = render(<StatusTable siteId="s1" />);
+  rerender(<StatusTable siteId="s2" />);
+  expect(await screen.findByText("Harbour probe")).toBeInTheDocument();
+
+  await act(async () => {
+    old.resolve(jsonResponse(statusFor("s1", "Depot probe")));
+  });
+  expect(screen.queryByText("Depot probe")).not.toBeInTheDocument();
+  expect(screen.getByText("Harbour probe")).toBeInTheDocument();
+});
+
+test("polling_stops_on_unmount", async () => {
+  vi.useFakeTimers();
+  const fetchMock = mockFetch({ "GET /api/v1/sites/s1/status": { body: status } });
+  const { unmount } = render(<StatusTable siteId="s1" />);
+  await act(async () => {});
+  unmount();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test("markup_in_names_renders_as_text", async () => {
+  const hostile = "<img src=x onerror=alert(1)>";
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: statusFor("s", hostile) } });
+  const { container } = render(<StatusTable siteId="s1" />);
+  expect(await screen.findByText(hostile)).toBeInTheDocument();
+  expect(container.querySelector("img")).toBeNull();
 });

@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
+import { SITE_KEY } from "./api/auth";
 import { api } from "./api/client";
 import type { components } from "./api/schema";
 
 type Site = components["schemas"]["SiteOut"];
 type SitePage = components["schemas"]["Page_SiteOut_"];
-
-export const SITE_KEY = "sentrel.site";
 
 function storedSite(): string | null {
   try {

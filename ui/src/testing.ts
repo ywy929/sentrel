@@ -22,3 +22,13 @@ export function mockFetch(routes: Record<string, Reply>) {
 export const envelope = (code: string, message: string, details: unknown = null) => ({
   error: { code, message, details },
 });
+
+/** A promise you resolve by hand, for ordering responses. */
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+export const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

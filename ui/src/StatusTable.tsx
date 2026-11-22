@@ -24,17 +24,27 @@ export function StatusTable({ siteId }: { siteId: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    let seq = 0;
+    let inFlight: AbortController | null = null;
     setStatus(null);
     setError(null);
 
+    // One request at a time: a new load aborts the previous one, and only the newest applies.
     async function load() {
+      inFlight?.abort();
+      const controller = new AbortController();
+      inFlight = controller;
+      const mine = ++seq;
       try {
-        const next = await api<SiteStatus>(`/api/v1/sites/${siteId}/status`);
-        if (cancelled) return;
+        const next = await api<SiteStatus>(`/api/v1/sites/${siteId}/status`, {
+          signal: controller.signal,
+        });
+        if (cancelled || mine !== seq) return;
         setStatus(next);
         setError(null);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load status");
+        if (cancelled || mine !== seq) return;
+        setError(err instanceof Error ? err.message : "Could not load status");
       }
     }
 
@@ -48,6 +58,7 @@ export function StatusTable({ siteId }: { siteId: string }) {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      inFlight?.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };

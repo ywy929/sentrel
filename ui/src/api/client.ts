@@ -27,7 +27,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     headers,
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   });
-  if (response.status === 401 && auth) handleUnauthorized();
+  if (response.status === 401 && auth) handleUnauthorized(token);
   if (!response.ok) throw await toApiError(response);
   return (await response.json()) as T;
 }

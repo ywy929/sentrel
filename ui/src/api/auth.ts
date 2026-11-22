@@ -2,6 +2,7 @@ import { api } from "./client";
 import type { components } from "./schema";
 
 const TOKEN_KEY = "sentrel.token";
+export const SITE_KEY = "sentrel.site";
 const listeners = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -24,11 +25,16 @@ export function onSignedOut(listener: () => void): () => void {
 
 export function signOut(): void {
   storage()?.removeItem(TOKEN_KEY);
+  storage()?.removeItem(SITE_KEY);
   listeners.forEach((listener) => listener());
 }
 
-/** Called by the client on any 401: the token is gone, so go back to sign-in. */
-export function handleUnauthorized(): void {
+/**
+ * Called by the client on a 401. `usedToken` is the token the failed request carried; if the
+ * session has since changed (a newer sign-in), the late 401 is ignored.
+ */
+export function handleUnauthorized(usedToken: string | null): void {
+  if (getToken() !== usedToken) return;
   signOut();
 }
 
