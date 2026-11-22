@@ -197,12 +197,9 @@ async def _asker(slug: str = "acme", role: str = "viewer") -> Asker:
 
 @pytest.fixture
 def assistant_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
-    """caplog's handler sits on the root logger; sentrel.assistant does not propagate to it."""
-    log = logging.getLogger("sentrel.assistant")
-    log.addHandler(caplog.handler)
+    """sentrel.assistant at INFO; caplog sees the sentrel tree (conftest)."""
     caplog.set_level(logging.INFO, logger="sentrel.assistant")
     yield caplog
-    log.removeHandler(caplog.handler)
 
 
 def _question_lines(caplog: pytest.LogCaptureFixture) -> list[str]:

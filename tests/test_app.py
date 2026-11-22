@@ -141,18 +141,21 @@ async def test_readyz_503_when_database_unreachable(test_settings: Settings) -> 
     assert r.json()["error"]["code"] == "not_ready"
 
 
-def test_create_asgi_app_configures_access_and_error_loggers_once() -> None:
+def test_create_asgi_app_configures_the_sentrel_logger_once() -> None:
     import logging
 
-    for name, _level in (("sentrel.access", logging.INFO), ("sentrel.error", logging.ERROR)):
-        logging.getLogger(name).handlers.clear()
+    from sentrel.logging_json import HANDLER_NAME
+
     create_asgi_app()
     create_asgi_app()
-    for name, level in (("sentrel.access", logging.INFO), ("sentrel.error", logging.ERROR)):
+    tree = logging.getLogger("sentrel")
+    assert [h.get_name() for h in tree.handlers].count(HANDLER_NAME) == 1
+    assert tree.propagate is False
+    for name in ("sentrel.access", "sentrel.error", "sentrel.mcp", "sentrel.assistant"):
         log = logging.getLogger(name)
-        assert len(log.handlers) == 1
-        assert log.getEffectiveLevel() <= level
-        assert log.propagate is False
+        assert log.handlers == []  # the tree's one handler serves them all
+        assert log.getEffectiveLevel() <= logging.INFO
+        assert log.propagate is True
 
 
 async def test_request_produces_one_access_record() -> None:

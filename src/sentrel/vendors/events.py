@@ -13,9 +13,15 @@ the fetch with no transaction open; then one short tenant transaction per device
 with ``source="vendor"`` and ``strict=False`` (an invalid event is dropped, not an error). A
 vendor error fails the gateway, and nothing from it is ingested. An event for a vendor device
 that is not a live device of the gateway is ``skipped``.
+
+No gateway is started once ``EVENT_PULL_BUDGET_S`` has passed since the run began; each one
+left is counted ``unstarted``, and the next run's window covers it. Tenants not reached are
+left for the next run.
 """
 
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -36,11 +42,15 @@ from sentrel.vendors.models import VendorIntegration
 logger = logging.getLogger("sentrel.vendors.events")
 
 WINDOW = timedelta(hours=6)
+# Under the scheduler's 300 s request timeout, which also covers a gateway started near the
+# end of the budget.
+EVENT_PULL_BUDGET_S = 120.0
 
 
 @dataclass
 class EventPullCounts:
-    """``failed`` counts gateways; ``skipped`` counts events for unknown vendor devices."""
+    """``failed`` and ``unstarted`` (left by the budget) count gateways; ``skipped`` counts
+    events for unknown vendor devices."""
 
     tenants: int = 0
     integrations: int = 0
@@ -50,6 +60,7 @@ class EventPullCounts:
     dropped: int = 0
     skipped: int = 0
     failed: int = 0
+    unstarted: int = 0
 
 
 @dataclass(frozen=True)
@@ -177,8 +188,16 @@ async def _pull_gateway(
         await _ingest_device(tenant_id, gateway_id, device_id, by_device[device_id], now, counts)
 
 
-async def pull_events_due(now: datetime, *, http: VendorHttp) -> EventPullCounts:
-    """Read the last ``WINDOW`` of events from every live tenant's event-capable gateways."""
+async def pull_events_due(
+    now: datetime,
+    *,
+    http: VendorHttp,
+    budget_s: float = EVENT_PULL_BUDGET_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> EventPullCounts:
+    """Read the last ``WINDOW`` of events from every live tenant's event-capable gateways,
+    starting none after ``budget_s`` seconds."""
+    start = clock()
     async with system_session() as db:
         tenant_ids = (
             await db.scalars(
@@ -187,6 +206,8 @@ async def pull_events_due(now: datetime, *, http: VendorHttp) -> EventPullCounts
         ).all()
     counts = EventPullCounts()
     for tenant_id in tenant_ids:
+        if clock() - start >= budget_s:
+            break
         counts.tenants += 1
         try:
             integrations, targets = await _targets(tenant_id)
@@ -197,6 +218,9 @@ async def pull_events_due(now: datetime, *, http: VendorHttp) -> EventPullCounts
         counts.integrations += integrations
         counts.gateways += len(targets)
         for gateway_id, target in targets.items():
+            if clock() - start >= budget_s:
+                counts.unstarted += 1
+                continue
             # Counts of a failed gateway's events stay at zero: ingesting starts only after
             # the whole fetch succeeded. A later database error keeps what was written.
             try:

@@ -22,6 +22,7 @@ from sentrel.vendors.base import VendorEvent
 from sentrel.vendors.chillnet import ChillnetAdapter
 from sentrel.vendors.models import VendorIntegration
 from tests.conftest import TEST_SCHEDULER_SECRET
+from tests.factories import make_device, make_device_type, make_gateway, make_site, make_zone
 from tests.test_vendor_pull import APP_TRANSACTIONS, NOW, REF, SECRET, World, _world
 
 SCHEDULER = {"Authorization": f"Bearer {TEST_SCHEDULER_SECRET}"}
@@ -267,4 +268,36 @@ async def test_events_route_requires_scheduler_secret(client: httpx.AsyncClient)
         "dropped": 0,
         "skipped": 0,
         "failed": 0,
+        "unstarted": 0,
     }
+
+
+async def test_event_pull_budget(secret: None, owner_conn: AsyncConnection) -> None:
+    """A gateway not started within the budget is counted ``unstarted``; nothing of it is
+    read. The next run reads it (the window re-reads the last six hours anyway)."""
+    w = await _world(
+        vendor="chillnet", vendor_devices=("room-1", "room-2"), our_devices=("room-1",)
+    )
+    site = await make_site(w.tenant, "depot-south")
+    second = await make_gateway(site, "Gateway 2", kind="vendor_cloud", integration=w.integration)
+    device_type = await make_device_type(w.tenant, "Room sensor 2")
+    await make_device(await make_zone(site), device_type, "room-2", "Room 2", gateway=second)
+    elapsed = [0.0]
+    w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)  # each fetch: 200 s
+
+    counts = await events.pull_events_due(NOW, http=w.http, clock=lambda: elapsed[0])
+    started = "room-1" if w.gateway.id < second.id else "room-2"
+    assert counts == events.EventPullCounts(
+        tenants=1,
+        integrations=1,
+        gateways=2,
+        inserted=len(_expected_door_events(started, NOW)),
+        unstarted=1,
+    )
+    assert w.faults.requests == 1
+
+    again = await events.pull_events_due(NOW, http=w.http, clock=lambda: 0.0)
+    assert again.unstarted == 0 and again.failed == 0
+    assert len(await _stored(owner_conn)) == len(_expected_door_events("room-1", NOW)) + len(
+        _expected_door_events("room-2", NOW)
+    )

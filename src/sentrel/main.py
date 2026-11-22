@@ -52,6 +52,7 @@ from sentrel.identity.routes_auth import router as auth_router
 from sentrel.identity.routes_members import router as members_router
 from sentrel.identity.routes_principals import router as principals_router
 from sentrel.internal.routes_maintenance import router as maintenance_router
+from sentrel.logging_json import configure_logging, request_context
 from sentrel.mcp.http import McpDoor
 from sentrel.mcp.server import build_server
 from sentrel.settings import Settings
@@ -67,23 +68,12 @@ from sentrel.vendors.routes_internal import router as vendor_pull_router
 
 logger = logging.getLogger("sentrel.access")
 error_logger = logging.getLogger("sentrel.error")
-mcp_logger = logging.getLogger("sentrel.mcp")
-assistant_logger = logging.getLogger("sentrel.assistant")
+refusal_logger = logging.getLogger("sentrel.internal")
 
 
 def _loggable_path(path: str) -> str:
     """The request path for the access log; a local blob URL's path is its bearer token."""
     return "/blobs/<token>" if path.startswith("/blobs/") else path
-
-
-def _ensure_handler(log: logging.Logger, level: int) -> None:
-    """Give ``log`` its own stderr handler once; uvicorn only configures ``uvicorn.*``."""
-    log.setLevel(level)
-    log.propagate = False
-    if not log.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-        log.addHandler(handler)
 
 
 _HTTP_CODES = {
@@ -130,6 +120,33 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     headers = dict(exc.headers) if exc.headers else None
     message = UNAUTHENTICATED_MESSAGE if exc.status_code == 401 else str(exc.detail)
     return _envelope(exc.status_code, code, message, None, headers)
+
+
+class InternalRefusalMiddleware:
+    """Refuse ``/internal/*`` to anything that came through the Cloudflare tunnel.
+
+    Cloudflare adds ``Cf-Connecting-Ip`` to every request it forwards, and the platform's own
+    callers never send it, so its presence (any value) means the request is from outside. The
+    answer is the API's plain 404, before routing or authentication: a second line behind
+    whatever routes outside traffic in, holding even if that ever forwards an internal path.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["path"].startswith("/internal/")
+            and any(name == b"cf-connecting-ip" for name, _ in scope["headers"])
+        ):
+            # The header's value (a client address) is not logged.
+            refusal_logger.warning(
+                "refused %s %s: arrived through the tunnel", scope["method"], scope["path"]
+            )
+            await _envelope(404, "not_found", "Not Found")(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
@@ -193,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _unhandled)
+    app.add_middleware(InternalRefusalMiddleware)
 
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(principals_router, prefix="/api/v1")
@@ -286,22 +304,33 @@ class RequestIdMiddleware:
                 message = {**message, "headers": headers}
             await send(message)
 
-        try:
-            await self.app(scope, receive, send_with_id)
-        finally:
-            logger.info(
-                "%s %s -> %d (%.1f ms) request_id=%s",
-                scope["method"],
-                _loggable_path(scope["path"]),
-                status,
-                (time.perf_counter() - started) * 1000,
-                request_id,
-            )
+        with request_context(request_id) as context:
+            try:
+                await self.app(scope, receive, send_with_id)
+            finally:
+                path = _loggable_path(scope["path"])
+                duration_ms = round((time.perf_counter() - started) * 1000, 1)
+                principal = context.principal or "-"
+                logger.info(
+                    "%s %s -> %d (%.1f ms) request_id=%s principal=%s",
+                    scope["method"],
+                    path,
+                    status,
+                    duration_ms,
+                    request_id,
+                    principal,
+                    extra={
+                        "method": scope["method"],
+                        "path": path,
+                        "status": status,
+                        "duration_ms": duration_ms,
+                        "principal": principal,
+                    },
+                )
 
 
 def create_asgi_app(settings: Settings | None = None) -> ASGIApp:
-    _ensure_handler(logger, logging.INFO)
-    _ensure_handler(error_logger, logging.ERROR)
-    _ensure_handler(mcp_logger, logging.INFO)
-    _ensure_handler(assistant_logger, logging.INFO)
+    """The API as served: logging configured, the request id middleware outermost."""
+    settings = settings if settings is not None else Settings()
+    configure_logging(settings)
     return RequestIdMiddleware(create_app(settings))

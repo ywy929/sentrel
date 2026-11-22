@@ -41,6 +41,7 @@ from sentrel.identity.passwords import (
     normalize_email,
     validate_new_password,
 )
+from sentrel.logging_json import configure_logging
 from sentrel.mcp.stdio import run_stdio
 from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
 from sentrel.seed import VENDOR_DEMO, fakevendor_configs, seed_demo, simulator_config
@@ -301,10 +302,12 @@ def scheduler(
 ) -> None:
     """Call the API's partition maintenance, alarm sweep, vendor pull, control tick and vendor
     event pull now, then each on its interval."""
+    settings = Settings()
+    configure_logging(settings)
     try:
         ok = asyncio.run(
             scheduler_process.run(
-                Settings(),
+                settings,
                 once=once,
                 maintenance_interval_s=maintenance_interval,
                 sweep_interval_s=sweep_interval,
@@ -322,8 +325,10 @@ def scheduler(
 @app.command("forwarder")
 def forwarder() -> None:
     """Subscribe to the broker's uplink topics and forward each message to the API."""
+    settings = Settings()
+    configure_logging(settings)
     try:
-        asyncio.run(run_forwarder(Settings()), loop_factory=_selector_loop())
+        asyncio.run(run_forwarder(settings), loop_factory=_selector_loop())
     except KeyboardInterrupt:
         return
 
@@ -370,6 +375,7 @@ def simulate(
 ) -> None:
     """Publish one uplink per simulated device per tick, one MQTT client per gateway, and serve
     the scenario control endpoint (see `sentrel scenario`)."""
+    configure_logging(Settings())
     if not once and not control_token and not scenarios.is_loopback(control_host):
         raise _fail("--control-token is required when --control-host is not a loopback address")
     try:
@@ -554,6 +560,7 @@ def fakevendor(
     host: Annotated[str, typer.Option(help="Address to listen on.")] = "127.0.0.1",
 ) -> None:
     """Serve an invented vendor cloud for exercising the vendor lane."""
+    configure_logging(Settings())
     if name not in ("polarbase", "chillnet"):
         raise _fail(f"Unknown fake vendor {name}; use polarbase or chillnet")
     try:
@@ -592,8 +599,10 @@ def mcp(
     if not service_key:
         typer.echo("A service key is required: --service-key or SENTREL_MCP_SERVICE_KEY", err=True)
         raise typer.Exit(code=2)
+    settings = Settings()
+    configure_logging(settings)  # stderr only: stdout is the protocol
     try:
-        served = asyncio.run(run_stdio(Settings(), service_key))
+        served = asyncio.run(run_stdio(settings, service_key))
     except KeyboardInterrupt:
         return
     if not served:

@@ -12,6 +12,7 @@ from fastapi import Request
 
 from sentrel.errors import Unauthenticated
 from sentrel.identity.deps import bearer_credential
+from sentrel.logging_json import note_principal
 from sentrel.settings import Settings
 
 Caller = Literal["forwarder", "broker", "scheduler"]
@@ -34,5 +35,6 @@ def require_caller(caller: Caller) -> Callable[[Request], Awaitable[None]]:
         expected = _secret_for(settings, caller)
         if not hmac.compare_digest(credential.encode("utf-8"), expected.encode("utf-8")):
             raise Unauthenticated()
+        note_principal("internal", caller)
 
     return dependency

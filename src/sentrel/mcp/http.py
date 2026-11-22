@@ -22,6 +22,7 @@ from sentrel.db.session import system_session, tenant_session
 from sentrel.errors import AppError, Forbidden, TooManyRequests, Unauthenticated
 from sentrel.identity.deps import bearer_credential
 from sentrel.identity.principal import Principal
+from sentrel.logging_json import note_principal
 from sentrel.mcp.grant import decode_grant
 from sentrel.mcp.principal import bind_principal, principal_from_key
 from sentrel.settings import Settings
@@ -53,6 +54,7 @@ class McpDoor:
         except AppError as error:
             await _refusal(error)(scope, receive, send)
             return
+        note_principal(principal.kind, principal.id)
         with bind_principal(principal):
             await self.app(scope, receive, send)
 

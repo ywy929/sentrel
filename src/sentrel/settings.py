@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     jwt_secret: str = DEV_JWT_SECRET
     access_token_minutes: int = 60
     env: str = "local"
+    # None: json, except text when env is local or test.
+    log_format: Literal["text", "json"] | None = None
     forwarder_secret: str = DEV_FORWARDER_SECRET
     broker_auth_secret: str = DEV_BROKER_AUTH_SECRET
     scheduler_secret: str = DEV_SCHEDULER_SECRET

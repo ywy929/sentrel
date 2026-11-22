@@ -6,6 +6,7 @@ code connects as ``sentrel_app`` (NOSUPERUSER NOBYPASSRLS), so row-level securit
 """
 
 import asyncio
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator, Iterator
@@ -75,6 +76,20 @@ LIVE_GEMINI_API_KEY = os.environ.get("SENTREL_GEMINI_API_KEY")
 
 # Clear at import time too, so nothing collected later can see the developer's env.
 _clear_sentrel_env()
+
+
+@pytest.fixture(autouse=True)
+def _caplog_sees_sentrel(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """caplog's handler sits on the root logger, and the ``sentrel`` tree does not propagate
+    to it once logging is configured: hand the tree that handler too. Not propagating from
+    the start keeps each record captured once, whichever test configured logging first."""
+    log = logging.getLogger("sentrel")
+    monkeypatch.setattr(log, "propagate", False)
+    log.addHandler(caplog.handler)
+    yield
+    log.removeHandler(caplog.handler)
 
 
 @pytest.fixture(autouse=True)

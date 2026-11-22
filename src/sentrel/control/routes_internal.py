@@ -1,7 +1,8 @@
 """``POST /internal/control/tick``: the scheduler's schedule tick, every minute.
 
 Runs ``tick.run_tick`` with the app's command senders (``app.state.senders``, built once in
-the lifespan); it builds none of its own.
+the lifespan); it builds none of its own. The tick stops starting schedules after
+``tick.TICK_BUDGET_S`` and reports those it left as ``skipped``.
 """
 
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ class TickResult(CamelModel):
     dispatched: int
     rejected: int
     abandoned: int
+    skipped: int
 
 
 @router.post("/tick", response_model=TickResult)

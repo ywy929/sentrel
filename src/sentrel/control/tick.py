@@ -26,9 +26,15 @@ refused at create (no row is written) counts as ``rejected`` and is logged: the 
 commands changed after the profile was saved (``ValidationFailed``), the site was locked
 since the lock check or the device's vendor takes no commands (``Conflict``), or the device
 went away (``NotFound``). A schedule or tenant that fails outright is logged; the tick goes on.
+
+**Budget.** No schedule is started once ``TICK_BUDGET_S`` has passed since the tick began; each
+one left is counted ``skipped`` and stays unclaimed, so the next tick fires it. A schedule
+already started sends all its commands. Tenants not reached are left for the next tick.
 """
 
 import logging
+import time as clocks
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -51,6 +57,9 @@ from sentrel.tenancy.models import Tenant
 logger = logging.getLogger("sentrel.control.tick")
 
 ABANDON_AFTER = timedelta(minutes=5)
+# Under the scheduler's 300 s request timeout, which also covers a schedule started near the
+# end of the budget sending each command (up to 30 s apiece).
+TICK_BUDGET_S = 120.0
 
 
 @dataclass
@@ -63,6 +72,7 @@ class TickCounts:
     dispatched: int = 0
     rejected: int = 0
     abandoned: int = 0
+    skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,8 +225,16 @@ async def _apply(
             counts.rejected += 1
 
 
-async def run_tick(now: datetime, *, senders: Senders) -> TickCounts:
-    """Reject the abandoned commands and fire every schedule's new boundary (see the module)."""
+async def run_tick(
+    now: datetime,
+    *,
+    senders: Senders,
+    budget_s: float = TICK_BUDGET_S,
+    clock: Callable[[], float] = clocks.monotonic,
+) -> TickCounts:
+    """Reject the abandoned commands and fire every schedule's new boundary, within
+    ``budget_s`` (see the module)."""
+    start = clock()
     async with system_session() as db:
         tenant_ids = (
             await db.scalars(
@@ -225,6 +243,8 @@ async def run_tick(now: datetime, *, senders: Senders) -> TickCounts:
         ).all()
     counts = TickCounts()
     for tenant_id in tenant_ids:
+        if clock() - start >= budget_s:
+            break
         counts.tenants += 1
         try:
             counts.abandoned += await _abandon(tenant_id, now)
@@ -234,6 +254,9 @@ async def run_tick(now: datetime, *, senders: Senders) -> TickCounts:
             continue
         counts.schedules += len(schedules)
         for due in schedules:
+            if clock() - start >= budget_s:
+                counts.skipped += 1
+                continue
             try:
                 await _apply(tenant_id, due, now, senders, counts)
             except Exception:

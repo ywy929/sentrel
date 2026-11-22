@@ -166,12 +166,9 @@ async def test_counts_and_totals_never_include_other_tenant(door: ASGIApp) -> No
 
 @pytest.fixture
 def mcp_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
-    """caplog's handler sits on the root logger; sentrel.mcp does not propagate to it."""
-    log = logging.getLogger("sentrel.mcp")
-    log.addHandler(caplog.handler)
+    """sentrel.mcp at INFO; caplog sees the sentrel tree (conftest)."""
     caplog.set_level(logging.INFO, logger="sentrel.mcp")
     yield caplog
-    log.removeHandler(caplog.handler)
 
 
 def _calls(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:

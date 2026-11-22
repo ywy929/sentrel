@@ -31,9 +31,11 @@ REQUEST_TIMEOUT_S = 60.0
 # The pull route works through due gateways for up to 120 s, and a gateway started near the
 # end of that budget may take a few vendor timeouts more.
 PULL_TIMEOUT_S = 300.0
-# The tick sends its commands one at a time, each up to the 30 s command timeout.
+# The tick starts schedules for up to 120 s; a schedule started near the end of that budget
+# sends its commands one at a time, each up to the 30 s command timeout.
 TICK_TIMEOUT_S = 300.0
-# The event pull asks each device in turn, with no time budget of its own.
+# The event pull starts gateways for up to 120 s; one started near the end of that budget may
+# take a few vendor timeouts more.
 EVENTS_TIMEOUT_S = 300.0
 MAINTENANCE_PATH = "/internal/maintenance/partitions"
 SWEEP_PATH = "/internal/alarms/sweep"

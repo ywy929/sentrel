@@ -482,8 +482,84 @@ async def test_tick_route_requires_scheduler_secret(
         "dispatched",
         "rejected",
         "abandoned",
+        "skipped",
     }
     assert r.json()["tenants"] == 1 and r.json()["schedules"] == 1
     # Whatever the wall clock, the first tick fires the latest boundary: one command.
     assert r.json()["fired"] == 1 and r.json()["dispatched"] == 1
     assert len(w.broker.targets) == 1
+
+
+async def test_tick_budget_stops_new_work_and_counts_skipped() -> None:
+    """A schedule not started within the budget is left unclaimed, counted ``skipped``, and
+    fires on the next tick. A schedule already started finishes its sends."""
+    w = await _world(devices=2)
+    other_zone = await make_zone(w.site, "Freezer 2")
+    await make_device(other_zone, w.device_type, "fridge-other", "Fridge other")
+    other = await _schedule(other_zone, w.device_type, STEPS)
+    first, second = sorted([w.schedule, other], key=lambda s: s.id)
+    elapsed = [0.0]
+
+    class SlowBroker(FakeBroker):
+        async def send(self, target: SendTarget) -> str | None:
+            elapsed[0] += 200  # each send: 200 s
+            return await super().send(target)
+
+    slow = SlowBroker()
+    senders = Senders(broker=slow, vendor=FakeBroker())
+    counts = await run_tick(at(6, 30), senders=senders, clock=lambda: elapsed[0])
+    sends_of_first = 2 if first is w.schedule else 1
+    # The first schedule started at 0 s and sent every command, even past the budget; the
+    # second would start at 200 s or later, past the 120 s budget.
+    assert counts == TickCounts(
+        tenants=1,
+        schedules=2,
+        fired=1,
+        commands=sends_of_first,
+        dispatched=sends_of_first,
+        skipped=1,
+    )
+    assert await _last_boundary(first) == at(6, 0)
+    assert await _last_boundary(second) is None
+
+    later = await run_tick(at(6, 31), senders=senders, clock=lambda: 0.0)
+    assert (later.fired, later.skipped) == (1, 0)
+    assert await _last_boundary(second) == at(6, 0)
+
+
+async def test_tick_budget_leaves_unreached_tenants_alone() -> None:
+    w = await _world(devices=1)
+    elapsed = [0.0]
+
+    class SlowBroker(FakeBroker):
+        async def send(self, target: SendTarget) -> str | None:
+            elapsed[0] += 500
+            return await super().send(target)
+
+    late = await make_tenant("zeta")  # listed after acme only if its id sorts later
+    late_site = await make_site(late, timezone="UTC")
+    await _set_lock(late_site, False)
+    late_type = await _typed(late)
+    late_zone = await make_zone(late_site)
+    await make_device(late_zone, late_type, "fridge-z", "Fridge Z")
+    late_schedule = await _schedule(late_zone, late_type, STEPS)
+    first_tenant = min(w.tenant.id, late.id)
+
+    senders = Senders(broker=SlowBroker(), vendor=FakeBroker())
+    counts = await run_tick(at(6, 30), senders=senders, clock=lambda: elapsed[0])
+    assert counts.tenants == 1 and counts.fired == 1
+    reached = w.schedule if first_tenant == w.tenant.id else late_schedule
+    unreached = late_schedule if reached is w.schedule else w.schedule
+    assert await _last_boundary(reached) == at(6, 0)
+    assert await _last_boundary(unreached) is None
+
+
+def test_tick_budget_is_under_the_scheduler_timeout() -> None:
+    from sentrel import scheduler
+    from sentrel.control import tick
+    from sentrel.vendors import events
+
+    assert tick.TICK_BUDGET_S == 120
+    assert events.EVENT_PULL_BUDGET_S == 120
+    assert tick.TICK_BUDGET_S < scheduler.TICK_TIMEOUT_S
+    assert events.EVENT_PULL_BUDGET_S < scheduler.EVENTS_TIMEOUT_S

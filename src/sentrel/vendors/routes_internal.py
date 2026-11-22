@@ -1,9 +1,9 @@
 """``POST /internal/vendors/pull`` and ``/events``: the scheduler's vendor jobs.
 
 ``pull`` pulls every live tenant's due integrations with ``pull.pull_due`` under its time
-budget, every minute. ``events`` reads the vendors' events with ``events.pull_events_due``,
-every five minutes. The vendor HTTP client is built here, with the 30 s request timeout, and
-closed after the run.
+budget, every minute. ``events`` reads the vendors' events with ``events.pull_events_due``
+under its own budget, every five minutes. The vendor HTTP client is built here, with the
+30 s request timeout, and closed after the run.
 """
 
 from datetime import UTC, datetime
@@ -54,6 +54,7 @@ class EventPullResult(CamelModel):
     dropped: int
     skipped: int
     failed: int
+    unstarted: int
 
 
 @router.post("/events", response_model=EventPullResult)

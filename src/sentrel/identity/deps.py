@@ -19,6 +19,7 @@ from sentrel.identity.models import Membership, ServicePrincipal, User
 from sentrel.identity.principal import PLATFORM_SCOPE, ROLE_SCOPES, SERVICE_SCOPES, Principal
 from sentrel.identity.service_keys import KEY_MARKER, hash_key, key_matches, key_prefix
 from sentrel.identity.tokens import decode_access_token
+from sentrel.logging_json import note_principal
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
 
@@ -123,7 +124,8 @@ async def _user_principal(
 
 
 async def current_principal(request: Request) -> Principal:
-    """Resolve ``Authorization: Bearer <token or service key>`` to a ``Principal``.
+    """Resolve ``Authorization: Bearer <token or service key>`` to a ``Principal``, and name
+    it in the request's access line.
 
     The lookups run in one short, read-only system-scope transaction, separate from the
     handler's own session. ``X-Sentrel-Tenant`` is honoured only for platform admins.
@@ -131,14 +133,16 @@ async def current_principal(request: Request) -> Principal:
     credential = bearer_credential(request)
     if credential.startswith(KEY_MARKER):
         async with system_session() as db:
-            return await _service_principal(db, credential)
-
-    settings: Settings = request.app.state.settings
-    claims = decode_access_token(credential, settings)
-    async with system_session() as db:
-        return await _user_principal(
-            db, claims.user_id, claims.tenant_id, request.headers.get(TENANT_HEADER)
-        )
+            principal = await _service_principal(db, credential)
+    else:
+        settings: Settings = request.app.state.settings
+        claims = decode_access_token(credential, settings)
+        async with system_session() as db:
+            principal = await _user_principal(
+                db, claims.user_id, claims.tenant_id, request.headers.get(TENANT_HEADER)
+            )
+    note_principal(principal.kind, principal.id)
+    return principal
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
