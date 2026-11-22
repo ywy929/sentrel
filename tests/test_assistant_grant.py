@@ -9,14 +9,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.types import ASGIApp
 
-from sentrel.assistant import grant as grant_module
-from sentrel.assistant.grant import decode_grant, issue_grant
 from sentrel.identity.principal import ROLE_SCOPES, Principal
+from sentrel.mcp import grant as grant_module
+from sentrel.mcp.grant import decode_grant, issue_grant
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
 from tests.factories import make_service_key, make_tenant, make_user
-from tests.mcp_helpers import BASE, mcp_session
+from tests.mcp_helpers import BASE, mcp_session, text_of
 
 READ_SCOPES = frozenset({"hierarchy:read", "telemetry:read", "alarms:read"})
 INITIALIZE = {
@@ -172,3 +172,23 @@ async def test_grant_calls_count_against_mcp_rate_limit_under_user_id(
     over = await _post_mcp(door, grant)
     assert over.status_code == 429
     assert 1 <= int(over.headers["Retry-After"]) <= 60
+
+
+async def test_reduced_grant_calling_list_alarms_directly_is_scope_denied(
+    door: ASGIApp, test_settings: Settings
+) -> None:
+    tenant = await make_tenant("acme")
+    user = await make_user("viewer@acme.example", tenant=tenant, role="viewer")
+    reduced = Principal(
+        kind="user",
+        id=user.id,
+        tenant_id=tenant.id,
+        scopes=frozenset({"hierarchy:read", "telemetry:read"}),
+        platform_admin=False,
+    )
+    grant = issue_grant(reduced, test_settings)
+    # Straight to the server, past any client-side tool list.
+    async with mcp_session(door, grant) as session:
+        refused = await session.call_tool("list_alarms", {})
+    assert refused.isError is True
+    assert "alarms:read" in text_of(refused)

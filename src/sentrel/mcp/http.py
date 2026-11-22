@@ -18,11 +18,11 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from sentrel import ratelimit
-from sentrel.assistant.grant import decode_grant
 from sentrel.db.session import system_session, tenant_session
 from sentrel.errors import AppError, Forbidden, TooManyRequests, Unauthenticated
 from sentrel.identity.deps import bearer_credential
 from sentrel.identity.principal import Principal
+from sentrel.mcp.grant import decode_grant
 from sentrel.mcp.principal import bind_principal, principal_from_key
 from sentrel.settings import Settings
 
