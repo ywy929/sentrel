@@ -19,7 +19,7 @@ class CamelPatchModel(CamelModel):
 Slug = Annotated[
     str, StringConstraints(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", min_length=3, max_length=40)
 ]
-"""A tenant slug: lowercase letters and digits in hyphen-separated runs, 3 to 40 characters."""
+"""A tenant or site slug: lowercase letters and digits in hyphen-separated runs, 3 to 40 long."""
 
 STORABLE_TEXT_MESSAGE = "must not contain NUL characters or unpaired surrogates"
 

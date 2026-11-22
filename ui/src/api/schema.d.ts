@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Counts of open and shelved alarms, by status and severity */
+        /** Count open alarms by status and by severity, and shelved alarms as one total */
         get: operations["alarm_summary_api_v1_alarms_summary_get"];
         put?: never;
         post?: never;
@@ -375,7 +375,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A device's latest snapshot, as a short-lived download URL */
+        /** Read a device's latest snapshot as a short-lived download URL */
         get: operations["latest_snapshot_api_v1_devices__device_id__snapshot_get"];
         put?: never;
         post?: never;
@@ -392,7 +392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One channel's readings over a time range, paginated */
+        /** List one channel's readings over a time range, paginated */
         get: operations["device_history_api_v1_devices__device_id__telemetry_get"];
         put?: never;
         /** Ingest readings for a device (service keys); bad readings are listed, not fatal */
@@ -410,7 +410,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The latest value of each of a device's channels */
+        /** Read the latest value of each of a device's channels */
         get: operations["device_latest_api_v1_devices__device_id__telemetry_latest_get"];
         put?: never;
         post?: never;
@@ -430,7 +430,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Mint a signed, short-lived upload URL for a device's image
+         * Create a signed, short-lived upload URL for a device's image
          * @description Mint a key under the device's prefix and sign an upload for it. No blob row is written.
          *
          *     The device lookup and the rate count share one short tenant transaction, which has ended
@@ -484,7 +484,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A snapshot event's image, as a short-lived download URL */
+        /** Read a snapshot event's image as a short-lived download URL */
         get: operations["event_blob_api_v1_events__event_id__blob_get"];
         put?: never;
         post?: never;
@@ -737,7 +737,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A site's devices with liveness, and its open and shelved alarms */
+        /** Read a site's devices with liveness, and its open and shelved alarms */
         get: operations["site_status_api_v1_sites__site_id__status_get"];
         put?: never;
         post?: never;
@@ -806,7 +806,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Latest values for up to 100 devices at once */
+        /** Read the latest values for up to 100 devices at once */
         get: operations["bulk_latest_api_v1_telemetry_latest_get"];
         put?: never;
         post?: never;
@@ -933,7 +933,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Liveness: the process is up */
+        /** Report that the process is up */
         get: operations["healthz_healthz_get"];
         put?: never;
         post?: never;
@@ -950,7 +950,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Readiness: the database answers */
+        /** Report whether the database answers */
         get: operations["readyz_readyz_get"];
         put?: never;
         post?: never;

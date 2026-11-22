@@ -55,7 +55,7 @@ class UploadOut(CamelModel):
     "/devices/{device_id}/uploads",
     status_code=status.HTTP_201_CREATED,
     response_model=UploadOut,
-    summary="Mint a signed, short-lived upload URL for a device's image",
+    summary="Create a signed, short-lived upload URL for a device's image",
 )
 async def mint_upload(
     device_id: UUID, body: UploadRequest, principal: WriteBlobs, request: Request
@@ -142,7 +142,7 @@ async def _sign_snapshot(request: Request, tenant_id: UUID, event: Event) -> Sna
 @router.get(
     "/devices/{device_id}/snapshot",
     response_model=SnapshotOut,
-    summary="A device's latest snapshot, as a short-lived download URL",
+    summary="Read a device's latest snapshot as a short-lived download URL",
 )
 async def latest_snapshot(
     device_id: UUID, principal: ReadTelemetry, request: Request
@@ -170,7 +170,7 @@ async def latest_snapshot(
 @router.get(
     "/events/{event_id}/blob",
     response_model=SnapshotOut,
-    summary="A snapshot event's image, as a short-lived download URL",
+    summary="Read a snapshot event's image as a short-lived download URL",
 )
 async def event_blob(event_id: UUID, principal: ReadTelemetry, request: Request) -> SnapshotOut:
     assert principal.tenant_id is not None  # `require` refuses a tenantless caller

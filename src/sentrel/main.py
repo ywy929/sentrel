@@ -293,11 +293,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if (ui_dist / "index.html").is_file():
         app.mount("/app", StaticFiles(directory=ui_dist, html=True), name="ui")
 
-    @app.get("/healthz", summary="Liveness: the process is up")
+    @app.get("/healthz", summary="Report that the process is up")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/readyz", response_model=None, summary="Readiness: the database answers")
+    @app.get("/readyz", response_model=None, summary="Report whether the database answers")
     async def readyz() -> dict[str, str] | JSONResponse:
         try:
             async with db_engine.get_engine(settings.database_url).connect() as conn:

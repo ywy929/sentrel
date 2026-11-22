@@ -4414,7 +4414,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Counts of open and shelved alarms, by status and severity",
+        "summary": "Count open alarms by status and by severity, and shelved alarms as one total",
         "tags": [
           "alarms"
         ]
@@ -5835,7 +5835,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "A device's latest snapshot, as a short-lived download URL",
+        "summary": "Read a device's latest snapshot as a short-lived download URL",
         "tags": [
           "blobs"
         ]
@@ -5942,7 +5942,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "One channel's readings over a time range, paginated",
+        "summary": "List one channel's readings over a time range, paginated",
         "tags": [
           "telemetry"
         ]
@@ -6036,7 +6036,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "The latest value of each of a device's channels",
+        "summary": "Read the latest value of each of a device's channels",
         "tags": [
           "telemetry"
         ]
@@ -6090,7 +6090,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Mint a signed, short-lived upload URL for a device's image",
+        "summary": "Create a signed, short-lived upload URL for a device's image",
         "tags": [
           "blobs"
         ]
@@ -6322,7 +6322,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "A snapshot event's image, as a short-lived download URL",
+        "summary": "Read a snapshot event's image as a short-lived download URL",
         "tags": [
           "blobs"
         ]
@@ -7568,7 +7568,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "A site's devices with liveness, and its open and shelved alarms",
+        "summary": "Read a site's devices with liveness, and its open and shelved alarms",
         "tags": [
           "sites"
         ]
@@ -7862,7 +7862,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Latest values for up to 100 devices at once",
+        "summary": "Read the latest values for up to 100 devices at once",
         "tags": [
           "telemetry"
         ]
@@ -8513,7 +8513,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Liveness: the process is up"
+        "summary": "Report that the process is up"
       }
     },
     "/readyz": {
@@ -8529,7 +8529,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Readiness: the database answers"
+        "summary": "Report whether the database answers"
       }
     }
   }

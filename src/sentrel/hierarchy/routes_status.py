@@ -78,7 +78,7 @@ class SiteStatus(CamelModel):
         Depends(require("telemetry:read")),
         Depends(require("alarms:read")),
     ],
-    summary="A site's devices with liveness, and its open and shelved alarms",
+    summary="Read a site's devices with liveness, and its open and shelved alarms",
 )
 async def site_status(site_id: UUID, db: TenantDb) -> SiteStatus:
     site = await load_site(db, site_id)

@@ -220,7 +220,7 @@ async def list_alarms(
 @router.get(
     "/summary",
     response_model=AlarmSummary,
-    summary="Counts of open and shelved alarms, by status and severity",
+    summary="Count open alarms by status and by severity, and shelved alarms as one total",
 )
 async def alarm_summary(
     principal: ReadAlarms,

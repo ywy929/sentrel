@@ -22,6 +22,45 @@ METHODS = {"get", "put", "post", "delete", "patch", "options", "head", "trace"}
 SNAKE = re.compile(r"[a-z][a-z0-9_]*")
 CAMEL = re.compile(r"[a-z][a-zA-Z0-9]*")
 
+# Every summary opens with one of these verbs, so the reference reads in one voice (health probes
+# say "Report ...").
+SUMMARY_VERBS = frozenset(
+    {
+        "Acknowledge",
+        "Add",
+        "Ask",
+        "Change",
+        "Clear",
+        "Connect",
+        "Count",
+        "Create",
+        "Delete",
+        "Ingest",
+        "Issue",
+        "List",
+        "Lock",
+        "Point",
+        "Push",
+        "Re-point",
+        "Read",
+        "Remove",
+        "Rename",
+        "Report",
+        "Return",
+        "Revoke",
+        "Send",
+        "Shelve",
+        "Show",
+        "Sign",
+        "Unshelve",
+    }
+)
+
+
+def _first_word(summary: str) -> str:
+    match = re.match(r"[A-Za-z-]+", summary)
+    return match.group() if match else ""
+
 
 def _operations(spec: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]]:
     for path, item in spec["paths"].items():
@@ -65,6 +104,10 @@ def contract_problems(spec: dict[str, Any]) -> list[str]:
             problems.append(f"{method.upper()} {path}: no summary")
         elif generated is not None and summary.lower() == generated.lower():
             problems.append(f"{method.upper()} {path}: summary is the function name ({summary!r})")
+        elif _first_word(summary) not in SUMMARY_VERBS:
+            problems.append(
+                f"{method.upper()} {path}: summary does not start with a verb ({summary!r})"
+            )
     ids = [operation.get("operationId", "") for _, _, operation in operations]
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
     if duplicates:
@@ -96,8 +139,9 @@ def test_the_contract_catches_each_kind_of_problem() -> None:
                 "get": {"summary": " ", "operationId": "listThings", "description": "TODO: x"},
                 "parameters": [],
             },
-            "/api/v1/other": {"get": {"summary": "Other", "operationId": "listThings"}},
-            "/internal/thing/run": {"post": {"summary": "Run", "operationId": "run_thing"}},
+            "/api/v1/other": {"get": {"summary": "List other", "operationId": "listThings"}},
+            "/internal/thing/run": {"post": {"summary": "Read it", "operationId": "run_thing"}},
+            "/api/v1/odd": {"get": {"summary": "The odd one", "operationId": "odd_thing"}},
             "/api/v1/things/{thing_id}": {
                 "get": {
                     "summary": "Get Thing",
@@ -108,6 +152,7 @@ def test_the_contract_catches_each_kind_of_problem() -> None:
     }
     assert contract_problems(bad) == [
         "GET /api/v1/things: no summary",
+        "GET /api/v1/odd: summary does not start with a verb ('The odd one')",
         "GET /api/v1/things/{thing_id}: summary is the function name ('Get Thing')",
         "duplicate operation ids: ['listThings']",
         "operation ids mix case styles (or one is empty)",

@@ -32,7 +32,7 @@ def _http(error: ReadError) -> NotFound | BadRequest:
 @device_router.get(
     "/{device_id}/telemetry/latest",
     response_model=DeviceReadings,
-    summary="The latest value of each of a device's channels",
+    summary="Read the latest value of each of a device's channels",
 )
 async def device_latest(device_id: UUID, principal: ReadTelemetry, db: TenantDb) -> DeviceReadings:
     try:
@@ -44,7 +44,7 @@ async def device_latest(device_id: UUID, principal: ReadTelemetry, db: TenantDb)
 @device_router.get(
     "/{device_id}/telemetry",
     response_model=Page[HistoryPoint],
-    summary="One channel's readings over a time range, paginated",
+    summary="List one channel's readings over a time range, paginated",
 )
 async def device_history(
     device_id: UUID,
@@ -63,7 +63,9 @@ async def device_history(
 
 
 @bulk_router.get(
-    "/latest", response_model=BulkLatest, summary="Latest values for up to 100 devices at once"
+    "/latest",
+    response_model=BulkLatest,
+    summary="Read the latest values for up to 100 devices at once",
 )
 async def bulk_latest(
     principal: ReadTelemetry,
