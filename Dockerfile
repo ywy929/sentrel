@@ -25,7 +25,6 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY README.md alembic.ini ./
 COPY src/ src/
 COPY migrations/ migrations/
-COPY docker/ docker/
 RUN uv sync --frozen --no-dev --no-editable
 
 # --- runtime: slim, non-root ---------------------------------------------------------------
@@ -36,8 +35,10 @@ WORKDIR /app
 COPY --from=builder /app/.venv .venv
 COPY --from=builder /app/alembic.ini ./
 COPY --from=builder /app/migrations migrations
-COPY --from=builder /app/docker docker
 COPY --from=ui /ui/dist ui/dist
+# Default blob, dead-letter and seed-output paths are relative (var/); the app tree stays
+# root-owned and read-only, so only this directory is writable (a named volume inherits it).
+RUN mkdir var && chown sentrel:sentrel var
 USER sentrel
 EXPOSE 8000
 # Shell form so the variable expands; `exec` keeps uvicorn as PID 1 so `docker stop` reaches it.

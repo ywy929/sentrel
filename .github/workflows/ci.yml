@@ -77,7 +77,10 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/app/)" = 200 || { docker logs sentrel-ci; exit 1; }
       - name: Container logs
         if: failure()
-        run: docker logs sentrel-ci
+        run: docker logs sentrel-ci || true
+      - name: Remove the container
+        if: always()
+        run: docker rm -f sentrel-ci || true
 
   # Runtime advisories fail the job; dev-only ones stay visible without blocking.
   audit:

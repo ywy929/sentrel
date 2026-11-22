@@ -37,9 +37,9 @@ def image() -> Iterator[str]:
     if shutil.which("docker") is None or _docker("info").returncode != 0:
         pytest.skip("a Docker daemon is not available")
     tag = f"sentrel-test:{uuid.uuid4().hex[:12]}"
-    built = _docker("build", "-t", tag, str(ROOT), timeout=900)
-    assert built.returncode == 0, built.stderr[-3000:]
     try:
+        built = _docker("build", "-t", tag, str(ROOT), timeout=900)
+        assert built.returncode == 0, built.stderr[-3000:]
         yield tag
     finally:
         _docker("rmi", "-f", tag)
@@ -99,7 +99,16 @@ def test_image_runs_as_non_root(container: tuple[str, int]) -> None:
 def test_cli_is_on_path_for_every_other_process(image: str) -> None:
     result = _docker("run", "--rm", image, "sentrel", "--help")
     assert result.returncode == 0, result.stderr
-    assert "serve" in result.stdout or "Usage" in result.stdout
+    assert "simulate" in result.stdout
+
+
+def test_default_write_paths_are_writable_and_migrations_ship(image: str) -> None:
+    # var/ is where blobs, the dead-letter file and seed output land by default.
+    wrote = _docker("run", "--rm", image, "sh", "-c", "touch /app/var/probe && id -u")
+    assert wrote.returncode == 0, wrote.stderr
+    heads = _docker("run", "--rm", image, "alembic", "-c", "alembic.ini", "heads")
+    assert heads.returncode == 0, heads.stderr
+    assert "(head)" in heads.stdout
 
 
 def test_container_stops_gracefully(image: str) -> None:
