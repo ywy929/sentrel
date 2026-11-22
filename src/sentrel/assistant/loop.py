@@ -96,8 +96,9 @@ async def run_question(
 
     Emits ``text`` for model text, ``tool_start``/``tool_end`` for each call that runs
     (calls refused over the cap emit nothing, but are answered to the model), then exactly
-    one ``done`` or ``error``. ``ModelBusy`` becomes ``error``/``model_busy``; any other
-    exception propagates.
+    one ``done`` or ``error``. A question that produced no text at all ends in
+    ``error``/``no_answer``, even when tools ran. ``ModelBusy`` becomes
+    ``error``/``model_busy``; any other exception propagates.
     """
     session = factory(system_instruction(missing_scopes, now), tools.tools, thread)
     input_tokens = output_tokens = ran = 0
@@ -116,7 +117,7 @@ async def run_question(
                     input_tokens += item.input_tokens
                     output_tokens += item.output_tokens
             if not calls:
-                if not wrote_text and ran == 0:
+                if not wrote_text:
                     yield Error(kind="no_answer", message="The model gave no answer.")
                 else:
                     yield Done(

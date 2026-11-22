@@ -329,3 +329,34 @@ async def test_exactly_one_terminal_event(case: str) -> None:
     events = await _collect(StubTools(call), FakeModel(TERMINAL_CASES[case]()))  # type: ignore[arg-type]
     assert len(_terminals(events)) == 1
     assert isinstance(events[-1], Done | Error)
+
+
+async def test_tools_then_empty_final_turn_is_no_answer() -> None:
+    async def call(name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        return _ok()
+
+    events = await _collect(StubTools(call), FakeModel([[_calls(1)], [Usage(2, 0)]]))  # type: ignore[arg-type]
+    assert [e.type for e in events] == ["tool_start", "tool_end", "error"]
+    assert isinstance(events[-1], Error) and events[-1].kind == "no_answer"
+
+
+async def test_failed_call_cancels_sibling_and_leaves_no_task() -> None:
+    before = asyncio.all_tasks()
+    sibling_cancelled = asyncio.Event()
+
+    async def call(name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        if arguments["n"] == 0:
+            await asyncio.sleep(0.01)
+            raise McpSessionLost(401)
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            sibling_cancelled.set()
+            raise
+        return _ok()
+
+    fake = FakeModel([[ToolCalls([ToolCall(f"c{i}", "t", {"n": i}) for i in range(2)])]])
+    with pytest.raises(McpSessionLost):
+        await _collect(StubTools(call), fake)  # type: ignore[arg-type]
+    assert sibling_cancelled.is_set()
+    assert asyncio.all_tasks() <= before

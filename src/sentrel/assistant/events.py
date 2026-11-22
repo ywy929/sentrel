@@ -50,6 +50,6 @@ class Error(_Event):
 Event = Annotated[ToolStart | ToolEnd | Text | Done | Error, Field(discriminator="type")]
 
 
-def sse(event: ToolStart | ToolEnd | Text | Done | Error) -> bytes:
+def sse(event: _Event) -> bytes:
     """One event as a ``data:`` line and a blank line."""
     return b"data: " + event.model_dump_json(by_alias=True).encode() + b"\n\n"
