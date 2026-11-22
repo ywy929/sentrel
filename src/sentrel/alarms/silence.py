@@ -259,7 +259,8 @@ async def sweep_gateway(tenant_id: UUID, gateway_id: UUID, *, now: datetime) -> 
         if stale is None:
             return TargetOutcome("skipped")
         if stale:
-            assert last_heard is not None
+            if last_heard is None:
+                raise RuntimeError("a stale gateway has no last-heard time")
             value: dict[str, Any] = {
                 "lastHeard": last_heard.isoformat(),
                 "thresholdSeconds": threshold,
@@ -429,7 +430,8 @@ async def sweep_device(
         if stale is None:
             return TargetOutcome("skipped")
         if stale:
-            assert last_seen is not None
+            if last_seen is None:
+                raise RuntimeError("a stale device has no last-seen time")
             value: dict[str, Any] = {
                 "lastSeen": last_seen.isoformat(),
                 "thresholdSeconds": threshold,

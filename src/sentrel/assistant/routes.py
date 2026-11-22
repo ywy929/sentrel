@@ -43,7 +43,7 @@ from sentrel.assistant.model import (
 )
 from sentrel.db.session import tenant_session
 from sentrel.errors import AppError, BadRequest, Forbidden, ServiceUnavailable
-from sentrel.identity.deps import TENANT_HEADER, CurrentPrincipal
+from sentrel.identity.deps import TENANT_HEADER, CurrentPrincipal, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.mcp.grant import GRANT_READ_SCOPES, issue_grant
 from sentrel.schemas import StorableText
@@ -286,12 +286,12 @@ async def ask(request: Request, principal: Asking, body: AskBody) -> StreamingRe
     Each event is one ``data:`` line of JSON and a blank line: ``tool_start``, ``tool_end``,
     ``text``, then exactly one ``done`` or ``error``.
     """
-    assert principal.tenant_id is not None
+    tenant_id = tenant_id_of(principal)
     settings: Settings = request.app.state.settings
-    async with tenant_session(principal.tenant_id) as db:
+    async with tenant_session(tenant_id) as db:
         wait = await ratelimit.take(
             db,
-            principal.tenant_id,
+            tenant_id,
             principal.id,
             RATE_PURPOSE,
             datetime.now(UTC),

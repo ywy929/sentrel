@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.control.models import SiteWriteLockEvent
 from sentrel.hierarchy.models import Site
+from sentrel.identity.deps import tenant_id_of
 from sentrel.identity.principal import Principal
 
 logger = logging.getLogger("sentrel.control.write_lock")
@@ -30,12 +31,12 @@ async def site_is_locked(db: AsyncSession, site_id: UUID, *, for_share: bool) ->
 
 async def set_write_lock(db: AsyncSession, site: Site, locked: bool, principal: Principal) -> None:
     """Set the flag on a site already read ``FOR UPDATE`` and record the event."""
-    assert principal.tenant_id is not None
+    tenant_id = tenant_id_of(principal)
     before = site.write_locked
     site.write_locked = locked
     db.add(
         SiteWriteLockEvent(
-            tenant_id=principal.tenant_id,
+            tenant_id=tenant_id,
             site_id=site.id,
             locked_before=before,
             locked_after=locked,
@@ -47,7 +48,7 @@ async def set_write_lock(db: AsyncSession, site: Site, locked: bool, principal: 
     logger.info(
         "site write lock changed",
         extra={
-            "tenant_id": str(principal.tenant_id),
+            "tenant_id": str(tenant_id),
             "site_id": str(site.id),
             "locked_before": before,
             "locked_after": locked,

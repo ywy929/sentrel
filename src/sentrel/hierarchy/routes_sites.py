@@ -17,7 +17,7 @@ from sentrel.devices.cascade import soft_delete_devices, soft_delete_schedules
 from sentrel.devices.models import Device, Gateway
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, Slug
@@ -123,10 +123,8 @@ async def load_site(
     summary="Create a site with its time zone",
 )
 async def create_site(body: SiteCreate, principal: WriteHierarchy, db: TenantDb) -> SiteOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
-    site = Site(
-        tenant_id=principal.tenant_id, slug=body.slug, name=body.name, timezone=body.timezone
-    )
+    tenant_id = tenant_id_of(principal)
+    site = Site(tenant_id=tenant_id, slug=body.slug, name=body.name, timezone=body.timezone)
     db.add(site)
     try:
         await db.flush()

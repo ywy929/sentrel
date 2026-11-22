@@ -12,7 +12,7 @@ from sentrel.control.commands import CommandRecord, PrincipalIssuer, UserIssuer,
 from sentrel.control.models import Command, CommandStatus
 from sentrel.devices.models import Transport
 from sentrel.errors import NotFound
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, Page, StorableText
@@ -80,10 +80,10 @@ async def post_command(
     No request transaction wraps this: ``issue_command`` opens its own short sessions, so
     none is open while the command is sent.
     """
-    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
+    tenant_id = tenant_id_of(principal)
     issuer = UserIssuer(principal.id) if principal.kind == "user" else PrincipalIssuer(principal.id)
     record = await issue_command(
-        principal.tenant_id,
+        tenant_id,
         device_id,
         body.name,
         body.params,

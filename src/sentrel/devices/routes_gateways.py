@@ -156,7 +156,8 @@ async def create_gateway(
     site_id: UUID, body: GatewayCreate, principal: WriteHierarchy, db: TenantDb
 ) -> GatewayOut:
     site = await load_site(db, site_id, lock="share")
-    assert body.transport is not None  # filled in by the validator
+    if body.transport is None:  # filled in by the validator
+        raise RuntimeError("the gateway transport was not filled in")
     if body.integration_id is not None:
         await load_integration(db, body.integration_id, lock="share")
     gateway = Gateway(
@@ -210,7 +211,8 @@ async def update_gateway(
             "self_reporting_gateway",
             "A self_reporting gateway is named after its device; rename the device instead",
         )
-    assert body.name is not None
+    if body.name is None:  # refused by the validator
+        raise RuntimeError("a gateway rename has no name")
     gateway.name = body.name
     await db.flush()
     return _out(gateway)

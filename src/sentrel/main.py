@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from fastapi import FastAPI, Request
@@ -116,13 +116,14 @@ def _envelope(
     )
 
 
-async def _app_error(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, AppError)
+# Each handler is registered for one exception class only, so the cast holds.
+async def _app_error(_: Request, raised: Exception) -> JSONResponse:
+    exc = cast(AppError, raised)
     return _envelope(exc.status, exc.code, exc.message, exc.details, exc.headers)
 
 
-async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, RequestValidationError)
+async def _validation_error(_: Request, raised: Exception) -> JSONResponse:
+    exc = cast(RequestValidationError, raised)
     # `input` and `url` are dropped: `input` would echo the request body, passwords included.
     errors = [{k: v for k, v in e.items() if k not in ("input", "url")} for e in exc.errors()]
     return _envelope(
@@ -133,8 +134,8 @@ async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
-async def _http_error(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, StarletteHTTPException)
+async def _http_error(_: Request, raised: Exception) -> JSONResponse:
+    exc = cast(StarletteHTTPException, raised)
     code = _HTTP_CODES.get(exc.status_code, "http_error")
     headers = dict(exc.headers) if exc.headers else None
     message = UNAUTHENTICATED_MESSAGE if exc.status_code == 401 else str(exc.detail)

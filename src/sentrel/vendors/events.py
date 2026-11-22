@@ -152,7 +152,8 @@ async def _ingest_device(
             counts.skipped += len(events)
             return
         site_id = await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))
-        assert site_id is not None
+        if site_id is None:
+            raise RuntimeError("a live device's zone has no site")
         done = await ingest_events(
             db,
             tenant_id,

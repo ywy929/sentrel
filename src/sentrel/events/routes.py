@@ -14,7 +14,7 @@ from sentrel.errors import NotFound, body_error
 from sentrel.events.ingest import TYPE_PATTERN, EventIn, StrictEventInvalid, ingest_events
 from sentrel.events.models import Event
 from sentrel.hierarchy.models import Site, Zone
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery
 from sentrel.schemas import CamelModel, Page
@@ -74,15 +74,16 @@ def _out(e: Event) -> EventOut:
 async def push_events(
     device_id: UUID, body: EventsPush, principal: WriteEvents, db: TenantDb
 ) -> CountsOut:
-    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
+    tenant_id = tenant_id_of(principal)
     device = await load_device(db, device_id)
     # load_device found the zone live, so the site is known.
     site_id = await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))
-    assert site_id is not None
+    if site_id is None:
+        raise RuntimeError("a live device's zone has no site")
     try:
         counts = await ingest_events(
             db,
-            principal.tenant_id,
+            tenant_id,
             device.id,
             site_id,
             [EventIn(type=e.type, ts=e.ts, body=e.body) for e in body.events],

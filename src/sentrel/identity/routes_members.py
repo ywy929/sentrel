@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.errors import Conflict, NotFound
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.models import Membership, Role, User
 from sentrel.identity.passwords import (
     hash_password,
@@ -131,7 +131,7 @@ def _refuse_last_admin(admin_ids: frozenset[UUID], member: Membership) -> None:
     summary="Add a user to the tenant with a role",
 )
 async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb) -> MemberOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     email = body.email  # already normalised by the Email type
     user = (
         await db.scalars(select(User).where(User.email == email, User.deleted_at.is_(None)))
@@ -149,13 +149,13 @@ async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb)
     else:
         existing = await db.scalars(
             select(Membership.id).where(
-                Membership.tenant_id == principal.tenant_id, Membership.user_id == user.id
+                Membership.tenant_id == tenant_id, Membership.user_id == user.id
             )
         )
         if existing.one_or_none() is not None:
             raise _already_member()
 
-    member = Membership(tenant_id=principal.tenant_id, user_id=user.id, role=body.role)
+    member = Membership(tenant_id=tenant_id, user_id=user.id, role=body.role)
     db.add(member)
     try:
         await db.flush()

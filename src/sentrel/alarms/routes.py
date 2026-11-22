@@ -118,7 +118,8 @@ def _out(row: Any, now: datetime) -> AlarmOut:
     if alarm.device_id is not None:
         target = AlarmTarget(type="device", id=alarm.device_id, name=row.device_name)
     else:
-        assert alarm.gateway_id is not None  # the one_target check
+        if alarm.gateway_id is None:  # the one_target check
+            raise RuntimeError("an alarm has neither a device nor a gateway")
         target = AlarmTarget(type="gateway", id=alarm.gateway_id, name=row.gateway_name)
     return AlarmOut(
         id=alarm.id,

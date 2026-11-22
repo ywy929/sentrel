@@ -32,7 +32,8 @@ def store_from_settings(settings: "Settings") -> BlobStore:
         return LocalStore(
             Path(settings.blob_local_dir), settings.blob_signing_secret, settings.api_url
         )
-    assert settings.blob_bucket  # Settings validation guarantees it for non-local stores
+    if not settings.blob_bucket:  # Settings validation guarantees it for non-local stores
+        raise RuntimeError(f"blob_store {settings.blob_store!r} has no blob_bucket")
     if settings.blob_store == "s3":
         from sentrel.blobs.s3 import S3Store
 

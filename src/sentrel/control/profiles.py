@@ -24,7 +24,7 @@ from sentrel.control.models import ControlProfile, ZoneSchedule
 from sentrel.control.spec import CommandInvalid, Commands, validate_command
 from sentrel.errors import Conflict, NotFound, body_error
 from sentrel.hierarchy.routes_zones import load_zone
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, StorableText
@@ -155,10 +155,10 @@ async def _flush_profile(db: AsyncSession) -> None:
 async def create_profile(
     body: ProfileCreate, principal: WriteSchedules, db: TenantDb
 ) -> ProfileOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     device_type = await load_device_type(db, body.device_type_id, lock="share")
     profile = ControlProfile(
-        tenant_id=principal.tenant_id,
+        tenant_id=tenant_id,
         name=body.name,
         device_type_id=device_type.id,
         steps=_checked_steps(body.steps, device_type),
@@ -283,11 +283,11 @@ async def _load_schedule(db: AsyncSession, schedule_id: UUID) -> ZoneSchedule:
 async def create_schedule(
     body: ScheduleCreate, principal: WriteSchedules, db: TenantDb
 ) -> ScheduleOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     profile = await _load_profile(db, body.profile_id, lock="share")
     zone = await load_zone(db, body.zone_id, lock="share")
     schedule = ZoneSchedule(
-        tenant_id=principal.tenant_id,
+        tenant_id=tenant_id,
         zone_id=zone.id,
         profile_id=profile.id,
         enabled=body.enabled,

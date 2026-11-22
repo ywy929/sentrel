@@ -97,7 +97,8 @@ class LocalStore:
 
 def _store(request: Request) -> LocalStore:
     store = request.app.state.blob_store
-    assert isinstance(store, LocalStore)
+    if not isinstance(store, LocalStore):
+        raise RuntimeError("the local blob routes are mounted without a local store")
     return store
 
 

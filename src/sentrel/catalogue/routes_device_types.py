@@ -18,7 +18,7 @@ from sentrel.control.spec import Commands
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
 from sentrel.errors import AppError, Conflict, NotFound, body_error
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Description, Name, Page
@@ -186,9 +186,9 @@ async def _flush(db: AsyncSession) -> None:
 async def create_device_type(
     body: DeviceTypeCreate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     device_type = DeviceType(
-        tenant_id=principal.tenant_id,
+        tenant_id=tenant_id,
         name=body.name,
         description=body.description,
         decoder=body.decoder,

@@ -182,7 +182,8 @@ async def _create(
             if adapter is not None and not adapter.capabilities().commands:
                 raise Conflict("commands_unsupported", "The device's vendor does not take commands")
         site_id = await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))
-        assert site_id is not None  # load_device found the zone live
+        if site_id is None:  # load_device found the zone live
+            raise RuntimeError("a live device's zone has no site")
         locked = await site_is_locked(db, site_id, for_share=True)
         if locked is None:
             raise NotFound("Device not found")

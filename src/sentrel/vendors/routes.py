@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.devices.models import Gateway
 from sentrel.errors import AppError, Conflict, NotFound, body_error
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
 from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, StorableText, storable_text
@@ -240,12 +240,12 @@ async def _flush(db: AsyncSession) -> None:
 async def create_integration(
     body: IntegrationCreate, principal: ManageIntegrations, db: TenantDb, request: Request
 ) -> IntegrationOut:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     if body.vendor not in REGISTRY:
         raise _unprocessable("unknown vendor", "vendor")
     _check_allowed_host(request, body.base_url)
     row = VendorIntegration(
-        tenant_id=principal.tenant_id,
+        tenant_id=tenant_id,
         vendor=body.vendor,
         name=body.name,
         base_url=body.base_url,

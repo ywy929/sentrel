@@ -9,7 +9,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import select
 
 from sentrel.errors import NotFound
-from sentrel.identity.deps import TenantDb, require
+from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.models import ServicePrincipal
 from sentrel.identity.principal import SERVICE_SCOPES, Principal
 from sentrel.identity.service_keys import generate_key
@@ -64,10 +64,10 @@ def _out(row: ServicePrincipal) -> ServicePrincipalOut:
 async def create_service_principal(
     body: ServicePrincipalCreate, principal: ManagePrincipals, db: TenantDb
 ) -> ServicePrincipalCreated:
-    assert principal.tenant_id is not None  # TenantDb has already required a tenant
+    tenant_id = tenant_id_of(principal)
     key, prefix, key_hash = generate_key()
     row = ServicePrincipal(
-        tenant_id=principal.tenant_id,
+        tenant_id=tenant_id,
         name=body.name,
         key_prefix=prefix,
         key_hash=key_hash,

@@ -163,6 +163,17 @@ def _tenant_required() -> BadRequest:
     )
 
 
+def tenant_id_of(principal: Principal) -> UUID:
+    """The caller's tenant id; ``tenant_required`` if there is none.
+
+    Routes behind ``require`` or ``TenantDb`` are refused before this runs, so here it only
+    narrows the type.
+    """
+    if principal.tenant_id is None:
+        raise _tenant_required()
+    return principal.tenant_id
+
+
 def require(scope: str) -> ScopedDependency:
     """A dependency returning the caller's ``Principal``; ``Forbidden`` if it lacks ``scope``."""
 

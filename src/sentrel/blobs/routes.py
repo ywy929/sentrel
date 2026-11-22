@@ -16,7 +16,7 @@ from sentrel.db.session import tenant_session
 from sentrel.devices.routes_devices import load_device
 from sentrel.errors import AppError, NotFound, TooManyRequests, UnsupportedMediaType, body_error
 from sentrel.events.models import Event
-from sentrel.identity.deps import require
+from sentrel.identity.deps import require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.schemas import CamelModel, StorableText
 from sentrel.settings import Settings
@@ -65,10 +65,10 @@ async def mint_upload(
     The device lookup and the rate count share one short tenant transaction, which has ended
     before signing, so no transaction is open across the (rarely blocking) signing call.
     """
-    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
+    tenant_id = tenant_id_of(principal)
     settings: Settings = request.app.state.settings
     now = datetime.now(UTC)
-    async with tenant_session(principal.tenant_id) as db:
+    async with tenant_session(tenant_id) as db:
         await load_device(db, device_id)
         if body.content_type not in ALLOWED_TYPES:
             raise UnsupportedMediaType(
@@ -78,12 +78,12 @@ async def mint_upload(
             )
         if body.size is not None and body.size > settings.blob_max_bytes:
             raise body_error("size", f"Must be at most {settings.blob_max_bytes}")
-        wait = await ratelimit.take(db, principal.tenant_id, device_id, now)
+        wait = await ratelimit.take(db, tenant_id, device_id, now)
         if wait is not None:
             raise TooManyRequests("Too many upload URLs requested for this device", wait)
 
     max_bytes = body.size if body.size is not None else settings.blob_max_bytes
-    key = mint_key(principal.tenant_id, device_id, body.content_type, now)
+    key = mint_key(tenant_id, device_id, body.content_type, now)
     signed = await asyncio.to_thread(
         request.app.state.blob_store.sign_upload,
         key,
@@ -147,14 +147,14 @@ async def _sign_snapshot(request: Request, tenant_id: UUID, event: Event) -> Sna
 async def latest_snapshot(
     device_id: UUID, principal: ReadTelemetry, request: Request
 ) -> SnapshotOut:
-    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
-    async with tenant_session(principal.tenant_id) as db:
+    tenant_id = tenant_id_of(principal)
+    async with tenant_session(tenant_id) as db:
         await load_device(db, device_id)
         event = (
             await db.scalars(
                 select(Event)
                 .where(
-                    Event.tenant_id == principal.tenant_id,
+                    Event.tenant_id == tenant_id,
                     Event.device_id == device_id,
                     Event.type == "snapshot",
                 )
@@ -164,7 +164,7 @@ async def latest_snapshot(
         ).one_or_none()
     if event is None:
         raise AppError("no_snapshot", "No snapshot for this device", 404)
-    return await _sign_snapshot(request, principal.tenant_id, event)
+    return await _sign_snapshot(request, tenant_id, event)
 
 
 @router.get(
@@ -173,12 +173,12 @@ async def latest_snapshot(
     summary="Read a snapshot event's image as a short-lived download URL",
 )
 async def event_blob(event_id: UUID, principal: ReadTelemetry, request: Request) -> SnapshotOut:
-    assert principal.tenant_id is not None  # `require` refuses a tenantless caller
-    async with tenant_session(principal.tenant_id) as db:
+    tenant_id = tenant_id_of(principal)
+    async with tenant_session(tenant_id) as db:
         event = (
             await db.scalars(
                 select(Event).where(
-                    Event.tenant_id == principal.tenant_id,
+                    Event.tenant_id == tenant_id,
                     Event.id == event_id,
                     Event.type == "snapshot",
                 )
@@ -186,4 +186,4 @@ async def event_blob(event_id: UUID, principal: ReadTelemetry, request: Request)
         ).one_or_none()
     if event is None:
         raise NotFound("Snapshot event not found")
-    return await _sign_snapshot(request, principal.tenant_id, event)
+    return await _sign_snapshot(request, tenant_id, event)
