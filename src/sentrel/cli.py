@@ -47,6 +47,7 @@ from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
 from sentrel.seed import (
     DEFAULT_VENDOR_BASE_URL,
     VENDOR_DEMO,
+    SignIn,
     fakevendor_configs,
     seed_demo,
     simulator_config,
@@ -176,7 +177,7 @@ async def _seed(
     viewer_password: str | None,
     simulator_path: Path | None,
     vendor_base_url: str,
-) -> tuple[dict[str, int], list[str], int, list[str], str | None, str | None]:
+) -> tuple[dict[str, int], list[SignIn], int, list[str], str | None, str | None]:
     db_engine.configure(settings.database_url)
     gateways = 0
     try:
@@ -225,6 +226,23 @@ def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
     typer.echo("Run these in the shell that starts the API:")
     for line in lines:
         typer.echo(line)
+
+
+def _echo_sign_ins(sign_ins: list[SignIn], viewer_password_set: bool) -> None:
+    """Who signs in with which password: only users created now got this run's passwords."""
+    groups: dict[str, list[str]] = {}
+    for s in sign_ins:
+        if not s.created:
+            heading = "Already existed, password unchanged:"
+        elif s.role == "viewer" and viewer_password_set:
+            heading = "Sign in (password from SENTREL_SEED_VIEWER_PASSWORD) as:"
+        else:
+            heading = "Sign in (password from SENTREL_SEED_PASSWORD) as:"
+        groups.setdefault(heading, []).append(s.email)
+    for heading, emails in groups.items():
+        typer.echo(heading)
+        for email in emails:
+            typer.echo(f"  {email}")
 
 
 _KEY_NOT_SHOWN = (
@@ -313,15 +331,7 @@ def seed(
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
     for note in notes:
         typer.echo(f"Note: {note}")
-    typer.echo("Sign in (password from SENTREL_SEED_PASSWORD) as:")
-    viewers = [e for e in sign_ins if e.startswith("viewer@")] if viewer_password else []
-    for email in sign_ins:
-        if email not in viewers:
-            typer.echo(f"  {email}")
-    if viewers:
-        typer.echo("Sign in (password from SENTREL_SEED_VIEWER_PASSWORD) as:")
-        for email in viewers:
-            typer.echo(f"  {email}")
+    _echo_sign_ins(sign_ins, viewer_password is not None)
     if simulator_config_path is not None:
         typer.echo(
             f"Rotated broker credentials of {gateways} gateways; simulator config written to "

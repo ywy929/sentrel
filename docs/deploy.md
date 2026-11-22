@@ -115,6 +115,13 @@ value of `SENTREL_SEED_PASSWORD` (`grep SENTREL_SEED_PASSWORD .env.public`), the
 `SENTREL_SEED_VIEWER_PASSWORD`. The seed refuses a viewer password shorter than 10 characters
 or equal to the admin one.
 
+Both passwords apply only to the users the seed creates. A user that already exists keeps its
+password, and the seed lists it under "Already existed, password unchanged". So on a volume
+seeded before `SENTREL_SEED_VIEWER_PASSWORD` was set, the viewers still sign in with
+`SENTREL_SEED_PASSWORD`, the admin password. sentrel has no command to reset a password, so the
+only way to split them is a fresh volume: `public down -v` (it deletes all the public data),
+then `public up -d`.
+
 ### 4. Start it (you run this)
 
 If a local demo is running from this checkout, stop it first (`docker compose --profile demo
@@ -184,6 +191,11 @@ Give visitors a viewer account only: `viewer@northwind-cold.example` or
 `viewer@harbour-foods.example`, with the value of `SENTREL_SEED_VIEWER_PASSWORD`. A viewer
 holds the read scopes only: it can't change anything, add a vendor integration or arm control.
 Never share `SENTREL_SEED_PASSWORD`, which opens the tenant admins and the platform admin.
+
+First check that the seed created the viewers with their own password: `public logs seed` must
+list them under "Sign in (password from SENTREL_SEED_VIEWER_PASSWORD)". If they are under
+"Already existed, password unchanged", they may still hold the admin password; share nothing
+until you have recreated the volume as step 3 says.
 
 The assistant's limit of 30 questions an hour is per account, so visitors on the same viewer
 account share it. When they use it up, the assistant answers `429` until the hour moves on.

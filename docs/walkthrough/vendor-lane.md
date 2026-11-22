@@ -169,6 +169,7 @@ reporting behind a healthy feed still raises `silence`, after that threshold.
 - Transient retries are per request (at most 2 each), not per pull, so a pull of many devices
   against a struggling vendor can take long.
 - `baseUrl` is admin-controlled. `SENTREL_VENDOR_ALLOWED_HOSTS` (a JSON list) limits its host:
-  with a list set, creating or changing an integration to any other host is a `422`. Env
+  with a list set, creating or changing an integration to any other host is a `422`. It matches
+  host names only (any case), not ports: a listed host is reachable on any port. Env
   `public` requires a list (the public deploy lists the two fake vendor clouds); without one,
   as in the local demo, the server calls whatever host an admin configures.

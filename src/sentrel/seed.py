@@ -228,6 +228,13 @@ _specs: TypeAdapter[list[ChannelSpec]] = TypeAdapter(list[ChannelSpec])
 _command_specs: TypeAdapter[Commands] = TypeAdapter(Commands)
 
 
+@dataclass(frozen=True)
+class SignIn:
+    email: str
+    role: str  # "platform_admin", or the tenant role
+    created: bool  # False: the user already existed, and its password is unchanged
+
+
 @dataclass
 class SeedSummary:
     created: dict[str, int] = field(
@@ -237,7 +244,7 @@ class SeedSummary:
             | {"profiles": 0, "schedules": 0, "lock_events": 0, "service_keys": 0}
         )
     )
-    sign_ins: list[str] = field(default_factory=list)
+    sign_ins: list[SignIn] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     service_key: str | None = None  # the demo key's plaintext, only on the run that created it
     mcp_service_key: str | None = None  # the same for the demo MCP key
@@ -249,10 +256,10 @@ async def _get_or_create_user(
     email: str,
     password: str,
     display_name: str,
+    role: str,
     platform_admin: bool = False,
 ) -> User:
     email = normalize_email(email)
-    summary.sign_ins.append(email)
     user = (
         await session.scalars(select(User).where(User.email == email, User.deleted_at.is_(None)))
     ).one_or_none()
@@ -266,6 +273,9 @@ async def _get_or_create_user(
         session.add(user)
         await session.flush()
         summary.created["users"] += 1
+        summary.sign_ins.append(SignIn(email, role, created=True))
+    else:
+        summary.sign_ins.append(SignIn(email, role, created=False))
     return user
 
 
@@ -586,7 +596,13 @@ async def seed_demo(
     New users get ``password``, except viewers, who get ``viewer_password`` when it is given."""
     summary = SeedSummary()
     await _get_or_create_user(
-        session, summary, PLATFORM_ADMIN_EMAIL, password, "Platform Admin", platform_admin=True
+        session,
+        summary,
+        PLATFORM_ADMIN_EMAIL,
+        password,
+        "Platform Admin",
+        "platform_admin",
+        platform_admin=True,
     )
 
     for tenant_number, (slug, (tenant_name, sites)) in enumerate(DEMO.items()):
@@ -604,7 +620,12 @@ async def seed_demo(
         for role in ("admin", "viewer"):
             role_password = viewer_password if role == "viewer" and viewer_password else password
             user = await _get_or_create_user(
-                session, summary, f"{role}@{slug}.example", role_password, f"{tenant_name} {role}"
+                session,
+                summary,
+                f"{role}@{slug}.example",
+                role_password,
+                f"{tenant_name} {role}",
+                role,
             )
             await _ensure_membership(session, summary, tenant, user, role)
             if role == "admin":

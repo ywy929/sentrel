@@ -569,6 +569,41 @@ async def test_platform_admin_acting_in_a_tenant_gets_that_tenants_read_grant(
     assert f"tenant={acme.id} " in line
 
 
+async def test_ask_never_returns_its_mcp_grant(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grant opens /mcp on the caller's behalf; a visitor must never get to hold one."""
+    asker = await _asker()
+    grants: list[str] = []
+    real_issue = routes_module.issue_grant
+
+    def recording_issue(*args: Any) -> str:
+        grants.append(real_issue(*args))
+        return grants[-1]
+
+    monkeypatch.setattr(routes_module, "issue_grant", recording_issue)
+    _inject(
+        door,
+        [
+            [ToolCalls([ToolCall("c1", "list_sites", {})]), Usage(1, 1)],
+            [TextPiece("Depot North is fine."), Usage(1, 1)],
+        ],
+    )
+    async with (
+        _client(door, asker.headers) as client,
+        client.stream("POST", ASK, json=QUESTION) as response,
+    ):
+        assert response.status_code == 200
+        headers = "\n".join(f"{k}: {v}" for k, v in response.headers.multi_items())
+        body = (await response.aread()).decode()
+    [grant] = grants
+    assert '"type":"tool_end"' in body and '"type":"done"' in body  # the tool really ran
+    signature = grant.rsplit(".", 1)[-1]
+    for text_seen in (headers, body):
+        assert grant not in text_seen
+        assert signature not in text_seen
+
+
 async def test_tenant_b_device_through_tenant_a_assistant_not_found(
     door: ASGIApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

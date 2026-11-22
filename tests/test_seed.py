@@ -855,6 +855,25 @@ async def _signs_in(client: httpx.AsyncClient, email: str, password: str) -> boo
     return r.status_code == 200
 
 
+ADMIN_HEADING = "Sign in (password from SENTREL_SEED_PASSWORD) as:"
+VIEWER_HEADING = "Sign in (password from SENTREL_SEED_VIEWER_PASSWORD) as:"
+EXISTING_HEADING = "Already existed, password unchanged:"
+
+
+def _sign_in_groups(output: str) -> dict[str, set[str]]:
+    """The seed's printed sign-in summary: heading -> the emails listed under it."""
+    groups: dict[str, set[str]] = {}
+    current: set[str] | None = None
+    for line in output.splitlines():
+        if line in (ADMIN_HEADING, VIEWER_HEADING, EXISTING_HEADING):
+            current = groups.setdefault(line, set())
+        elif current is not None and line.startswith("  ") and "@" in line:
+            current.add(line.strip())
+        else:
+            current = None
+    return groups
+
+
 ADMINS = ("platform@sentrel.example", "admin@northwind-cold.example", "admin@harbour-foods.example")
 VIEWERS = ("viewer@northwind-cold.example", "viewer@harbour-foods.example")
 
@@ -874,11 +893,33 @@ async def test_seed_viewer_password_applies_to_viewers_only(
     for email in VIEWERS:
         assert await _signs_in(client, email, VIEWER_PASSWORD), email
         assert not await _signs_in(client, email, PASSWORD), email
-    # Existing users keep their passwords.
+    assert _sign_in_groups(result.output) == {
+        ADMIN_HEADING: set(ADMINS),
+        VIEWER_HEADING: set(VIEWERS),
+    }
+    # Existing users keep their passwords, and the summary says so.
     monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", "another-viewer-password")
-    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    second = await cli_runner.invoke(["seed"])
+    assert second.exit_code == 0, second.output
+    assert _sign_in_groups(second.output) == {EXISTING_HEADING: {*ADMINS, *VIEWERS}}
     for email in VIEWERS:
         assert await _signs_in(client, email, VIEWER_PASSWORD), email
+
+
+async def test_reseed_with_a_new_viewer_password_never_claims_existing_viewers_have_it(
+    cli_runner: CliRunner, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database seeded before the viewer password: its viewers still hold the seed one."""
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    first = await cli_runner.invoke(["seed"])
+    assert _sign_in_groups(first.output) == {ADMIN_HEADING: {*ADMINS, *VIEWERS}}
+    monkeypatch.setenv("SENTREL_SEED_VIEWER_PASSWORD", VIEWER_PASSWORD)
+    second = await cli_runner.invoke(["seed"])
+    assert second.exit_code == 0, second.output
+    assert _sign_in_groups(second.output) == {EXISTING_HEADING: {*ADMINS, *VIEWERS}}
+    assert VIEWER_HEADING not in second.output
+    assert await _signs_in(client, VIEWERS[0], PASSWORD)
+    assert not await _signs_in(client, VIEWERS[0], VIEWER_PASSWORD)
 
 
 async def test_seed_without_viewer_password_gives_viewers_the_seed_password(

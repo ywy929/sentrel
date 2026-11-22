@@ -20,7 +20,10 @@ MIN_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="SENTREL_", env_file=".env", extra="ignore")
+    # A refused start lands in logs: its error names the setting and never echoes the values.
+    model_config = SettingsConfigDict(
+        env_prefix="SENTREL_", env_file=".env", extra="ignore", hide_input_in_errors=True
+    )
 
     database_url: str = "postgresql+asyncpg://sentrel_app:sentrel_app@localhost:5432/sentrel"
     migration_database_url: str = (

@@ -516,3 +516,36 @@ def test_public_rules_bind_only_the_public_env() -> None:
     assert local.mcp_allowed_origins == []
     with pytest.raises(ValidationError, match="blob_store"):
         _public(env="production", mcp_allowed_origins=[])
+
+
+def test_a_refused_public_start_prints_no_part_of_a_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The error lands in `docker compose logs`: it names the setting, never echoes values."""
+    secrets = {
+        "SENTREL_JWT_SECRET": "jwtzorbicQ7" * 4,
+        "SENTREL_FORWARDER_SECRET": "fwdzorbicQ7" * 4,
+        "SENTREL_BROKER_AUTH_SECRET": "brkzorbicQ7" * 4,
+        "SENTREL_SCHEDULER_SECRET": "schzorbicQ7" * 4,
+        "SENTREL_COMMANDER_SECRET": "cmdzorbicQ7" * 4,
+        "SENTREL_BLOB_SIGNING_SECRET": "blbzorbicQ7" * 4,
+        "SENTREL_SEED_PASSWORD": "seedzorbicQ7",
+        "SENTREL_SEED_VIEWER_PASSWORD": "seedzorbicQ7",  # refused: equal to the admin one
+        "SENTREL_VENDOR_SECRET_POLARBASE_DEMO": "polzorbicQ7" * 4,
+        "SENTREL_VENDOR_SECRET_CHILLNET_DEMO": "chlzorbicQ7" * 4,
+    }
+    for key in [k for k in os.environ if k.startswith("SENTREL_")]:
+        monkeypatch.delenv(key)
+    for key, value in (
+        secrets.items()
+        | {
+            "SENTREL_ENV": "public",
+            "SENTREL_MCP_ALLOWED_ORIGINS": f'["https://{UI_HOST}"]',
+            "SENTREL_VENDOR_ALLOWED_HOSTS": json.dumps(VENDOR_HOSTS),
+        }.items()
+    ):
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValidationError, match="seed_viewer_password") as caught:
+        Settings(_env_file=None)
+    text = str(caught.value)
+    assert "zorbic" not in text and "Q7" not in text

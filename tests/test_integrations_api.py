@@ -456,7 +456,13 @@ async def test_allow_list_refuses_other_hosts_on_create_and_update(
 ) -> None:
     acme = await make_tenant("acme")
     h = await _headers(acme)
-    blocked = ("http://api:8000/", "http://db:5432", "https://api.example.test.evil.test/")
+    blocked = (
+        "http://api:8000/",
+        "http://db:5432",
+        "https://api.example.test.evil.test/",
+        "https://api.example.test./",  # a trailing dot is another name, not the listed one
+        "http://DB:5432/",  # uppercase and a port: still the unlisted host db
+    )
     for url in blocked:
         r = await client.post(INTEGRATIONS, json={**VALID, "baseUrl": url}, headers=h)
         assert r.status_code == 422, url
@@ -471,8 +477,9 @@ async def test_allow_list_refuses_other_hosts_on_create_and_update(
         assert r.status_code == 422, bad
         assert r.json()["error"]["details"]["errors"][0]["loc"] == ["body", "baseUrl"], bad
     assert (await client.get(url, headers=h)).json()["baseUrl"] == VALID["baseUrl"]
-    ok = await client.patch(url, json={"baseUrl": "https://API.example.test/v2"}, headers=h)
-    assert ok.status_code == 200, ok.text
+    for good in ("https://API.example.test/v2", "https://API.EXAMPLE.TEST:8443/v2"):
+        ok = await client.patch(url, json={"baseUrl": good}, headers=h)
+        assert ok.status_code == 200, (good, ok.text)
     # A PATCH that leaves baseUrl alone is not checked against the list.
     assert (await client.patch(url, json={"name": "Renamed"}, headers=h)).status_code == 200
 
