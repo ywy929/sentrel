@@ -130,3 +130,7 @@ def test_demo_smoke_starts_the_demo_and_waits_for_live_data(workflow: dict[str, 
     assert logs and all(s.get("if") == "failure()" for s in logs)
     down = [s for s in steps if "down -v" in str(s.get("run", ""))]
     assert down and all(s.get("if") == "always()" for s in down)
+    wait = next(s for s in steps if s.get("name") == "Wait for live data")
+    assert wait["shell"] == "bash" and "set -euo pipefail" in wait["run"]
+    # An empty or null token or site id fails at once, with a message saying which.
+    assert "sign-in failed" in wait["run"] and "no site" in wait["run"]

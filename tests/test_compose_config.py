@@ -33,9 +33,11 @@ pytestmark = pytest.mark.skipif(not _compose_available(), reason="docker compose
 
 
 def _config(*profile: str) -> dict[str, Any]:
-    # A clean environment: no SENTREL_* or COMPOSE_* overrides from the shell running the tests.
+    # A clean environment: no SENTREL_* or COMPOSE_* overrides from the shell running the tests,
+    # and no developer's .env (compose reads it for interpolation).
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTREL_", "COMPOSE_"))}
     args = ["docker", "compose", "--project-directory", str(ROOT), "-f", str(ROOT / "compose.yaml")]
+    args += ["--env-file", os.devnull]
     for name in profile:
         args += ["--profile", name]
     out = subprocess.run(
@@ -92,8 +94,11 @@ def test_every_sentrel_service_uses_the_built_image(demo: dict[str, Any]) -> Non
     for name in SENTREL:
         service = demo[name]
         assert service["image"] == "sentrel:local", name
-        assert Path(service["build"]["context"]) == ROOT, name
         assert service.get("profiles") == ["demo"], name
+    # Built once, by the first service to start: one image, not one per service.
+    builders = {name for name, service in demo.items() if "build" in service}
+    assert builders == {"migrate"}
+    assert Path(demo["migrate"]["build"]["context"]) == ROOT
 
 
 def test_no_service_mounts_the_source_tree(demo: dict[str, Any]) -> None:
@@ -140,3 +145,25 @@ def test_api_is_published_and_one_shots_do_not_restart(demo: dict[str, Any]) -> 
     assert any(p["target"] == 8000 for p in demo["api"]["ports"])
     for name in ("migrate", "seed"):
         assert demo[name].get("restart", "no") == "no", name
+    for name in SENTREL - {"migrate", "seed"}:
+        assert demo[name].get("restart") == "on-failure", name
+
+
+def test_seed_output_readers_restart_after_every_seed(demo: dict[str, Any]) -> None:
+    # Each `up` reruns the seed, which rotates the simulator's broker passwords and rewrites the
+    # fake vendor configs; a reader still running would hold the old ones.
+    for name in ("simulator", "fakevendor-polarbase", "fakevendor-chillnet"):
+        dep = demo[name]["depends_on"]["seed"]
+        assert dep["condition"] == "service_completed_successfully", name
+        assert dep["restart"] is True, name
+
+
+def test_vendor_lane_is_wired_to_the_fake_clouds(demo: dict[str, Any]) -> None:
+    command = demo["seed"]["command"]
+    template = command[command.index("--fakevendor-base-url-template") + 1]
+    assert template == "http://fakevendor-{slug}:{port}"
+    for ref in ("POLARBASE_DEMO", "CHILLNET_DEMO"):
+        key = f"SENTREL_VENDOR_SECRET_{ref}"
+        # The seed writes the fake's config with the secret the API resolves.
+        assert demo["seed"]["environment"][key] == demo["api"]["environment"][key], ref
+        assert len(demo["api"]["environment"][key]) >= 32, ref

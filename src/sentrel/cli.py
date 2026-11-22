@@ -44,8 +44,15 @@ from sentrel.identity.passwords import (
 from sentrel.logging_json import configure_logging
 from sentrel.mcp.stdio import run_stdio
 from sentrel.schemas import NAME_MAX_LENGTH, name_adapter
-from sentrel.seed import VENDOR_DEMO, fakevendor_configs, seed_demo, simulator_config
+from sentrel.seed import (
+    DEFAULT_VENDOR_BASE_URL,
+    VENDOR_DEMO,
+    fakevendor_configs,
+    seed_demo,
+    simulator_config,
+)
 from sentrel.settings import Settings
+from sentrel.vendors import credentials as vendor_credentials
 
 app = typer.Typer(no_args_is_help=True, help="sentrel administration.")
 admin_app = typer.Typer(no_args_is_help=True, help="Administer users.")
@@ -163,14 +170,14 @@ def _write_private(path: Path, text: str) -> None:
 
 
 async def _seed(
-    password: str, simulator_path: Path | None
+    password: str, simulator_path: Path | None, vendor_base_url: str
 ) -> tuple[dict[str, int], list[str], int, list[str], str | None, str | None]:
     settings = Settings()
     db_engine.configure(settings.database_url)
     gateways = 0
     try:
         async with system_session() as session:
-            summary = await seed_demo(session, password)
+            summary = await seed_demo(session, password, vendor_base_url)
             if simulator_path is not None:
                 config = await simulator_config(session, settings.broker_url)
                 gateways = len(config["gateways"])  # type: ignore[arg-type]
@@ -190,11 +197,16 @@ async def _seed(
 
 def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
     """Write ``<vendor>.json`` per fake cloud into ``directory`` and print the ``export`` lines
-    the server needs, ready to paste into a shell. A secret already in a file there is kept, so
-    lines exported earlier stay valid. Without ``show_secrets`` a line reads the secret from its
-    file with ``jq``; with it, the line carries the value."""
+    the server needs, ready to paste into a shell. A secret set in this process's environment
+    (``SENTREL_VENDOR_SECRET_<ref>``, what the server resolves) wins; otherwise one already in a
+    file there is kept, so lines exported earlier stay valid. Without ``show_secrets`` a line
+    reads the secret from its file with ``jq``; with it, the line carries the value."""
     kept: dict[str, str] = {}
-    for slug in VENDOR_DEMO:
+    for slug, (ref, _, _) in VENDOR_DEMO.items():
+        from_env = vendor_credentials.resolve(ref)
+        if from_env is not None:
+            kept[slug] = from_env
+            continue
         try:
             kept[slug] = FakeConfig.load(directory / f"{slug}.json").secret
         except (OSError, ValidationError):
@@ -235,6 +247,14 @@ def seed(
             "--show-secrets", help="With --fakevendor-config: print the secret values too."
         ),
     ] = False,
+    fakevendor_base_url_template: Annotated[
+        str,
+        typer.Option(
+            "--fakevendor-base-url-template",
+            help="Base URL of the demo vendor integrations, with {slug} and {port} (compose: "
+            "http://fakevendor-{slug}:{port}). An integration still on the default moves to it.",
+        ),
+    ] = DEFAULT_VENDOR_BASE_URL,
 ) -> None:
     """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
 
@@ -242,6 +262,14 @@ def seed(
     """
     if show_secrets and fakevendor_config_dir is None:
         raise _fail("--show-secrets needs --fakevendor-config")
+    try:
+        sample = fakevendor_base_url_template.format(slug="polarbase", port=9101)
+    except (KeyError, IndexError, ValueError):
+        sample = ""
+    if not sample.startswith(("http://", "https://")):
+        raise _fail(
+            "--fakevendor-base-url-template must be an http(s) URL using only {slug} and {port}"
+        )
     password = os.environ.get("SENTREL_SEED_PASSWORD")
     if not password:
         raise _fail("SENTREL_SEED_PASSWORD is required")
@@ -250,7 +278,7 @@ def seed(
     except AppError as exc:
         raise _fail(exc.message) from None
     created, sign_ins, gateways, notes, service_key, mcp_key = asyncio.run(
-        _seed(password, simulator_config_path)
+        _seed(password, simulator_config_path, fakevendor_base_url_template)
     )
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
     for note in notes:

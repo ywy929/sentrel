@@ -87,9 +87,10 @@ TINY_PNG = base64.b64decode(
 )
 PNG_TYPE = "image/png"
 HTTP_TIMEOUT_S = 10
-# The first broker connection is retried after each delay in turn (the last one repeats) until
-# the next wait would pass the budget: the broker may still be starting, or not yet able to reach
-# the API that authenticates its clients. A link lost after that is not retried.
+# Each gateway's first broker connection is retried after each delay in turn (the last one
+# repeats) until the next wait would pass that gateway's budget: the broker may still be
+# starting, or not yet able to reach the API that authenticates its clients. A link lost after
+# that is not retried.
 CONNECT_DELAYS_S = (1, 2, 4, 8, 10)
 CONNECT_BUDGET_S = 120
 
@@ -393,10 +394,10 @@ async def run(
     the scheduled runs that are due. With ``control``, the control endpoint is served on its
     socket for as long as the simulator runs.
 
-    A refused first connection is retried (``CONNECT_DELAYS_S``, within ``CONNECT_BUDGET_S``),
-    logging each retry, unless ``retry`` is false; then, or once the budget is spent, it raises
-    ``aiomqtt.MqttError``, as a lost link does. ``client_factory``, ``sleep`` and ``clock`` are
-    for tests.
+    A refused first connection is retried (``CONNECT_DELAYS_S``, within ``CONNECT_BUDGET_S`` per
+    gateway), logging each retry, unless ``retry`` is false; then, or once a gateway's budget is
+    spent, it raises ``aiomqtt.MqttError``, as a lost link does. ``client_factory``, ``sleep``
+    and ``clock`` are for tests.
     """
     broker = urlparse(config.broker_url)
     rng = random.Random(seed)
@@ -438,9 +439,9 @@ async def run(
                     httpx.AsyncClient(base_url=api_url, timeout=HTTP_TIMEOUT_S)
                 )
         clients: dict[UUID, aiomqtt.Client] = {}
-        first_try, retries = clock(), 0
         for gateway in config.gateways:
             username = str(gateway.gateway_id)
+            first_try, retries = clock(), 0  # per gateway: one bad gateway cannot starve the rest
             while gateway.gateway_id not in clients:
                 client = client_factory(
                     hostname=broker.hostname or "localhost",

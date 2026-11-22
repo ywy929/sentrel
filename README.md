@@ -424,7 +424,8 @@ Their config (JSON: `secret`, `devices`, and optionally `seed`, `lag_seconds`,
 `sentrel seed --fakevendor-config DIR`, which writes `polarbase.json` and `chillnet.json` into
 `DIR` (owner-readable only) and prints the `export` lines the API needs, ready to paste. They
 read each secret from its file with `jq`; `--show-secrets` prints the values instead. A second
-run keeps the secrets already in the files, so it does not invalidate what you exported.
+run keeps the secrets already in the files, so it does not invalidate what you exported. A
+`SENTREL_VENDOR_SECRET_<ref>` already set in the seed's environment wins over the file.
 
 ```bash
 SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --fakevendor-config var/fakevendors
@@ -439,7 +440,8 @@ uv run sentrel scheduler        # pulls due integrations every minute (--pull-in
 
 The seed also gives each demo tenant an integration per fake (`credentialRef`
 `POLARBASE_DEMO` / `CHILLNET_DEMO`, `baseUrl` `http://localhost:9101` / `:9102`, a 60 s pull
-interval), a `vendor_cloud` gateway for each in its first site, and three devices behind each (room
+interval; `--fakevendor-base-url-template` with `{slug}` and `{port}` picks another `baseUrl`, and
+moves an integration still on the localhost default to it, never one you edited), a `vendor_cloud` gateway for each in its first site, and three devices behind each (room
 sensors and refrigeration controllers, external ids `pb-room-1`, `cn-fridge-1`, and so on). After
 a minute or two, `GET /devices/{id}/telemetry/latest` on one of them shows values. The fake rooms
 are chilled (about 3 C), so the seeded `temp_high` rule (`air.temperature > 8`) stays quiet; set a
@@ -447,9 +449,10 @@ device's `room_temp_c` in the config above 8 and restart the fake to see it rais
 `seed --fakevendor-config` rewrites the file, keeping only the secret).
 
 `--host` defaults to `127.0.0.1`. The demo profile (see [Quick start](#quick-start)) runs the two
-fakes as containers too, reading the configs its seed wrote; the API container there has no
-vendor secrets and the seeded `baseUrl` points at its own `localhost`, so the demo's vendor pulls
-fail and only the broker lane shows live data.
+fakes as containers too: its seed uses `--fakevendor-base-url-template
+http://fakevendor-{slug}:{port}`, and the seed and the API share development vendor secrets from
+compose (override `SENTREL_VENDOR_SECRET_POLARBASE_DEMO` / `_CHILLNET_DEMO`), so the vendor devices
+report there as well.
 
 ### Integrations and credential references
 

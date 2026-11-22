@@ -159,3 +159,31 @@ def test_simulate_cli_passes_no_retry(tmp_path: Path, monkeypatch: pytest.Monkey
     result = runner.invoke(cli_app, ["simulate", "--config", str(path), "--once", "--no-retry"])
     assert result.exit_code == 0, result.output
     assert seen == [True, False]
+
+
+async def test_each_gateway_gets_its_own_backoff_and_budget() -> None:
+    first, second = (
+        SimGateway(
+            gateway_id=uuid.uuid4(),
+            kind="self_reporting",
+            password="gk_x",
+            devices=[SimDevice(external_id=f"rs-{n}", decoder="passthrough", channels=[])],
+        )
+        for n in (1, 2)
+    )
+    config = SimulatorConfig(broker_url="mqtt://broker.invalid:1883", gateways=[first, second])
+    # Ten refusals each: 1+2+4+8+10*6 = 75 s per gateway, 150 s together (over one budget).
+    refusals = {str(first.gateway_id): 10, str(second.gateway_id): 10}
+    made: list[str] = []
+
+    def factory(**kwargs: Any) -> FakeClient:
+        made.append(kwargs["username"])
+        left = refusals[kwargs["username"]]
+        refusals[kwargs["username"]] = left - 1
+        return FakeClient(refuse=left > 0)
+
+    clock = Clock()
+    await simulator.run(config, once=True, client_factory=factory, sleep=clock.sleep, clock=clock)
+    per_gateway = [1, 2, 4, 8, 10, 10, 10, 10, 10, 10]
+    assert clock.slept == per_gateway + per_gateway  # the second starts again at 1 s
+    assert len(made) == 22

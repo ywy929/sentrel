@@ -512,6 +512,75 @@ async def test_seed_fakevendor_config_matches_seeded_devices(
     assert (out / "polarbase.json").stat().st_mode & 0o077 == 0
 
 
+async def _base_urls(conn: AsyncConnection) -> dict[tuple[str, str], str]:
+    rows = await conn.execute(
+        text(
+            "select t.slug, i.vendor, i.base_url from vendor_integrations i "
+            "join tenants t on t.id = i.tenant_id"
+        )
+    )
+    return {(r[0], r[1]): r[2] for r in rows}
+
+
+async def test_seed_points_demo_integrations_at_a_base_url_template(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    template = ["--fakevendor-base-url-template", "http://fake-{slug}.internal:{port}"]
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert set((await _base_urls(owner_conn)).values()) == {
+        "http://localhost:9101",
+        "http://localhost:9102",
+    }
+    # An operator's own URL is never replaced; integrations still on the local default move.
+    await owner_conn.execute(
+        text(
+            "update vendor_integrations set base_url = 'http://edited.example:1' where "
+            "vendor = 'chillnet' and tenant_id = (select id from tenants where slug = :t)"
+        ),
+        {"t": "northwind-cold"},
+    )
+    moved = await cli_runner.invoke(["seed", *template])
+    assert moved.exit_code == 0, moved.output
+    urls = await _base_urls(owner_conn)
+    assert urls[("northwind-cold", "chillnet")] == "http://edited.example:1"
+    assert urls[("northwind-cold", "polarbase")] == "http://fake-polarbase.internal:9101"
+    assert urls[("harbour-foods", "chillnet")] == "http://fake-chillnet.internal:9102"
+    assert "now points at http://fake-polarbase.internal:9101" in moved.output
+    # Without the flag, a templated URL is not the default any more: nothing moves back.
+    assert (await cli_runner.invoke(["seed"])).exit_code == 0
+    assert await _base_urls(owner_conn) == urls
+    assert (await _vendor_counts(owner_conn))["vendor_integrations"] == 4
+
+
+async def test_seed_rejects_a_bad_base_url_template(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    result = await cli_runner.invoke(["seed", "--fakevendor-base-url-template", "http://{host}"])
+    assert result.exit_code == 1
+    assert "{slug}" in result.output and "{port}" in result.output
+
+
+async def test_seed_fakevendor_secret_comes_from_the_environment_when_set(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    out = tmp_path / "fakevendors"
+    assert (await cli_runner.invoke(["seed", "--fakevendor-config", str(out)])).exit_code == 0
+    chillnet = json.loads((out / "chillnet.json").read_text("utf-8"))["secret"]
+    # The API resolves SENTREL_VENDOR_SECRET_<ref>; set there, the fake must hold the same value,
+    # even over a secret an earlier run wrote.
+    monkeypatch.setenv(
+        "SENTREL_VENDOR_SECRET_POLARBASE_DEMO", "zorblat-shared-vendor-secret-0123456789"
+    )
+    result = await cli_runner.invoke(["seed", "--fakevendor-config", str(out)])
+    assert result.exit_code == 0, result.output
+    polarbase = json.loads((out / "polarbase.json").read_text("utf-8"))["secret"]
+    assert polarbase == "zorblat-shared-vendor-secret-0123456789"
+    assert json.loads((out / "chillnet.json").read_text("utf-8"))["secret"] == chillnet
+
+
 async def test_seed_reuses_a_renamed_demo_integration(
     cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

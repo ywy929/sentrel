@@ -36,6 +36,10 @@ The same tenant gets a read-only key ``demo-mcp`` (``mcp:use``, ``hierarchy:read
 Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``), one
 ``vendor_cloud`` gateway for each in the tenant's first site, and three devices behind it, one
 per zone of that site in turn. Their external ids are the vendor ids ``fakevendor_configs`` lists.
+The integration's base URL comes from a template with ``{slug}`` and ``{port}`` (default
+``DEFAULT_VENDOR_BASE_URL``, the fakes on this host). The second exception to "never updated": an
+integration still on that default moves to another template's URL, so a seeded database follows
+the fakes into compose; a URL an operator set is never touched.
 """
 
 import logging
@@ -205,6 +209,7 @@ VENDOR_DEMO: dict[str, tuple[str, int, list[tuple[str, str]]]] = {
     ),
 }
 _VENDOR_TYPES = {"room": "Room sensor", "fridge": "Refrigeration controller"}
+DEFAULT_VENDOR_BASE_URL = "http://localhost:{port}"
 _VENDOR_PULL_INTERVAL_S = 60
 
 
@@ -361,13 +366,15 @@ async def _get_or_create_gateway(
 
 
 async def _get_or_create_vendor_gateway(
-    session: AsyncSession, summary: SeedSummary, site: Site, vendor: str
+    session: AsyncSession, summary: SeedSummary, site: Site, vendor: str, base_url_template: str
 ) -> Gateway:
     """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``.
 
     The demo integration is found by vendor and demo credential ref, not by name, so one an
-    operator renamed is still reused rather than duplicated."""
+    operator renamed is still reused rather than duplicated. One still on the default base URL
+    moves to the template's."""
     ref, port, _ = VENDOR_DEMO[vendor]
+    base_url = base_url_template.format(slug=vendor, port=port)
     name = f"{vendor.capitalize()} demo"
     integration = (
         await session.scalars(
@@ -386,13 +393,19 @@ async def _get_or_create_vendor_gateway(
             tenant_id=site.tenant_id,
             vendor=vendor,
             name=name,
-            base_url=f"http://localhost:{port}",
+            base_url=base_url,
             credential_ref=ref,
             pull_interval_seconds=_VENDOR_PULL_INTERVAL_S,
         )
         session.add(integration)
         await session.flush()
         summary.created["integrations"] += 1
+    elif integration.base_url != base_url and integration.base_url == (
+        DEFAULT_VENDOR_BASE_URL.format(slug=vendor, port=port)
+    ):
+        integration.base_url = base_url
+        await session.flush()
+        summary.notes.append(f"integration '{integration.name}' now points at {base_url}")
     gateway = (
         await session.scalars(
             select(Gateway).where(
@@ -561,8 +574,11 @@ async def _ensure_schedule(
         summary.created["schedules"] += 1
 
 
-async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
-    """Create whatever demo data is missing, in ``session`` (system scope). Never updates."""
+async def seed_demo(
+    session: AsyncSession, password: str, vendor_base_url: str = DEFAULT_VENDOR_BASE_URL
+) -> SeedSummary:
+    """Create whatever demo data is missing, in ``session`` (system scope). Updates only as the
+    module docstring says; ``vendor_base_url`` is the integrations' base URL template."""
     summary = SeedSummary()
     await _get_or_create_user(
         session, summary, PLATFORM_ADMIN_EMAIL, password, "Platform Admin", platform_admin=True
@@ -669,7 +685,7 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
             if site_number == 0:
                 for vendor, (_, _, vendor_devices) in VENDOR_DEMO.items():
                     vendor_gateway = await _get_or_create_vendor_gateway(
-                        session, summary, site, vendor
+                        session, summary, site, vendor, vendor_base_url
                     )
                     for i, (vendor_id, kind) in enumerate(vendor_devices):
                         zone = site_zones[i % len(site_zones)]  # however many zones the site has

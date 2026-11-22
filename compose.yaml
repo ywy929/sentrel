@@ -1,3 +1,9 @@
+# The demo's vendor secrets: the seed writes them into the fake vendor clouds' configs and the
+# API resolves them by credential reference (SENTREL_VENDOR_SECRET_<ref>). Development values.
+x-vendor-secrets: &vendor-secrets
+  SENTREL_VENDOR_SECRET_POLARBASE_DEMO: "${SENTREL_VENDOR_SECRET_POLARBASE_DEMO:-local-development-polarbase-secret-0123456789}"
+  SENTREL_VENDOR_SECRET_CHILLNET_DEMO: "${SENTREL_VENDOR_SECRET_CHILLNET_DEMO:-local-development-chillnet-secret-0123456789}"
+
 services:
   db:
     image: postgres:16-alpine
@@ -45,12 +51,23 @@ services:
   # forwarder, scheduler, simulator and the two fake vendor clouds. Order: db healthy -> migrate
   # -> seed -> api healthy -> forwarder, scheduler, simulator (broker healthy too). The seed runs
   # on every `up` (it is idempotent) and rotates the simulator's broker passwords, which it writes
-  # with the fake vendor configs to the sentrel-var volume; only their readers mount it.
+  # with the fake vendor configs to the sentrel-var volume; only their readers mount it. They
+  # restart when compose recreates the seed (`restart: true`). A plain re-run of the exited seed
+  # does not restart them: the running simulator keeps its live broker sessions (EMQX checks a
+  # password only on connect), and if a link drops it exits, restarts (on-failure) and reads the
+  # rotated passwords. Long-running services restart on failure.
+  #
+  # Only migrate builds the image (the first to start); the rest run the same tag. Compose
+  # labels a built image with its service, so building it from every service would leave
+  # whichever export came last and recreate every container on each `up --build`.
   migrate:
+    build: .
+    pull_policy: build
     <<: &sentrel
-      build: .
       image: sentrel:local
+      pull_policy: never  # built locally by migrate, never pulled
       profiles: ["demo"]
+      restart: on-failure
       environment: &sentrel-env
         SENTREL_ENV: local
         SENTREL_DATABASE_URL: postgresql+asyncpg://sentrel_app:sentrel_app@db:5432/sentrel
@@ -59,17 +76,21 @@ services:
         SENTREL_BROKER_URL: mqtt://broker:1883
         SENTREL_BROKER_AUTH_SECRET: "${SENTREL_BROKER_AUTH_SECRET:-local-development-broker-auth-secret-0123456789}"
     command: ["sentrel", "db", "upgrade"]
+    restart: "no"
     depends_on:
       db:
         condition: service_healthy
 
   seed:
     <<: *sentrel
+    restart: "no"
     environment:
-      <<: *sentrel-env
+      <<: [*sentrel-env, *vendor-secrets]
       # DEMO ONLY: every seeded user signs in with this password unless you set your own. Never
       # use the default anywhere reachable from outside this machine.
       SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:-demo-password}"
+    # The demo integrations point at the fake vendor containers; the seed writes the fakes'
+    # configs with the vendor secrets below, the same values the API resolves.
     command:
       - sentrel
       - seed
@@ -77,6 +98,8 @@ services:
       - /app/var/simulator.json
       - --fakevendor-config
       - /app/var/fakevendors
+      - --fakevendor-base-url-template
+      - http://fakevendor-{slug}:{port}
     volumes:
       - sentrel-var:/app/var
     depends_on:
@@ -85,6 +108,8 @@ services:
 
   api:
     <<: *sentrel
+    environment:
+      <<: [*sentrel-env, *vendor-secrets]
     ports:
       - "8000:8000"
     healthcheck:
@@ -120,13 +145,18 @@ services:
         condition: service_healthy
 
   # Retries its first broker connection for up to 2 minutes: EMQX refuses every client until it
-  # notices the API is up. Snapshots are skipped (no service key in the demo).
+  # notices the API is up. A lost link exits, and on-failure restarts it with the seed's current
+  # passwords. Snapshots are skipped (no service key in the demo).
   simulator:
     <<: *sentrel
     command: ["sentrel", "simulate", "--config", "/app/var/simulator.json", "--api-url", "http://api:8000"]
     volumes:
       - sentrel-var:/app/var:ro
-    depends_on: *after-api
+    depends_on:
+      <<: *after-api
+      seed: &reseeded
+        condition: service_completed_successfully
+        restart: true
 
   # The two fake vendor clouds read the configs the seed wrote. Without the demo profile, run
   # them on the host: `uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json
@@ -148,8 +178,7 @@ services:
     volumes:
       - sentrel-var:/app/var:ro
     depends_on: &after-seed
-      seed:
-        condition: service_completed_successfully
+      seed: *reseeded
 
   fakevendor-chillnet:
     <<: *sentrel
