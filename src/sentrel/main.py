@@ -19,6 +19,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sentrel.alarms.routes import router as alarms_router
 from sentrel.alarms.routes_internal import router as alarm_sweep_router
+from sentrel.assistant.gemini import gemini_factory
+from sentrel.assistant.routes import router as assistant_router
 from sentrel.blobs.local import router as blob_local_router
 from sentrel.blobs.routes import router as uploads_router
 from sentrel.blobs.store import store_from_settings
@@ -63,6 +65,7 @@ from sentrel.vendors.routes_internal import router as vendor_pull_router
 logger = logging.getLogger("sentrel.access")
 error_logger = logging.getLogger("sentrel.error")
 mcp_logger = logging.getLogger("sentrel.mcp")
+assistant_logger = logging.getLogger("sentrel.assistant")
 
 
 def _loggable_path(path: str) -> str:
@@ -178,6 +181,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=_lifespan,
     )
     app.state.settings = settings
+    # The assistant's model; tests replace it. No key means none, and the assistant is off.
+    app.state.model_factory = gemini_factory(settings) if settings.gemini_api_key else None
     # Records the URL only; the engine is built on first use.
     db_engine.configure(settings.database_url)
 
@@ -207,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(vendors_router, prefix="/api/v1")
     app.include_router(uploads_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
+    app.include_router(assistant_router, prefix="/api/v1")
 
     app.include_router(broker_auth_router)
     app.include_router(broker_push_router)
@@ -288,4 +294,5 @@ def create_asgi_app(settings: Settings | None = None) -> ASGIApp:
     _ensure_handler(logger, logging.INFO)
     _ensure_handler(error_logger, logging.ERROR)
     _ensure_handler(mcp_logger, logging.INFO)
+    _ensure_handler(assistant_logger, logging.INFO)
     return RequestIdMiddleware(create_app(settings))

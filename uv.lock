@@ -1234,6 +1234,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiomqtt" },
     { name = "alembic" },
+    { name = "anyio" },
     { name = "argon2-cffi" },
     { name = "asyncpg" },
     { name = "boto3" },
@@ -1265,6 +1266,7 @@ dev = [
 requires-dist = [
     { name = "aiomqtt", specifier = ">=2.5.1" },
     { name = "alembic", specifier = ">=1.13" },
+    { name = "anyio", specifier = ">=4.16.0,<5" },
     { name = "argon2-cffi", specifier = ">=23.1" },
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "boto3", specifier = ">=1.44.9" },
