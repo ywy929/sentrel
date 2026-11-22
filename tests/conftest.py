@@ -70,6 +70,9 @@ def _clear_sentrel_env() -> None:
         del os.environ[key]
 
 
+# The one key a test may use: the live test calls the real model only when it is set.
+LIVE_GEMINI_API_KEY = os.environ.get("SENTREL_GEMINI_API_KEY")
+
 # Clear at import time too, so nothing collected later can see the developer's env.
 _clear_sentrel_env()
 

@@ -21,6 +21,7 @@ dependencies = [
     "boto3>=1.44.9",
     "google-cloud-storage>=3.17.1",
     "mcp>=1.30.0,<2",
+    "google-genai>=2.34.0,<3",
 ]
 
 [project.scripts]
@@ -48,7 +49,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
-markers = ["e2e: starts the EMQX broker container; run separately"]
+markers = [
+    "e2e: starts the EMQX broker container; run separately",
+    "live: calls the real model; skipped unless SENTREL_GEMINI_API_KEY is set",
+]
 
 [tool.ruff]
 line-length = 100
