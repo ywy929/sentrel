@@ -112,9 +112,9 @@ one of four reasons:
 | `future_timestamp` | the sample is more than 1 hour ahead of server time (whole sample) |
 | `stale_timestamp` | the sample is more than 90 days old (whole sample) |
 
-Within a request the first value for a `(key, ts)` pair wins, and repeats count as duplicates; a repeat whose value is invalid counts
-as `invalid_value`. An older sample after a newer one is kept in history but never replaces the
-latest value.
+Within a request the first value for a `(key, ts)` pair wins, and repeats count as duplicates.
+A repeat whose value is invalid counts as `invalid_value` instead. An older sample after a
+newer one is kept in history but never replaces the latest value.
 
 ## Known limits
 
