@@ -176,14 +176,43 @@ A real device uses `wss://mqtt.<domain>/mqtt` with its gateway's broker credenti
 
 ## Rollback
 
+A plain `public up` on an older commit runs that commit's `migrate`. If the release you are
+leaving added a migration, the database is stamped with a revision the older tree doesn't
+have, `alembic upgrade head` fails ("Can't locate revision"), and `seed` and `api` never start.
+So first see what the release added:
+
 ```sh
-public down                      # keeps the volumes
+git diff --stat <previous commit> HEAD -- migrations/versions
+```
+
+**No migration, or only expand-only ones** (tables, columns or indexes added; nothing dropped,
+renamed or narrowed): the older code runs against the newer schema. Keep the database and put
+only the long-running services on the older image:
+
+```sh
+git checkout <previous commit>
+public build migrate             # rebuilds sentrel:public from this commit (only migrate builds)
+public up -d --no-deps --force-recreate api forwarder scheduler simulator fakevendor-polarbase fakevendor-chillnet
+```
+
+`--no-deps` leaves `migrate` and `seed` alone; the database, the broker and cloudflared keep
+running. Until you roll forward, use only that command: a plain `public up` on this commit runs
+its `migrate` against the newer schema and stops at the same error.
+
+**Migrations that are not expand-only** (they drop, rename or rewrite something the older code
+reads): restore the backup taken before the update (see [Updates](#updates)), then start the
+older commit as usual. Everything written since that backup is lost.
+
+```sh
+public stop api forwarder scheduler simulator fakevendor-polarbase fakevendor-chillnet
+public exec -T db pg_restore -U postgres -d postgres --clean --create < sentrel-pre-<commit>.dump
 git checkout <previous commit>
 public up -d --build
 ```
 
-Migrations have been expand-only so far (no column or table is dropped), so the previous
-commit runs against the newer schema. Check `migrations/` before relying on that.
+`--clean --create` drops the `sentrel` database and recreates it from the dump, so the tables
+the newer migration added go too and the revision stamp is the older one again: `migrate` then
+finds the database at its own head.
 
 ## Backups
 
@@ -197,9 +226,14 @@ and `public up -d`.
 
 ## Updates
 
+Back up first, every time: the dump is what a rollback past a migration restores.
+
 ```sh
+public exec -T db pg_dump -U postgres -Fc sentrel > "sentrel-pre-$(git rev-parse --short HEAD).dump"
 git pull && public up -d --build
 ```
+
+Keep the dump until the update has run for a while; it is named after the commit you left.
 
 The seed reruns on every `up`, idempotently. cloudflared never updates itself: its image is
 pinned by digest in `compose.public.yaml` and changes only by commit.
@@ -218,6 +252,10 @@ for two minutes on its first connection.
 - **Rate limits** are per signed-in principal, counted in Postgres (the assistant, uploads).
   Nothing limits per client address, including sign-in. Add a Cloudflare rate-limiting rule for
   `/api/v1/auth/login` if you need one.
+- **MQTT connects are not throttled.** Every WebSocket CONNECT through `mqtt.<domain>` costs
+  an API call and a database lookup through EMQX's eight-connection auth pool, so a connect
+  flood can delay real gateways' sign-in. Add a Cloudflare rate-limiting rule on the MQTT
+  hostname, or turn on EMQX's `flapping_detect`, if you need one.
 - **The assistant** uses the model's free tier if you give it a free key. Google may use those
   prompts, which is fine for this synthetic demo data and wrong for anything real.
 - **No tracing.** There are logs only: one JSON object per line, `public logs <service>`.

@@ -18,7 +18,9 @@ everything else.
 
 One page per lane or feature, each with the routes, the rules, commands to try and its known
 limits. They assume an API on `localhost:8000`, run as in [development](development.md) or by
-the demo.
+the demo. In the demo the simulator's scenario control endpoint listens inside its container
+only, so run the `scenario` commands there:
+`docker compose --profile demo exec simulator sentrel scenario list`.
 
 | Page | What it covers |
 | --- | --- |

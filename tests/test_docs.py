@@ -313,3 +313,35 @@ def test_api_reference_renders_the_committed_schema_with_a_pinned_redoc() -> Non
     )
     assert re.search(r"integrity=\"sha384-[A-Za-z0-9+/=]+\"", script.group(0))
     assert 'crossorigin="anonymous"' in script.group(0)
+
+
+def _section(text: str, heading: str) -> str:
+    """The body of the ``## heading`` section, up to the next ``## ``."""
+    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match is not None, heading
+    return match.group(1)
+
+
+def test_runbook_backs_up_before_each_update_and_rolls_back_past_a_migration() -> None:
+    runbook = (DOCS / "deploy.md").read_text()
+    updates = _section(runbook, "Updates")
+    assert "pg_dump" in updates, "the update must start with a backup"
+    assert updates.index("pg_dump") < updates.index("public up -d --build")
+    rollback = _section(runbook, "Rollback")
+    # Old code cannot run `db upgrade` against a newer revision: two ways back, chosen by
+    # whether the release's migrations are expand-only.
+    assert "expand-only" in rollback
+    assert "--no-deps" in rollback
+    assert "pg_restore" in rollback
+    assert rollback.index("pg_restore") < rollback.rindex("public up -d --build")
+
+
+def test_the_demo_variant_of_the_scenario_commands_is_documented() -> None:
+    # In the demo the control endpoint listens on the simulator container's loopback.
+    command = "docker compose --profile demo exec simulator sentrel scenario"
+    assert command in (DOCS / "README.md").read_text()
+    assert command in (DOCS / "walkthrough" / "assistant-ui-scenarios.md").read_text()
+
+
+def test_readme_says_a_kept_volume_keeps_its_passwords() -> None:
+    assert "existing users keep theirs" in README.read_text()

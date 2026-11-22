@@ -200,6 +200,14 @@ uv run sentrel scenario start room-warming --target <zone id> --minutes 15
 uv run sentrel scenario list
 ```
 
+In the demo (`docker compose --profile demo up`), the simulator's endpoint listens on its
+container's loopback, so run the commands inside that container:
+
+```bash
+docker compose --profile demo exec simulator sentrel scenario start room-warming --target <zone id> --minutes 15
+docker compose --profile demo exec simulator sentrel scenario list
+```
+
 A run lasts 1 to 240 minutes; starting one that is already active on the same target is refused.
 Zone ids are in `GET /sites/{id}/zones`, and in the JSON of `GET /sites/{id}/status` (each
 device's `zone.id`; the UI's table shows names only). Without a token the endpoint serves only
