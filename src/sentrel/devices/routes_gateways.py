@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import StringConstraints, model_validator
+from pydantic import AfterValidator, StringConstraints, model_validator
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, storable_text
 from sentrel.vendors.routes import load_integration
 
 router = APIRouter(tags=["gateways"])
@@ -29,7 +29,11 @@ ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
 WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 
 _HARDWARE_UNIQUE = "uq_gateways_tenant_id_hardware_id_live"
-HardwareId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+HardwareId = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=128),
+    AfterValidator(storable_text),
+]
 _DEFAULT_TRANSPORT: dict[str, Transport] = {"physical": "broker", "vendor_cloud": "vendor_api"}
 
 

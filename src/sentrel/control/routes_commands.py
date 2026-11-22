@@ -14,7 +14,7 @@ from sentrel.errors import NotFound
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, Page
+from sentrel.schemas import CamelModel, Page, StorableText
 
 router = APIRouter(tags=["control"])
 
@@ -25,7 +25,7 @@ Status = Literal["pending", "dispatched", "rejected"]
 
 
 class CommandCreate(CamelModel):
-    name: Annotated[str, Field(max_length=100)]
+    name: Annotated[StorableText, Field(max_length=100)]
     params: dict[str, Any] = {}
 
 

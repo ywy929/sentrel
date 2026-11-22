@@ -1,9 +1,11 @@
+import re
 from typing import Any
 
 import httpx
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from sentrel.identity.models import ROLES
 from sentrel.tenancy.models import Tenant
 from tests.conftest import Database, auth_headers
 from tests.factories import make_tenant, make_user
@@ -306,3 +308,15 @@ async def test_login_with_an_invalid_email_is_the_standard_401(client: httpx.Asy
         r = await client.post(LOGIN, json={"email": email, "password": PASSWORD})
         assert r.status_code == 401, email
         assert r.json()["error"]["code"] == "unauthenticated"
+
+
+async def test_roles_match_the_migrated_check_constraint(owner_conn: AsyncConnection) -> None:
+    definition = (
+        await owner_conn.execute(
+            text(
+                "select pg_get_constraintdef(oid) from pg_constraint "
+                "where conrelid = 'memberships'::regclass and conname like '%role_valid'"
+            )
+        )
+    ).scalar_one()
+    assert re.findall(r"'([a-z]+)'::text", definition) == list(ROLES)

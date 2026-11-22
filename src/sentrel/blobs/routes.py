@@ -18,7 +18,7 @@ from sentrel.errors import AppError, NotFound, TooManyRequests, UnsupportedMedia
 from sentrel.events.models import Event
 from sentrel.identity.deps import require
 from sentrel.identity.principal import Principal
-from sentrel.schemas import CamelModel
+from sentrel.schemas import CamelModel, StorableText
 from sentrel.settings import Settings
 
 logger = logging.getLogger("sentrel.blobs")
@@ -33,7 +33,7 @@ READ_TTL = timedelta(seconds=60)
 
 
 class UploadRequest(CamelModel):
-    content_type: str
+    content_type: StorableText
     size: Annotated[int | None, Field(ge=1)] = None
 
 

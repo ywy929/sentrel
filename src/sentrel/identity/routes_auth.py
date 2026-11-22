@@ -1,5 +1,5 @@
 import asyncio
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -12,7 +12,7 @@ from sentrel.identity.deps import CurrentPrincipal
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import dummy_hash, normalize_email, verify_password
 from sentrel.identity.tokens import issue_access_token
-from sentrel.schemas import CamelModel
+from sentrel.schemas import CamelModel, StorableText
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
 
@@ -23,9 +23,9 @@ MAX_PASSWORD_LENGTH = 1024  # bounds the argon2 work an unauthenticated body can
 
 
 class LoginRequest(CamelModel):
-    email: str
-    password: str = Field(max_length=MAX_PASSWORD_LENGTH)
-    tenant: str | None = None
+    email: StorableText
+    password: Annotated[StorableText, Field(max_length=MAX_PASSWORD_LENGTH)]
+    tenant: StorableText | None = None
 
 
 class TenantRef(BaseModel):

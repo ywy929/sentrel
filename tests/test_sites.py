@@ -122,12 +122,22 @@ async def test_invalid_timezone_is_422(client: httpx.AsyncClient) -> None:
     acme = await make_tenant("acme")
     h = await _headers(acme)
     site = await make_site(acme)
-    for tz in ("Mars/Olympus", "", "America", "../etc/passwd"):
+    # The lower-cased names resolve on a case-insensitive filesystem but not on the Linux image.
+    for tz in ("Mars/Olympus", "", "America", "../etc/passwd", "america/new_york", "utc"):
         r = await client.post(SITES, json={**NEW, "timezone": tz}, headers=h)
         assert r.status_code == 422, tz
         assert r.json()["error"]["code"] == "validation_error"
         r = await client.patch(f"{SITES}/{site.id}", json={"timezone": tz}, headers=h)
         assert r.status_code == 422, tz
+
+
+async def test_canonical_timezones_are_accepted(client: httpx.AsyncClient) -> None:
+    acme = await make_tenant("acme")
+    h = await _headers(acme)
+    for n, tz in enumerate(("America/New_York", "UTC")):
+        r = await client.post(SITES, json={**NEW, "slug": f"depot-{n}", "timezone": tz}, headers=h)
+        assert r.status_code == 201, tz
+        assert r.json()["timezone"] == tz
 
 
 async def test_other_tenants_site_is_404_on_get_patch_delete_and_unchanged(

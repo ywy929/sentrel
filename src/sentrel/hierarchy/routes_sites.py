@@ -1,9 +1,10 @@
 """Sites: the tenant's physical locations."""
 
 from datetime import UTC, datetime
+from functools import cache
 from typing import Annotated, Literal, Self
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import field_validator, model_validator
@@ -29,12 +30,19 @@ WriteHierarchy = Annotated[Principal, Depends(require("hierarchy:write"))]
 _SLUG_UNIQUE = "uq_sites_tenant_id_slug_live"
 
 
+@cache
+def _canonical_timezones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
 def valid_timezone(name: str) -> str:
-    try:
-        ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, OSError):
-        # OSError: a directory such as "America" is not a zone file.
-        raise ValueError("not a valid IANA time zone name") from None
+    """``name`` if it is a canonical IANA zone name, spelled exactly.
+
+    ``ZoneInfo`` alone would do on Linux, but a case-insensitive filesystem (a Mac) also
+    resolves ``america/new_york``, which then fails on the Linux image.
+    """
+    if name not in _canonical_timezones():
+        raise ValueError("not a valid IANA time zone name")
     return name
 
 

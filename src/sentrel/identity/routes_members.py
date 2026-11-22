@@ -1,7 +1,7 @@
 """Member management: who belongs to the caller's tenant, and in which role."""
 
 import asyncio
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.errors import Conflict, NotFound
 from sentrel.identity.deps import TenantDb, require
-from sentrel.identity.models import Membership, User
+from sentrel.identity.models import Membership, Role, User
 from sentrel.identity.passwords import (
     hash_password,
     is_valid_email,
@@ -22,18 +22,17 @@ from sentrel.identity.passwords import (
 )
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate_rows
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, StorableText, storable_text
 
 router = APIRouter(prefix="/members", tags=["members"])
 
 ManageMembers = Annotated[Principal, Depends(require("members:manage"))]
 
-Role = Literal["admin", "operator", "viewer"]
 _MEMBERSHIP_UNIQUE = "uq_memberships_tenant_id_user_id"
 
 
 def _email(raw: str) -> str:
-    email = normalize_email(raw)
+    email = normalize_email(storable_text(raw))
     if not is_valid_email(email):
         raise ValueError("not a valid email address")
     return email
@@ -47,7 +46,7 @@ class MemberCreate(CamelModel):
     email: Email
     role: Role
     display_name: Name | None = None
-    password: str | None = Field(default=None, max_length=1024)
+    password: Annotated[StorableText, Field(max_length=1024)] | None = None
 
 
 class MemberUpdate(CamelPatchModel):

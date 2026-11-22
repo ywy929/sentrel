@@ -46,6 +46,7 @@ from sentrel.errors import AppError, BadRequest, Forbidden, ServiceUnavailable
 from sentrel.identity.deps import TENANT_HEADER, CurrentPrincipal
 from sentrel.identity.principal import Principal
 from sentrel.mcp.grant import GRANT_READ_SCOPES, issue_grant
+from sentrel.schemas import StorableText
 from sentrel.settings import Settings
 
 logger = logging.getLogger("sentrel.assistant")
@@ -67,7 +68,7 @@ FAILED_SENTENCE = "Something went wrong while answering; try again."
 
 class AskMessage(BaseModel):
     role: Literal["user", "assistant"]
-    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    text: Annotated[StorableText, Field(min_length=1, max_length=MAX_TEXT)]
 
 
 class AskBody(BaseModel):

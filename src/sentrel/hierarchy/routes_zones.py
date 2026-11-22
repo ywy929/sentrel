@@ -19,7 +19,7 @@ from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Description, Name, Page
 
 router = APIRouter(tags=["zones"])
 
@@ -31,12 +31,12 @@ _NAME_UNIQUE = "uq_zones_site_id_name_live"
 
 class ZoneCreate(CamelModel):
     name: Name
-    description: str | None = None
+    description: Description | None = None
 
 
 class ZoneUpdate(CamelPatchModel):
     name: Name | None = None
-    description: str | None = None
+    description: Description | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:

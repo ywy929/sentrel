@@ -13,7 +13,7 @@ from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.models import ServicePrincipal
 from sentrel.identity.principal import SERVICE_SCOPES, Principal
 from sentrel.identity.service_keys import generate_key
-from sentrel.schemas import CamelModel
+from sentrel.schemas import CamelModel, StorableText
 
 router = APIRouter(prefix="/service-principals", tags=["service-principals"])
 
@@ -21,8 +21,8 @@ ManagePrincipals = Annotated[Principal, Depends(require("principals:manage"))]
 
 
 class ServicePrincipalCreate(CamelModel):
-    name: str = Field(min_length=1, max_length=200)
-    scopes: list[str] = Field(min_length=1, max_length=32)
+    name: Annotated[StorableText, Field(min_length=1, max_length=200)]
+    scopes: Annotated[list[StorableText], Field(min_length=1, max_length=32)]
 
     @field_validator("scopes")
     @classmethod

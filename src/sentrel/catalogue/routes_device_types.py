@@ -21,7 +21,7 @@ from sentrel.errors import AppError, Conflict, NotFound, body_error
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Description, Name, Page
 from sentrel.telemetry.decoders import DECODERS
 
 router = APIRouter(prefix="/device-types", tags=["device types"])
@@ -57,7 +57,7 @@ def _known_decoder(value: str) -> str:
 
 class DeviceTypeCreate(CamelModel):
     name: Name
-    description: str | None = None
+    description: Description | None = None
     decoder: str = "passthrough"
     channels: Channels
     alarm_rules: list[AlarmRuleSpec] = []
@@ -76,7 +76,7 @@ class DeviceTypeCreate(CamelModel):
 
 class DeviceTypeUpdate(CamelPatchModel):
     name: Name | None = None
-    description: str | None = None
+    description: Description | None = None
     decoder: str | None = None
     channels: Channels | None = None
     alarm_rules: list[AlarmRuleSpec] | None = None

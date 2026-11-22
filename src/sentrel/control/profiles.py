@@ -27,7 +27,7 @@ from sentrel.hierarchy.routes_zones import load_zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page, StorableText
 
 profiles_router = APIRouter(prefix="/control-profiles", tags=["control"])
 schedules_router = APIRouter(prefix="/zone-schedules", tags=["control"])
@@ -47,8 +47,8 @@ _specs: TypeAdapter[Commands] = TypeAdapter(Commands)
 class StepIn(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
-    at: str
-    command: str
+    at: StorableText
+    command: StorableText
     params: dict[str, Any] = {}
 
 

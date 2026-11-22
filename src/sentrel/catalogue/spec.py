@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, StringConstraints
 
-from sentrel.schemas import CamelModel
+from sentrel.schemas import CamelModel, storable_text
 
 DataType = Literal["number", "integer", "boolean", "string"]
 
@@ -13,7 +13,11 @@ CHANNEL_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31})?$"
 
 MAX_CHANNELS = 100
 
-Unit = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16)]
+Unit = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=16),
+    AfterValidator(storable_text),
+]
 
 
 class ChannelSpec(CamelModel):

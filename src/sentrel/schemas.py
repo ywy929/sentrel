@@ -21,16 +21,6 @@ Slug = Annotated[
 ]
 """A tenant slug: lowercase letters and digits in hyphen-separated runs, 3 to 40 characters."""
 
-NAME_MAX_LENGTH = 80
-
-Name = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH)
-]
-"""A display name (tenant, site, zone, user): stored stripped, 1 to 80 characters after that."""
-
-name_adapter: TypeAdapter[str] = TypeAdapter(Name)
-"""Validates a ``Name`` outside a request body (the CLI)."""
-
 STORABLE_TEXT_MESSAGE = "must not contain NUL characters or unpaired surrogates"
 
 
@@ -52,6 +42,24 @@ def storable_text(value: str) -> str:
 
 StorableText = Annotated[str, AfterValidator(storable_text)]
 """Free text that is stored as is: no NUL, no unpaired surrogate."""
+
+
+NAME_MAX_LENGTH = 80
+
+Name = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH),
+    AfterValidator(storable_text),
+]
+"""A display name (tenant, site, zone, user): stored stripped, 1 to 80 characters after that."""
+
+DESCRIPTION_MAX_LENGTH = 1000
+
+Description = Annotated[StorableText, StringConstraints(max_length=DESCRIPTION_MAX_LENGTH)]
+"""Free descriptive text (zone, device type): at most 1000 characters, stored as is."""
+
+name_adapter: TypeAdapter[str] = TypeAdapter(Name)
+"""Validates a ``Name`` outside a request body (the CLI)."""
 
 
 class Page[T](CamelModel):
