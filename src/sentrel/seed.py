@@ -14,7 +14,9 @@ below): a room sensor ``<site-slug>-<n>-rs`` through that gateway, and a refrige
 controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reporting gateway).
 
 ``simulator_config`` rotates the broker credentials of every broker gateway of the demo tenants
-and returns them, with each gateway's devices, in the simulator's config shape.
+and returns them, with each gateway's devices (and each device's zone), in the simulator's
+config shape, plus a default scenario schedule on the first tenant's first zone, its room
+sensor (the door device) and that site's physical gateway.
 
 Control: the "Refrigeration controller" type declares ``set_setpoint`` and ``start_defrost``
 (only when it declares no commands yet). Sites are write-locked by default; the first site of the
@@ -124,6 +126,15 @@ SERVICE_KEY_SCOPES = ["blobs:write", "events:write"]
 MCP_KEY_NAME = "demo-mcp"
 MCP_KEY_SCOPES = ["mcp:use", "hierarchy:read", "telemetry:read", "alarms:read"]
 SNAPSHOT_EVERY: dict[str, int] = {CAMERA_TYPE: 3}
+
+# The simulator's default scenario schedule: (name, target kind, every, for, offset) in minutes.
+# The targets are the first tenant's first zone, its room sensor and the site's physical gateway.
+# Twenty minutes of gateway silence outlasts the room sensors' silence threshold (3 x 60 s).
+SCENARIO_SCHEDULE: tuple[tuple[str, str, int, int, int], ...] = (
+    ("room-warming", "zone", 60, 15, 0),
+    ("door-left-open", "door", 45, 10, 20),
+    ("gateway-silent", "gateway", 90, 20, 40),
+)
 
 # device type name -> decoder; types not listed use passthrough
 DEVICE_DECODERS: dict[str, str] = {"Room sensor": "coldroom_v1"}
@@ -694,6 +705,7 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
             select(
                 Device.gateway_id,
                 Device.id,
+                Device.zone_id,
                 Device.external_id,
                 DeviceType.decoder,
                 DeviceType.channels,
@@ -705,9 +717,15 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
         )
     ).all()
     devices: dict[object, list[dict[str, object]]] = {}
-    for gateway_id, device_id, external_id, decoder, channels, type_name in rows:
+    door_device: tuple[object, object] | None = None  # (zone id, gateway id)
+    _, first_sites = next(iter(DEMO.values()))
+    door_external_id = f"{first_sites[0][0]}-1-rs"
+    for gateway_id, device_id, zone_id, external_id, decoder, channels, type_name in rows:
+        if external_id == door_external_id:
+            door_device = (zone_id, gateway_id)
         entry: dict[str, object] = {
             "deviceId": str(device_id),
+            "zoneId": str(zone_id),
             "externalId": external_id,
             "decoder": decoder,
             "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],
@@ -730,4 +748,18 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
             }
         )
     await session.flush()
-    return {"brokerUrl": broker_url, "gateways": out}
+    schedule: list[dict[str, object]] = []
+    if door_device is not None:  # unless an operator removed it
+        zone_id, gateway_id = door_device
+        targets = {"zone": str(zone_id), "door": door_external_id, "gateway": str(gateway_id)}
+        for name, kind, every, duration, offset in SCENARIO_SCHEDULE:
+            schedule.append(
+                {
+                    "name": name,
+                    "target": targets[kind],
+                    "everyMinutes": every,
+                    "durationMinutes": duration,
+                    "offsetMinutes": offset,
+                }
+            )
+    return {"brokerUrl": broker_url, "gateways": out, "scenarios": schedule}

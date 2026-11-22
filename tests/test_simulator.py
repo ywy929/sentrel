@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner as TyperRunner
 
 from sentrel.cli import app as cli_app
+from sentrel.scenarios import ScheduledScenario
 from sentrel.simulator import (
     TINY_PNG,
     SimChannel,
@@ -165,6 +166,7 @@ def test_simulate_cli_rejects_an_unknown_excursion_device(tmp_path: Path) -> Non
 def test_simulator_config_round_trips(tmp_path: Path) -> None:
     gateway_id = uuid.uuid4()
     device_id = uuid.uuid4()
+    zone_id = uuid.uuid4()
     doc = {
         "brokerUrl": "mqtt://localhost:1883",
         "gateways": [
@@ -179,8 +181,18 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                         "channels": [{"key": "air.temperature", "dataType": "number"}],
                         "deviceId": str(device_id),
                         "snapshotEvery": 3,
+                        "zoneId": str(zone_id),
                     }
                 ],
+            }
+        ],
+        "scenarios": [
+            {
+                "name": "room-warming",
+                "target": str(zone_id),
+                "everyMinutes": 60,
+                "durationMinutes": 15,
+                "offsetMinutes": 0,
             }
         ],
     }
@@ -199,8 +211,14 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                     channels=[SimChannel(key="air.temperature", data_type="number")],
                     device_id=device_id,
                     snapshot_every=3,
+                    zone_id=zone_id,
                 )
             ],
+        )
+    ]
+    assert config.scenarios == [
+        ScheduledScenario(
+            name="room-warming", target=str(zone_id), every_minutes=60, duration_minutes=15
         )
     ]
     assert json.loads(config.model_dump_json(by_alias=True)) == doc

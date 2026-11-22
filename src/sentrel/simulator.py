@@ -17,10 +17,17 @@ A ``passthrough`` device with ``snapshotEvery: N`` (and a ``deviceId``, which th
 also announces a snapshot every N ticks: it mints an upload through the API with the service
 key, uploads a tiny PNG, then publishes a ``snapshot`` event on its uplink topic. Without a
 service key the snapshots are skipped, with one log line.
+
+Scenario runs (``sentrel.scenarios``) come from the config's ``scenarios`` schedule and from the
+control endpoint served in this process. Each tick applies their ``Effects`` to what is
+published, after the walk: a silent gateway publishes nothing (silence wins), a warmed zone's
+``air.temperature`` is the walk's value plus the delta, a held door reads ``true``. The walk
+state keeps the unwarmed values, so readings return to the walk when a run ends.
 """
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import random
@@ -41,6 +48,17 @@ from pydantic import Field
 
 from sentrel.broker.topics import downlink_filter, parse_downlink_topic, uplink_topic
 from sentrel.catalogue.spec import DataType
+from sentrel.scenarios import (
+    DOOR_KEY,
+    NO_EFFECTS,
+    TEMPERATURE_KEY,
+    ControlEndpoint,
+    Effects,
+    ScenarioBook,
+    ScheduledScenario,
+    control_server,
+    effects,
+)
 from sentrel.schemas import CamelModel
 from sentrel.telemetry.decoders import encode_coldroom_v1
 
@@ -88,6 +106,7 @@ class SimDevice(CamelModel):
     channels: list[SimChannel]
     device_id: UUID | None = None  # the API's id, needed to mint a snapshot upload
     snapshot_every: int | None = Field(default=None, ge=1)  # ticks between snapshots
+    zone_id: UUID | None = None  # the zone a room-warming run targets
 
 
 class SimGateway(CamelModel):
@@ -100,6 +119,7 @@ class SimGateway(CamelModel):
 class SimulatorConfig(CamelModel):
     broker_url: str
     gateways: list[SimGateway]
+    scenarios: list[ScheduledScenario] = []
 
     @classmethod
     def load(cls, path: Path) -> "SimulatorConfig":
@@ -191,6 +211,20 @@ def _next_state(previous: Mapping[str, Value], readings: dict[str, Value]) -> di
     return state
 
 
+def apply_effects(
+    device: SimDevice, readings: Mapping[str, Value], fx: Effects
+) -> dict[str, Value]:
+    """What the device publishes this tick: ``readings`` with the scenarios' effects on top."""
+    published = dict(readings)
+    delta = fx.warm_zones.get(str(device.zone_id)) if device.zone_id is not None else None
+    temperature = published.get(TEMPERATURE_KEY)
+    if delta and isinstance(temperature, int | float) and not isinstance(temperature, bool):
+        published[TEMPERATURE_KEY] = round(temperature + delta, 2)
+    if device.external_id in fx.held_doors and DOOR_KEY in published:
+        published[DOOR_KEY] = True
+    return published
+
+
 def build_payload(device: SimDevice, readings: Mapping[str, Value]) -> bytes:
     """The device's uplink payload: ``coldroom_v1`` binary, else single-sample JSON."""
     if device.decoder == "coldroom_v1":
@@ -262,9 +296,13 @@ async def _tick(
     tick: int = 1,
     api: httpx.AsyncClient | None = None,
     service_key: str | None = None,
+    effects: Effects | None = None,
 ) -> int:
+    fx = effects if effects is not None else NO_EFFECTS
     sent = 0
     for gateway in config.gateways:
+        if str(gateway.gateway_id) in fx.silent_gateways:
+            continue  # silence wins: nothing from the gateway or its devices
         client = clients[gateway.gateway_id]
         for device in gateway.devices:
             key = (gateway.gateway_id, device.external_id)
@@ -272,13 +310,13 @@ async def _tick(
             readings = device_readings(
                 device, previous, rng, excursion=device.external_id == excursion
             )
-            state[key] = _next_state(previous, readings)
+            state[key] = _next_state(previous, readings)  # the walk, before any scenario
             properties = (
                 _publish_properties(radio_properties(rng)) if gateway.kind == "physical" else None
             )
             await client.publish(
                 uplink_topic(gateway.gateway_id, device.external_id),
-                build_payload(device, readings),
+                build_payload(device, apply_effects(device, readings, fx)),
                 qos=1,
                 properties=properties,
             )
@@ -332,6 +370,8 @@ async def run(
     excursion: str | None = None,
     api_url: str | None = None,
     service_key: str | None = None,
+    book: ScenarioBook | None = None,
+    control: ControlEndpoint | None = None,
 ) -> None:
     """Connect every gateway, then publish a tick every ``interval_s`` (one tick with ``once``).
 
@@ -339,12 +379,29 @@ async def run(
     ``api_url`` and ``service_key`` (``blobs:write``) let devices with ``snapshot_every``
     announce snapshots; without a key they are skipped, logged once.
 
+    ``book`` holds the scenario runs (a new one from ``config`` if not given); each tick starts
+    the scheduled runs that are due. With ``control``, the control endpoint is served on its
+    socket for as long as the simulator runs.
+
     A refused connection or a lost link raises ``aiomqtt.MqttError``.
     """
     broker = urlparse(config.broker_url)
     rng = random.Random(seed)
     state: dict[tuple[UUID, str], dict[str, Value]] = {}
+    book = book if book is not None else ScenarioBook(config)
     async with AsyncExitStack() as stack:
+        background: list[asyncio.Task[None]] = []
+        if control is not None:
+            server = control_server(book, control.token)
+            serving = asyncio.create_task(server.serve(sockets=[control.sock]))
+            background.append(serving)
+
+            async def stop_serving() -> None:
+                server.should_exit = True
+                with contextlib.suppress(Exception):
+                    await serving
+
+            stack.push_async_callback(stop_serving)
         api: httpx.AsyncClient | None = None
         wanting = [d for g in config.gateways for d in g.devices if d.snapshot_every]
         for device in wanting:
@@ -385,11 +442,27 @@ async def run(
         tick = 0
         while True:
             tick += 1
-            for task in listeners:
+            for task in listeners + background:
                 if task.done():
-                    task.result()  # a lost link raises here
+                    task.result()  # a lost link, or a failed control endpoint, raises here
+            now = datetime.now(UTC)
+            for started in book.start_due(now):
+                logger.info(
+                    "scenario %s on %s started until %s (scheduled)",
+                    started.name,
+                    started.target,
+                    started.ends_at,
+                )
             sent = await _tick(
-                clients, config, state, rng, excursion, tick=tick, api=api, service_key=service_key
+                clients,
+                config,
+                state,
+                rng,
+                excursion,
+                tick=tick,
+                api=api,
+                service_key=service_key,
+                effects=effects(book.active(now), now, tick_s=interval_s),
             )
             logger.info("published %d uplinks from %d gateways", sent, len(clients))
             if once:

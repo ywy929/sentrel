@@ -214,13 +214,16 @@ async def test_seed_writes_simulator_config_and_rotates(
         assert secret_matches(gateway["password"], row.broker_secret_hash)
     by_device = {d["externalId"]: d for g in gateways for d in g["devices"]}
     device_ids = {
-        d["externalId"]: str(d["id"])
+        d["externalId"]: (str(d["id"]), str(d["zoneId"]))
         for d in (
-            await owner_conn.execute(text('select id, external_id as "externalId" from devices'))
+            await owner_conn.execute(
+                text('select id, external_id as "externalId", zone_id as "zoneId" from devices')
+            )
         ).mappings()
     }
     assert by_device["quayside-hub-1-rs"] == {
-        "deviceId": device_ids["quayside-hub-1-rs"],
+        "deviceId": device_ids["quayside-hub-1-rs"][0],
+        "zoneId": device_ids["quayside-hub-1-rs"][1],
         "externalId": "quayside-hub-1-rs",
         "decoder": "coldroom_v1",
         "channels": [

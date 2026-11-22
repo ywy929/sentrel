@@ -1,5 +1,5 @@
-"""Command line: administration (``admin``, ``db``, ``seed``) and the broker lane's processes
-(``forwarder``, ``scheduler``, ``simulate``).
+"""Command line: administration (``admin``, ``db``, ``seed``), the broker lane's processes
+(``forwarder``, ``scheduler``, ``simulate``) and the simulator's scenarios (``scenario``).
 
 Settings come from the environment (``SENTREL_*``), read when a command runs, never at import.
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated
 
 import aiomqtt
+import httpx
 import typer
 import uvicorn
 from alembic import command
@@ -22,8 +23,8 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from sentrel import scenarios, simulator
 from sentrel import scheduler as scheduler_process
-from sentrel import simulator
 from sentrel.broker.forwarder import run_forwarder
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
@@ -48,6 +49,13 @@ admin_app = typer.Typer(no_args_is_help=True, help="Administer users.")
 db_app = typer.Typer(no_args_is_help=True, help="Manage the database schema.")
 app.add_typer(admin_app, name="admin")
 app.add_typer(db_app, name="db")
+scenario_app = typer.Typer(
+    no_args_is_help=True, help="Start and list scenarios on a running simulator."
+)
+app.add_typer(scenario_app, name="scenario")
+
+CONTROL_TOKEN_ENV = "SENTREL_SIMULATOR_CONTROL_TOKEN"
+CONTROL_URL = f"http://{scenarios.DEFAULT_CONTROL_HOST}:{scenarios.DEFAULT_CONTROL_PORT}"
 
 
 class _DuplicateEmail(Exception):
@@ -340,8 +348,24 @@ def simulate(
             help="A service key with blobs:write; without it snapshots are skipped.",
         ),
     ] = None,
+    control_host: Annotated[
+        str, typer.Option(help="Address of the scenario control endpoint (not with --once).")
+    ] = scenarios.DEFAULT_CONTROL_HOST,
+    control_port: Annotated[
+        int, typer.Option(min=1, max=65535, help="Port of the scenario control endpoint.")
+    ] = scenarios.DEFAULT_CONTROL_PORT,
+    control_token: Annotated[
+        str | None,
+        typer.Option(
+            envvar=CONTROL_TOKEN_ENV,
+            help="Bearer token the control endpoint requires; required off loopback.",
+        ),
+    ] = None,
 ) -> None:
-    """Publish one uplink per simulated device per tick, one MQTT client per gateway."""
+    """Publish one uplink per simulated device per tick, one MQTT client per gateway, and serve
+    the scenario control endpoint (see `sentrel scenario`)."""
+    if not control_token and not scenarios.is_loopback(control_host):
+        raise _fail("--control-token is required when --control-host is not a loopback address")
     try:
         loaded = simulator.SimulatorConfig.load(config)
     except OSError as exc:
@@ -353,6 +377,17 @@ def simulate(
     ):
         raise _fail(f"No simulated device with external id {excursion}")
     try:
+        book = scenarios.ScenarioBook(loaded)
+    except scenarios.ScenarioError as exc:
+        raise _fail(f"Bad scenario schedule in {config}: {exc}") from None
+    control = None
+    if not once:
+        try:
+            sock = scenarios.bind_control(control_host, control_port)
+        except OSError as exc:
+            raise _fail(f"Cannot listen on {control_host}:{control_port}: {exc.strerror}") from None
+        control = scenarios.ControlEndpoint(sock, control_token or None)
+    try:
         asyncio.run(
             simulator.run(
                 loaded,
@@ -361,6 +396,8 @@ def simulate(
                 excursion=excursion,
                 api_url=api_url,
                 service_key=service_key,
+                book=book,
+                control=control,
             ),
             loop_factory=_selector_loop(),
         )
@@ -368,9 +405,81 @@ def simulate(
         return
     except aiomqtt.MqttError as exc:
         raise _fail(f"Broker error: {exc}") from None
+    finally:
+        if control is not None:
+            control.sock.close()
     if once:
         devices = sum(len(g.devices) for g in loaded.gateways)
         typer.echo(f"Published {devices} uplinks from {len(loaded.gateways)} gateways")
+
+
+def _control(method: str, url: str, token: str | None, body: object = None) -> dict[str, object]:
+    """Call the simulator's control endpoint; a refusal or no answer exits 1 with why."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        response = httpx.request(
+            method, f"{url.rstrip('/')}/scenarios", json=body, headers=headers, timeout=10
+        )
+    except httpx.HTTPError:
+        raise _fail(f"No simulator answered at {url} (is `sentrel simulate` running?)") from None
+    try:
+        doc = response.json()
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise _fail(f"Unexpected answer from {url}: HTTP {response.status_code}")
+    if response.status_code == 401:
+        raise _fail(f"The simulator refused the control token (set {CONTROL_TOKEN_ENV})")
+    if response.is_error:
+        error = doc.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        raise _fail(f"Refused: {message or f'HTTP {response.status_code}'}")
+    return doc
+
+
+def _run_line(run: object) -> str:
+    if not isinstance(run, dict):
+        return str(run)
+    return (
+        f"{run.get('name')} on {run.get('target')}: {run.get('startedAt')} to {run.get('endsAt')}"
+    )
+
+
+_ControlUrl = Annotated[str, typer.Option(help="The simulator's control endpoint.")]
+_ControlToken = Annotated[
+    str | None,
+    typer.Option(envvar=CONTROL_TOKEN_ENV, help="Bearer token, if the simulator has one."),
+]
+
+
+@scenario_app.command("start")
+def scenario_start(
+    name: Annotated[str, typer.Argument(help=f"One of {', '.join(scenarios.NAMES)}.")],
+    target: Annotated[
+        str,
+        typer.Option(
+            help="A zone id (room-warming), device external id (door-left-open) or gateway id "
+            "(gateway-silent)."
+        ),
+    ],
+    minutes: Annotated[int, typer.Option(help="How long the run lasts, 1 to 240.")],
+    url: _ControlUrl = CONTROL_URL,
+    token: _ControlToken = None,
+) -> None:
+    """Start a scenario run now on the running simulator."""
+    doc = _control("POST", url, token, {"name": name, "target": target, "minutes": minutes})
+    typer.echo(f"Started {_run_line(doc.get('run'))}")
+
+
+@scenario_app.command("list")
+def scenario_list(url: _ControlUrl = CONTROL_URL, token: _ControlToken = None) -> None:
+    """List the scenario runs active on the running simulator."""
+    runs = _control("GET", url, token).get("runs")
+    if not isinstance(runs, list) or not runs:
+        typer.echo("No active scenarios")
+        return
+    for run in runs:
+        typer.echo(_run_line(run))
 
 
 @app.command("fakevendor")
