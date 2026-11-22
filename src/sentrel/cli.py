@@ -1,5 +1,6 @@
 """Command line: administration (``admin``, ``db``, ``seed``), the broker lane's processes
-(``forwarder``, ``scheduler``, ``simulate``) and the simulator's scenarios (``scenario``).
+(``forwarder``, ``scheduler``, ``simulate``), the simulator's scenarios (``scenario``) and the
+assistant's checks against the real model (``assistant``).
 
 Settings come from the environment (``SENTREL_*``), read when a command runs, never at import.
 """
@@ -25,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 
 from sentrel import scenarios, simulator
 from sentrel import scheduler as scheduler_process
+from sentrel.assistant import eval as assistant_eval
 from sentrel.broker.forwarder import run_forwarder
 from sentrel.db import engine as db_engine
 from sentrel.db.session import system_session
@@ -53,6 +55,10 @@ scenario_app = typer.Typer(
     no_args_is_help=True, help="Start and list scenarios on a running simulator."
 )
 app.add_typer(scenario_app, name="scenario")
+assistant_app = typer.Typer(
+    no_args_is_help=True, help="Check the assistant against the real model (needs a key)."
+)
+app.add_typer(assistant_app, name="assistant")
 
 CONTROL_TOKEN_ENV = "SENTREL_SIMULATOR_CONTROL_TOKEN"
 CONTROL_URL = f"http://{scenarios.DEFAULT_CONTROL_HOST}:{scenarios.DEFAULT_CONTROL_PORT}"
@@ -484,6 +490,60 @@ def scenario_list(url: _ControlUrl = CONTROL_URL, token: _ControlToken = None) -
         return
     for run in runs:
         typer.echo(_run_line(run))
+
+
+@assistant_app.command("smoke")
+def assistant_smoke(
+    question: Annotated[
+        str, typer.Option(help="The question to ask.")
+    ] = assistant_eval.SMOKE_QUESTION,
+) -> None:
+    """Check the Gemini key and model: the models the key can use, the tools and their
+    declarations' token cost, and one question (no tool runs) with the calls and the answer."""
+    settings = Settings()
+    if not settings.gemini_api_key:
+        typer.echo("Set SENTREL_GEMINI_API_KEY to run the smoke check", err=True)
+        raise typer.Exit(code=2)
+    if not asyncio.run(assistant_eval.smoke(settings, question, typer.echo)):
+        raise typer.Exit(code=1)
+
+
+async def _eval(
+    api_url: str, email: str, password: str, tenant: str | None, site: str | None
+) -> assistant_eval.Report:
+    async with httpx.AsyncClient(
+        base_url=api_url, timeout=httpx.Timeout(120, connect=10)
+    ) as client:
+        return await assistant_eval.run_eval(client, email, password, tenant, site, typer.echo)
+
+
+@assistant_app.command("eval")
+def assistant_eval_command(
+    email: Annotated[str, typer.Option(help="Sign-in email of a user in tenant A.")],
+    password: Annotated[
+        str, typer.Option(prompt=True, hide_input=True, help="Prompted for when omitted.")
+    ],
+    api_url: Annotated[str, typer.Option(help="The running API.")] = "http://localhost:8000",
+    tenant: Annotated[
+        str | None, typer.Option(help="Tenant slug, for a user in several tenants.")
+    ] = None,
+    site: Annotated[
+        str | None,
+        typer.Option(help="Site slug to ask about (default: the one with a warm room)."),
+    ] = None,
+) -> None:
+    """Ask the fixed question set through the running API and score each answer against the
+    site status table. Exits 1 below 100 %. Start the scenarios it names first."""
+    try:
+        report = asyncio.run(_eval(api_url, email, password, tenant, site))
+    except assistant_eval.EvalError as exc:
+        raise _fail(str(exc)) from None
+    except httpx.ConnectError:
+        raise _fail(f"No API answered at {api_url}") from None
+    except httpx.HTTPError as exc:
+        raise _fail(f"The API connection failed: {type(exc).__name__}") from None
+    if report.passed < len(report.results):
+        raise typer.Exit(code=1)
 
 
 @app.command("fakevendor")

@@ -194,6 +194,33 @@ def _client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
+async def list_models(api_key: str) -> list[str]:
+    """The ids of the models this key can generate content with (for ``assistant smoke``)."""
+    try:
+        names = [
+            (model.name or "").removeprefix("models/")
+            async for model in await _client(api_key).aio.models.list()
+            if "generateContent" in (model.supported_actions or [])
+        ]
+    except errors.APIError as error:
+        if _busy(error):
+            raise ModelBusy(_retry_after(error)) from error
+        raise
+    return sorted(names)
+
+
+async def count_tokens(api_key: str, model: str, text: str) -> int:
+    """Tokens in ``text`` as plain content; the Gemini API counts no tools or system instruction
+    this way, so the smoke check measures the declarations by difference."""
+    try:
+        counted = await _client(api_key).aio.models.count_tokens(model=model, contents=text)
+    except errors.APIError as error:
+        if _busy(error):
+            raise ModelBusy(_retry_after(error)) from error
+        raise
+    return counted.total_tokens or 0
+
+
 def gemini_factory(settings: Settings) -> ModelFactory:
     key = settings.gemini_api_key
     if not key:
