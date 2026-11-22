@@ -1,8 +1,9 @@
 [project]
 name = "sentrel"
-version = "0.1.0"
+version = "0.10.0"
 description = "Multi-tenant cold-chain facilities monitoring API (tenant, site, zone)."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.143.1",

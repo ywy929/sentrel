@@ -1,0 +1,53 @@
+# Identity and tenancy
+
+Every request is made by a principal: a signed-in user (with a role in one tenant: `viewer`,
+`operator` or `admin`), a tenant's service key (`sk_...`), or a platform administrator. The
+scopes in the tables of these walkthroughs come from that role or key. Tenant isolation itself is
+Postgres row-level security, forced on every tenant-scoped table; see
+[decision 0001](../adr/0001-row-level-security-for-tenancy.md). The commands below assume an API
+on port 8000, run on the host as in [Running sentrel on the host](../development.md).
+
+## Try it
+
+```bash
+curl localhost:8000/healthz
+curl -s localhost:8000/api/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"admin@northwind-cold.example","password":"<your password>"}'
+curl -s localhost:8000/api/v1/sites -H 'authorization: Bearer <accessToken>'
+```
+
+Interactive docs are at `/api/v1/docs`.
+
+## Users
+
+Create another user (for example a platform administrator):
+
+```bash
+uv run sentrel admin create-user --email ops@example.com --display-name "Ops" [--platform-admin]
+```
+
+Without `--password` the command prompts for it (hidden, entered twice). Pass
+`--password <10+ characters>` instead to set it non-interactively.
+
+## Platform administrators
+
+A platform admin belongs to no tenant. To act inside one (the tenant-scoped routes), send
+`X-Sentrel-Tenant: <tenant slug>` with the request; the header is ignored for everyone else.
+
+## Endpoints
+
+All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON is camelCase.
+`/tenants` routes need platform administration; the rest act inside the caller's tenant.
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| POST | `/auth/login` | none (unauthenticated) |
+| GET | `/auth/me` | any credential |
+| POST, GET | `/tenants` | `tenants:manage` |
+| GET, PATCH, DELETE | `/tenants/{id}` | `tenants:manage` |
+| POST, GET | `/members` | `members:manage` |
+| PATCH, DELETE | `/members/{id}` | `members:manage` |
+| POST, GET | `/service-principals` | `principals:manage` |
+| DELETE | `/service-principals/{id}` | `principals:manage` |
+| GET | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:read` |
+| POST, PATCH, DELETE | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:write` |

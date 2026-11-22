@@ -26,8 +26,8 @@ services:
     image: emqx/emqx:5.8.9
     environment:
       # The API's authentication route and the secret EMQX presents to it. The default is the
-      # demo profile's `api` service; when the API runs on the host instead (the broker lane in
-      # the README), start the broker with
+      # demo profile's `api` service; when the API runs on the host instead
+      # (docs/walkthrough/broker-lane.md), start the broker with
       # SENTREL_BROKER_AUTH_URL=http://host.docker.internal:8000/internal/broker/authenticate.
       EMQX_AUTHENTICATION__1__URL: "${SENTREL_BROKER_AUTH_URL:-http://api:8000/internal/broker/authenticate}"
       EMQX_AUTHENTICATION__1__HEADERS: >-
@@ -164,7 +164,7 @@ services:
 
   # The two fake vendor clouds read the configs the seed wrote. Without the demo profile, run
   # them on the host: `uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json
-  # --port 9101` (see the README's vendor lane).
+  # --port 9101` (see docs/walkthrough/vendor-lane.md).
   fakevendor-polarbase:
     <<: *sentrel
     command:
@@ -203,7 +203,7 @@ services:
     depends_on: *after-seed
 
   # Optional local S3 for the blob store: `docker compose --profile s3 up -d minio`. Same image
-  # (pinned by digest) as the MinIO test; see the README's "Blobs and events" for the bucket.
+  # (pinned by digest) as the MinIO test; see docs/walkthrough/blobs-and-events.md for the bucket.
   minio:
     image: cgr.dev/chainguard/minio@sha256:e9cf6b99c226e9539ed0f14b6f00e37b07da153c7ba1f4f8709c807574b471ec
     profiles: ["s3"]

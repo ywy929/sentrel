@@ -5,6 +5,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else Settings()
     app = FastAPI(
         title="sentrel",
+        version=version("sentrel"),
         docs_url="/api/v1/docs",
         openapi_url="/api/v1/openapi.json",
         lifespan=_lifespan,

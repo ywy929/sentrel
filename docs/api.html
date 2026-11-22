@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>sentrel API reference</title>
+    <style>
+      body { margin: 0; }
+      .how { margin: 0; padding: 0.5rem 1rem; font: 14px/1.4 system-ui, sans-serif; background: #f4f4f4; }
+    </style>
+  </head>
+  <body>
+    <!--
+      The committed OpenAPI document (ui/openapi.json, written by `uv run sentrel openapi`),
+      rendered by Redoc 2.5.4 from jsDelivr, pinned by version and by subresource integrity.
+    -->
+    <p class="how">
+      Browsers refuse to load the schema from a <code>file://</code> page. Serve the repository
+      root (<code>python3 -m http.server 8080</code>) and open
+      <code>http://localhost:8080/docs/api.html</code>. A running API has the same reference,
+      interactive, at <code>/api/v1/docs</code>.
+    </p>
+    <redoc spec-url="../ui/openapi.json"></redoc>
+    <script src="https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js" integrity="sha384-w447zOpYfw/1Tv/5AK9NfHTlQIqE3RVR6KY62jCyy9zNDgO64cMwGGP1Fj0zJVf5" crossorigin="anonymous"></script>
+  </body>
+</html>
