@@ -2,6 +2,8 @@
 
 Revision ID: 0005
 Revises: 0004
+
+Deploy: expand (migrate before code).
 """
 
 from alembic import op

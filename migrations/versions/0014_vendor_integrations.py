@@ -10,6 +10,8 @@ The downgrade deletes every ``feed_failure`` alarm, since the old kind check for
 
 Revision ID: 0014
 Revises: 0013
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

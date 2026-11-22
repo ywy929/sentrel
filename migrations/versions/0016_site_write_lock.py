@@ -4,6 +4,8 @@ Every existing site becomes locked: ``write_locked`` is NOT NULL DEFAULT true.
 
 Revision ID: 0016
 Revises: 0015
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

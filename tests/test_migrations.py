@@ -1,17 +1,23 @@
 """Migrations: reversible, and a downgrade-then-upgrade lands on the identical schema."""
 
+import ast
 import asyncio
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from sentrel.db.base import Base
 from sentrel.identity.models import Membership
 from tests.conftest import OWNER, Database, alembic_config
 
@@ -411,3 +417,62 @@ def test_vendor_integrations_table_and_gateway_linkage(database: Database) -> No
     } <= own
     triggers = {row[1] for row in snapshot["triggers"] if row[0] == "vendor_integrations"}
     assert triggers == {"vendor_integrations_set_updated_at"}
+
+
+PARTITIONED_PARENTS = ("telemetry", "receptions")
+# Tables used through raw SQL (``ratelimit``, upload mint counting) that deliberately have no ORM
+# model, so a migrated database holds them and the models do not.
+RAW_SQL_TABLES = frozenset({"rate_counters", "upload_mints"})
+PARTITION_CHILD = re.compile(r"^(" + "|".join(PARTITIONED_PARENTS) + r")_y\d{4}m\d{2}$")
+
+
+def _is_modelled(obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any) -> bool:
+    """Keep only what the ORM models are supposed to describe.
+
+    Two things are dropped, and only on the reflected (database) side. The monthly partition
+    children of the partitioned tables, and the indexes Postgres propagates onto them: they are
+    created at runtime by ``telemetry.partitions.ensure_months``, so they exist in a migrated
+    database and in no model. And the ``RAW_SQL_TABLES`` with their indexes: no model by design.
+    RLS policies, functions and triggers need no filter here: ``compare_metadata`` does not
+    reflect them.
+    """
+    table = name if type_ == "table" else getattr(getattr(obj, "table", None), "name", None)
+    if not reflected or table is None:
+        return True
+    return table not in RAW_SQL_TABLES and not PARTITION_CHILD.match(table)
+
+
+def _drift(url: str) -> list[Any]:
+    async def run() -> list[Any]:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.connect() as conn:
+
+                def compare(sync_conn: Any) -> list[Any]:
+                    context = MigrationContext.configure(
+                        sync_conn, opts={"include_object": _is_modelled}
+                    )
+                    return list(compare_metadata(context, Base.metadata))
+
+                return await conn.run_sync(compare)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def test_models_match_migrations(alembic_cfg_fresh_db: tuple[Config, str]) -> None:
+    """Upgrading a fresh database to head leaves nothing for autogenerate to add or remove."""
+    cfg, url = alembic_cfg_fresh_db
+    command.upgrade(cfg, "head")
+    assert _drift(url) == []
+
+
+def test_every_migration_states_deploy_order() -> None:
+    directory = Path(ScriptDirectory.from_config(alembic_config("postgresql://unused")).dir)
+    lines = {"Deploy: expand (migrate before code).", "Deploy: contract (code before migrate)."}
+    files = sorted((directory / "versions").glob("*.py"))
+    assert files
+    for path in files:
+        docstring = ast.get_docstring(ast.parse(path.read_text())) or ""
+        assert lines & set(docstring.splitlines()), f"{path.name} states no deploy order"

@@ -6,6 +6,8 @@ ones are written.
 
 Revision ID: 0023
 Revises: 0022
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

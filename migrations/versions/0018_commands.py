@@ -5,6 +5,8 @@ the schedules table.
 
 Revision ID: 0018
 Revises: 0017
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

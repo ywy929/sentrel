@@ -6,6 +6,8 @@ device's site when the event arrived, kept for the filter.
 
 Revision ID: 0021
 Revises: 0020
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

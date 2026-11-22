@@ -7,12 +7,22 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same ref makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Jobs run in parallel. To add one: give it a timeout-minutes, pin every action to a full SHA
+# with its version in a comment (tests/test_ci_config.py enforces both).
 jobs:
-  check:
+  python:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -21,3 +31,38 @@ jobs:
       - run: uv run pytest -W error -q -p no:cacheprovider -m "not e2e"
       # The broker end-to-end tests start EMQX; they run in their own process to bound memory.
       - run: uv run pytest -W error -q -p no:cacheprovider -m e2e
+
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui run check
+
+  # Runtime advisories fail the job; dev-only ones stay visible without blocking.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Python runtime dependencies
+        run: uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/runtime.txt" && uvx pip-audit --no-deps --disable-pip -r "$RUNNER_TEMP/runtime.txt"
+      - name: UI runtime dependencies
+        run: npm --prefix ui ci && npm --prefix ui audit --omit=dev --audit-level=high
+      - name: UI dependencies including dev (advisory)
+        continue-on-error: true
+        run: npm --prefix ui audit

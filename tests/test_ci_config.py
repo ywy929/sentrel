@@ -1,0 +1,92 @@
+"""The CI workflow keeps its rules as jobs are added: bounded, pinned, cancelling, strict."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+REQUIRED_JOBS = {"python", "ui", "audit"}
+PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s|$)")
+
+
+@pytest.fixture(scope="module")
+def workflow() -> dict[str, Any]:
+    loaded = yaml.safe_load(WORKFLOW.read_text())
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(job.get("steps", []))
+
+
+def test_required_jobs_exist(workflow: dict[str, Any]) -> None:
+    assert REQUIRED_JOBS <= set(workflow["jobs"])
+
+
+def test_every_job_is_bounded(workflow: dict[str, Any]) -> None:
+    for name, job in workflow["jobs"].items():
+        assert isinstance(job.get("timeout-minutes"), int), name
+
+
+def test_superseded_runs_are_cancelled(workflow: dict[str, Any]) -> None:
+    concurrency = workflow["concurrency"]
+    assert concurrency["cancel-in-progress"] is True
+    assert "github.ref" in concurrency["group"]
+
+
+def test_least_privilege_token(workflow: dict[str, Any]) -> None:
+    assert workflow["permissions"] == {"contents": "read"}
+
+
+def test_every_action_is_pinned_to_a_sha(workflow: dict[str, Any]) -> None:
+    uses = [
+        (name, str(step["uses"]))
+        for name, job in workflow["jobs"].items()
+        for step in _steps(job)
+        if "uses" in step
+    ]
+    assert uses
+    for name, ref in uses:
+        assert PINNED.match(ref), f"{name}: {ref} is not pinned to a 40-hex SHA"
+    for line in WORKFLOW.read_text().splitlines():
+        if "uses:" in line:
+            assert "#" in line, f"version comment missing: {line.strip()}"
+
+
+def test_python_job_runs_both_test_passes_strictly(workflow: dict[str, Any]) -> None:
+    runs = [str(s["run"]) for s in _steps(workflow["jobs"]["python"]) if "run" in s]
+    pytests = [r for r in runs if "pytest" in r]
+    assert any("-m e2e" in r for r in pytests)
+    assert any('-m "not e2e"' in r for r in pytests)
+    assert len(pytests) == 2
+    assert all("-W error" in r for r in pytests)
+
+
+def test_ui_job_checks_the_ui(workflow: dict[str, Any]) -> None:
+    runs = " ".join(str(s["run"]) for s in _steps(workflow["jobs"]["ui"]) if "run" in s)
+    assert "npm --prefix ui ci" in runs and "npm --prefix ui run check" in runs
+
+
+def test_audit_job_fails_on_runtime_advisories_only(workflow: dict[str, Any]) -> None:
+    steps = _steps(workflow["jobs"]["audit"])
+    blocking = " ".join(
+        str(s["run"]) for s in steps if "run" in s and not s.get("continue-on-error")
+    )
+    assert "pip-audit" in blocking and "--no-dev" in blocking
+    assert "--omit=dev --audit-level=high" in blocking
+    advisory = [s for s in steps if s.get("continue-on-error") is True]
+    assert advisory and all("npm" in str(s["run"]) for s in advisory)
+
+
+def test_dependabot_covers_every_ecosystem() -> None:
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    updates = {u["package-ecosystem"]: u for u in config["updates"]}
+    assert set(updates) == {"uv", "npm", "docker", "github-actions"}
+    assert updates["npm"]["directory"] == "/ui"
+    for update in updates.values():
+        assert update["schedule"]["interval"] == "weekly"

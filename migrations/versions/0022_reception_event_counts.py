@@ -5,6 +5,8 @@ of them. The columns are added to the partitioned parent, which adds them to eve
 
 Revision ID: 0022
 Revises: 0021
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

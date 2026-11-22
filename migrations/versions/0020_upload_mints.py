@@ -5,6 +5,8 @@ holds across API instances. Rows older than an hour are deleted as new ones are 
 
 Revision ID: 0020
 Revises: 0019
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

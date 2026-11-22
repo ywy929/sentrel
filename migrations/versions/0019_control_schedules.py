@@ -5,6 +5,8 @@ one zone. Commands issued by a schedule now reference it.
 
 Revision ID: 0019
 Revises: 0018
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

@@ -2,6 +2,8 @@
 
 Revision ID: 0003
 Revises: 0002
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa

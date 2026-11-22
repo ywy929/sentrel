@@ -4,6 +4,8 @@ Stored in the API's camelCase shape, like ``alarm_rules``.
 
 Revision ID: 0017
 Revises: 0016
+
+Deploy: expand (migrate before code).
 """
 
 import sqlalchemy as sa
