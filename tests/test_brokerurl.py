@@ -78,6 +78,13 @@ def test_unknown_scheme_is_refused_with_a_sentence(url: str) -> None:
         client_kwargs(url)
 
 
+@pytest.mark.parametrize("url", ["wss://gw-1:hunter2@edge.example.com", "mqtt://gw-1@broker"])
+def test_credentials_in_the_url_are_refused_without_echoing_them(url: str) -> None:
+    with pytest.raises(ValueError, match="credentials") as caught:
+        client_kwargs(url)
+    assert "hunter2" not in str(caught.value) and "gw-1" not in str(caught.value)
+
+
 class _Captured(Exception):
     pass
 

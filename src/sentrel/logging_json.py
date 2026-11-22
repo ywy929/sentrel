@@ -189,9 +189,9 @@ def configure_logging(settings: Settings) -> None:
     ``settings`` asks for. Safe to call again: the handler is reused and its formatter reset.
 
     The tree does not propagate, so a handler someone puts on the root logger never repeats
-    sentrel's lines in another shape. uvicorn's loggers get the same handler in place of their
-    own, so its startup lines and errors take the same format; call this after uvicorn has
-    configured its logging (the API's factory runs after) or run uvicorn with
+    sentrel's lines in another shape. uvicorn's loggers and aiomqtt's ``mqtt`` logger get the
+    same handler in place of their own, so their lines take the same format. Call this after
+    uvicorn has configured its logging (the API's factory runs after), or run uvicorn with
     ``log_config=None``.
     """
     log = logging.getLogger("sentrel")
@@ -216,3 +216,8 @@ def configure_logging(settings: Settings) -> None:
     access = logging.getLogger("uvicorn.access")
     if access.handlers:
         access.handlers = [handler]
+    # aiomqtt logs to "mqtt" and sets no handler: its warnings would reach stderr as bare
+    # text. Its level is left alone (WARNING through the root), so paho's debug lines stay off.
+    mqtt = logging.getLogger("mqtt")
+    mqtt.handlers = [handler]
+    mqtt.propagate = False

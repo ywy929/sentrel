@@ -11,8 +11,10 @@ the public hostnames through that tunnel. The overlay:
   password and an empty MCP origin list, and logs JSON;
 - reads every secret from a git-ignored `.env.public` and refuses to start without one;
 - publishes no host port: the tunnel is the only door;
-- runs as its own compose project (`sentrel-public`), so it never reuses a local demo's
-  database.
+- runs as its own compose project (`sentrel-public`) with its own image tag (`sentrel:public`),
+  so it never reuses a local demo's database or serves a demo build from another branch.
+
+It needs Docker Compose 2.24 or newer: the overlay clears ports with `!reset`.
 
 ## Architecture
 
@@ -22,10 +24,10 @@ Internet ── HTTPS / WSS ──> Cloudflare edge (TLS, DNS, 404 for unlisted 
                                   ▼
   ┌──────────── compose network sentrel-public_default (10.217.40.0/24) ─────────────┐
   │ cloudflared (10.217.40.10)                                                         │
-  │   sentrel.<domain>  ^/(api/|app|mcp|healthz|readyz) ──> api:8000                  │
-  │   mqtt.<domain>     (WebSocket upgrade)              ──> broker:8083 (/mqtt)       │
+  │   sentrel.<domain>  ^/(api/.*|app(/.*)?|mcp|healthz|readyz)$ ──> api:8000          │
+  │   mqtt.<domain>     (WebSocket upgrade)                     ──> broker:8083 (/mqtt) │
   │                                                                                    │
-  │ api ── db (Postgres)      broker (EMQX: 1883 inside, 8083 WebSockets)             │
+  │ api ── db (Postgres)      broker (EMQX: 1883, 8083 WebSockets; dashboard loopback) │
   │ forwarder, scheduler, simulator, fakevendor-* (http://api:8000, mqtt://broker:1883)│
   └────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -34,7 +36,8 @@ Internet ── HTTPS / WSS ──> Cloudflare edge (TLS, DNS, 404 for unlisted 
 As a second line, the API answers 404 to any `/internal/*` request that carries
 `Cf-Connecting-Ip`, the header Cloudflare adds to everything it forwards. EMQX, the forwarder
 and the scheduler call `/internal/*` inside the compose network, without that header. uvicorn
-trusts `X-Forwarded-*` only from cloudflared's fixed address.
+trusts `X-Forwarded-*` only from cloudflared's fixed address. EMQX's dashboard listens on its
+container's loopback only, so no route, even a mistyped one, can reach it.
 
 **Tunnel mode.** The tunnel is *remote-managed*: it runs from a token, and its ingress rules
 live in the Cloudflare dashboard. cloudflared does not expand environment variables in a local
@@ -47,6 +50,12 @@ Every command below runs from the repository root. To shorten them, define:
 ```sh
 public() { docker compose --env-file .env.public -f compose.yaml -f compose.public.yaml --profile demo "$@"; }
 ```
+
+Run them from a shell with no `SENTREL_*` or `CLOUDFLARE_*` variable exported: Compose takes
+a shell variable over the same name in `--env-file`. `env | grep -E '^(SENTREL|CLOUDFLARE)_'`
+should print nothing. A weak secret from the shell still fails closed (the settings refuse
+it). The broker's authentication URL is pinned in the overlay for the same reason: the local
+broker lane exports `SENTREL_BROKER_AUTH_URL`.
 
 ## Steps
 
@@ -63,8 +72,9 @@ does not take its ingress from the dashboard, so make this one in the dashboard.
 In the tunnel's **Public Hostname** tab, add these in this order. The dashboard creates their
 DNS records.
 
-1. Hostname `sentrel.<domain>`, path `^/(api/|app|mcp|healthz|readyz)`, service HTTP,
-   URL `api:8000`.
+1. Hostname `sentrel.<domain>`, path `^/(api/.*|app(/.*)?|mcp|healthz|readyz)$`, service
+   HTTP, URL `api:8000`. Enter the path exactly: it is anchored at both ends, so a route that
+   only shares a prefix (`/apple`, `/mcpx`) is never published.
 2. Hostname `mqtt.<domain>`, no path, service HTTP, URL `broker:8083`.
 
 Anything unmatched, including `/internal/*` on `sentrel.<domain>`, falls through to the
@@ -89,10 +99,12 @@ umask 077
 } > .env.public
 ```
 
-Then copy the tunnel token from step 1 to the clipboard and append it without echoing it:
+Then copy the tunnel token from step 1 to the clipboard, append it without echoing it, and
+clear the clipboard:
 
 ```sh
 printf 'CLOUDFLARE_TUNNEL_TOKEN=%s\n' "$(pbpaste)" >> .env.public
+pbcopy < /dev/null
 ```
 
 `.env.public.example` lists every key. To turn the assistant on, append
@@ -116,13 +128,28 @@ setting (`public logs <service>`). The seed doesn't print the demo service keys 
 
 ### 5. Verify (you run this)
 
+Check the ingress from outside, then the host:
+
 ```sh
-curl -fsS https://sentrel.<domain>/healthz                                   # {"status":"ok"}
-curl -s -o /dev/null -w '%{http_code}\n' https://sentrel.<domain>/internal/broker/authenticate         # 404
-curl -s -o /dev/null -w '%{http_code}\n' --path-as-is https://sentrel.<domain>/app/../internal/broker/authenticate  # 404
-public ps --format '{{.Service}} {{.Ports}}'                                  # no 0.0.0.0:… anywhere
-public logs api | tail -3                                                     # one JSON object per line
+scripts/verify_public.sh https://sentrel.<domain> https://mqtt.<domain>   # ends "All checks passed."
+public ps --format '{{.Service}} {{.Ports}}'                               # no 0.0.0.0:… anywhere
+public logs api | tail -3                                                  # one JSON object per line
 ```
+
+A status code alone proves nothing here: the API also answers `/internal/*` with 404 (its
+backstop), so a hostname entered without its path would still "pass" a plain `curl`. The
+script tells the two apart. Everything the API answers carries `x-request-id`, and its 404 is a
+JSON envelope; Cloudflare's catch-all 404 has neither.
+
+- `/healthz` must reach the API, and `/api/v1/no-such-route` must be the API's own 404 (the
+  control).
+- `/internal/...` (GET and POST), `/blobs/x`, `/`, `/apple`, `/mcpx`, `/mcp/x` and `/healthzz`
+  must get the edge's 404.
+- `/app/../internal/...`, sent as is, must be a 404.
+- The MQTT host's `/` and `/api/v5/status` must not answer like EMQX's dashboard.
+
+Any failure names the path. Compare the dashboard's routes with
+`deploy/cloudflared/ingress.yml`.
 
 Open `https://sentrel.<domain>/app` and sign in as `admin@northwind-cold.example` with the seed
 password: the sites should show live readings within a minute.
@@ -194,12 +221,21 @@ for two minutes on its first connection.
 - **The assistant** uses the model's free tier if you give it a free key. Google may use those
   prompts, which is fine for this synthetic demo data and wrong for anything real.
 - **No tracing.** There are logs only: one JSON object per line, `public logs <service>`.
-- **Blobs.** One host keeps uploads on the API container's disk (`blob_store=local`, not on a
-  volume). The tunnel doesn't publish `/blobs/*`, so uploads and snapshot downloads aren't
-  available from outside. The demo seeds no camera key, so it makes none.
-- **Internal passwords.** Postgres's roles and EMQX's node cookie and dashboard keep
-  compose.yaml's development values. They are reachable only inside the compose network: no
-  port is published, and the tunnel routes to `api:8000` and `broker:8083` only.
+- **Blobs: public snapshots are off.** The settings allow `blob_store=local` in env `public`,
+  so the API starts without a bucket, but:
+  - the tunnel doesn't publish `/blobs/*`;
+  - the signed URLs the API mints point at its in-network address (`http://api:8000/blobs/...`),
+    so an upload started from outside gets URLs nobody outside can use;
+  - the files would sit on the API container's disk, not on a volume.
+
+  The seed does create the `demo-camera` service key (`blobs:write`), but the compose simulator
+  runs without a service key, so it uploads nothing. Turning snapshots on later needs three
+  things: a named volume for the API at `/app/var/blobs`, an anchored `^/blobs/` ingress rule,
+  and a public base URL for the signed URLs, separate from the in-network `api_url`.
+- **Internal passwords.** Postgres's roles, EMQX's node cookie and its dashboard login keep
+  compose.yaml's and the image's development values. No port is published, and the tunnel
+  routes to `api:8000` and `broker:8083` only. The dashboard listens on loopback inside its
+  container, so even another container can't reach it.
 - **The subnet.** The network is fixed at `10.217.40.0/24` so cloudflared's address is known.
   If it clashes with a network on this host, change the subnet, cloudflared's `ipv4_address`
   and `SENTREL_FORWARDED_ALLOW_IPS` together in `compose.public.yaml`.

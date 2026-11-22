@@ -17,6 +17,9 @@
 # password, which a re-seed leaves alone) is never the public one.
 name: sentrel-public
 
+# Every sentrel service runs sentrel:public (migrate builds it), never the local demo's
+# sentrel:local, so a demo build from another branch is never what the public deploy serves.
+
 x-public-env: &public-env
   SENTREL_ENV: public
   SENTREL_JWT_SECRET: "${SENTREL_JWT_SECRET:?set SENTREL_JWT_SECRET in .env.public}"
@@ -41,19 +44,26 @@ services:
     ports: !reset []
     restart: unless-stopped
     environment:
+      # Pinned: compose.yaml reads SENTREL_BROKER_AUTH_URL, which a shell export would set.
+      EMQX_AUTHENTICATION__1__URL: http://api:8000/internal/broker/authenticate
+      # Loopback only: no container, and so no ingress slip, can reach the dashboard.
+      EMQX_DASHBOARD__LISTENERS__HTTP__BIND: "127.0.0.1:18083"
       EMQX_AUTHENTICATION__1__HEADERS: >-
         {"content-type" = "application/json",
         "authorization" = "Bearer ${SENTREL_BROKER_AUTH_SECRET:?set SENTREL_BROKER_AUTH_SECRET in .env.public}"}
 
   migrate:
+    image: sentrel:public
     environment: *public-env
 
   seed:
+    image: sentrel:public
     environment:
       <<: [*public-env, *public-vendor-secrets]
       SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:?set SENTREL_SEED_PASSWORD in .env.public}"
 
   api:
+    image: sentrel:public
     ports: !reset []
     restart: unless-stopped
     environment:
@@ -64,23 +74,28 @@ services:
       SENTREL_GEMINI_API_KEY: "${SENTREL_GEMINI_API_KEY:-}"
 
   forwarder:
+    image: sentrel:public
     restart: unless-stopped
     environment: *public-env
 
   scheduler:
+    image: sentrel:public
     restart: unless-stopped
     environment: *public-env
 
   simulator:
+    image: sentrel:public
     restart: unless-stopped
     environment: *public-env
 
   fakevendor-polarbase:
+    image: sentrel:public
     ports: !reset []
     restart: unless-stopped
     environment: *public-env
 
   fakevendor-chillnet:
+    image: sentrel:public
     ports: !reset []
     restart: unless-stopped
     environment: *public-env

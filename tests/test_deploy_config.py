@@ -102,9 +102,22 @@ def test_ingress_publishes_only_the_public_paths_of_the_api() -> None:
     ui, _ = _hosts()
     api_rules = [r for r in _rules() if r["service"] == "http://api:8000"]
     assert api_rules == [
-        {"hostname": ui, "path": "^/(api/|app|mcp|healthz|readyz)", "service": "http://api:8000"}
+        {
+            "hostname": ui,
+            "path": "^/(api/.*|app(/.*)?|mcp|healthz|readyz)$",
+            "service": "http://api:8000",
+        }
     ]
-    for path in ("/api/v1/sites", "/app", "/app/", "/mcp", "/healthz", "/readyz"):
+    for path in (
+        "/api/v1/sites",
+        "/api/",
+        "/app",
+        "/app/",
+        "/app/assets/index.js",
+        "/mcp",
+        "/healthz",
+        "/readyz",
+    ):
         assert _route(ui, path) == "http://api:8000", path
 
 
@@ -119,6 +132,14 @@ def test_ingress_publishes_only_the_public_paths_of_the_api() -> None:
         "/",
         "/api",
         "/x/api/v1/sites",
+        # The regex is anchored: a route that only shares a prefix is not published.
+        "/apple",
+        "/appadmin",
+        "/api-internal",
+        "/mcpx",
+        "/mcp/x",
+        "/healthzz",
+        "/readyz/x",
     ],
 )
 def test_ingress_never_routes_internal_or_unlisted_paths(path: str) -> None:
@@ -150,10 +171,15 @@ def _compose_available() -> bool:
     return probe.returncode == 0
 
 
-needs_compose = pytest.mark.skipif(not _compose_available(), reason="docker compose is missing")
+# In CI these must run: a runner without compose fails them instead of skipping the guard.
+needs_compose = pytest.mark.skipif(
+    not os.environ.get("CI") and not _compose_available(), reason="docker compose is missing"
+)
 
 
-def _render(tmp_path: Path, values: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _render(
+    tmp_path: Path, values: dict[str, str], shell: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     env_file = tmp_path / ".env.public"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in values.items()), "utf-8")
     # Nothing from the shell running the tests: only the dummy file feeds interpolation.
@@ -161,7 +187,7 @@ def _render(tmp_path: Path, values: dict[str, str]) -> subprocess.CompletedProce
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("SENTREL_", "COMPOSE_", "CLOUDFLARE_"))
-    }
+    } | (shell or {})
     args = ["docker", "compose", "--project-directory", str(ROOT), "--env-file", str(env_file)]
     args += ["-f", str(ROOT / "compose.yaml"), "-f", str(OVERLAY), "--profile", "demo"]
     return subprocess.run(
@@ -269,6 +295,34 @@ def test_broker_presents_the_real_auth_secret(public: dict[str, Any]) -> None:
     assert f"Bearer {DUMMY['SENTREL_BROKER_AUTH_SECRET']}" in headers
     url = public["services"]["broker"]["environment"]["EMQX_AUTHENTICATION__1__URL"]
     assert url == "http://api:8000/internal/broker/authenticate"
+
+
+@needs_compose
+def test_a_shell_export_cannot_move_the_broker_auth(tmp_path: Path) -> None:
+    """compose.yaml reads SENTREL_BROKER_AUTH_URL (the host lane exports it); the overlay
+    pins the in-network API, so a stray export never points EMQX's auth elsewhere."""
+    stray = {
+        "SENTREL_BROKER_AUTH_URL": "http://host.docker.internal:8000/internal/broker/authenticate"
+    }
+    out = _render(tmp_path, DUMMY, shell=stray)
+    assert out.returncode == 0, out.stderr
+    broker = json.loads(out.stdout)["services"]["broker"]["environment"]
+    assert broker["EMQX_AUTHENTICATION__1__URL"] == "http://api:8000/internal/broker/authenticate"
+
+
+@needs_compose
+def test_emqx_dashboard_listens_on_loopback_only(public: dict[str, Any]) -> None:
+    env = public["services"]["broker"]["environment"]
+    assert env["EMQX_DASHBOARD__LISTENERS__HTTP__BIND"] == "127.0.0.1:18083"
+
+
+@needs_compose
+def test_public_services_run_their_own_image_tag(public: dict[str, Any]) -> None:
+    # Not the local demo's sentrel:local, so a demo build from another branch is never served.
+    for name in SENTREL:
+        assert public["services"][name]["image"] == "sentrel:public", name
+    builders = {n for n, service in public["services"].items() if "build" in service}
+    assert builders == {"migrate"}
 
 
 @needs_compose

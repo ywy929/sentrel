@@ -3,11 +3,12 @@
 # these rules are entered in the Cloudflare dashboard, as docs/deploy.md describes, with
 # example.com replaced by your domain. tests/test_deploy_config.py checks this copy.
 #
-# Rules match in order; a path is a regular expression. Only the API's public paths and EMQX's
+# Rules match in order; a path is a regular expression, anchored at both ends so a route that
+# only shares a prefix (/apple, /mcpx) is never published. Only the API's public paths and EMQX's
 # WebSocket listener are published: /internal/* and every other path get Cloudflare's 404.
 ingress:
   - hostname: sentrel.example.com
-    path: ^/(api/|app|mcp|healthz|readyz)
+    path: "^/(api/.*|app(/.*)?|mcp|healthz|readyz)$"
     service: http://api:8000
   - hostname: mqtt.example.com
     service: http://broker:8083

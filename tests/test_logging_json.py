@@ -420,3 +420,18 @@ def test_fakevendor_leaves_logging_to_configure_logging(
     result = TyperRunner().invoke(cli.app, args)
     assert result.exit_code == 0, result.output
     assert "log_config" in served and served["log_config"] is None
+
+
+def test_mqtt_client_lines_go_through_the_sentrel_handler(
+    capsys: pytest.CaptureFixture[str], restore_logging: None
+) -> None:
+    """aiomqtt logs to "mqtt" (no handler of its own): without this its warnings reach stderr
+    as bare text through Python's last-resort handler, one non-JSON line in a public log."""
+    configure_logging(Settings(_env_file=None, log_format="json"))
+    mqtt = logging.getLogger("mqtt")
+    mqtt.warning("Could not gracefully disconnect: %d. Forcing disconnection.", 4)
+    mqtt.debug("paho chatter stays below the threshold")
+    [line] = capsys.readouterr().err.strip().splitlines()
+    parsed = json.loads(line)
+    assert (parsed["logger"], parsed["severity"]) == ("mqtt", "WARNING")
+    assert parsed["message"] == "Could not gracefully disconnect: 4. Forcing disconnection."

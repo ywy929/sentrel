@@ -2,7 +2,8 @@
 
 ``mqtt://`` and ``mqtts://`` speak MQTT over TCP; ``ws://`` and ``wss://`` over WebSockets,
 with the URL path as the WebSocket path (default ``/mqtt``, EMQX's). The ``s`` schemes use TLS
-with the system's trust store and hostname checking. Inside compose the processes use plain
+with the system's trust store and hostname checking. A URL carrying ``user:password@`` is
+refused: credentials come from each process's settings. Inside compose the processes use plain
 ``mqtt://broker:1883``; WebSockets are for devices outside the host.
 """
 
@@ -36,6 +37,12 @@ def client_kwargs(url: str) -> ClientKwargs:
         # The scheme only: a URL can carry credentials.
         raise ValueError(
             f"The broker URL must start with mqtt://, mqtts://, ws:// or wss://, not {scheme!r}"
+        )
+    if parts.username is not None or parts.password is not None:
+        # Never echoed: the point is that they should not be here at all.
+        raise ValueError(
+            "The broker URL must not carry credentials (user:password@); each process takes "
+            "its broker username and password from its own settings"
         )
     transport, default_port, tls = _SCHEMES[scheme]
     path = None
