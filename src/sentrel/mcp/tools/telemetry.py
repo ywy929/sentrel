@@ -7,13 +7,13 @@ from uuid import UUID
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.clock import server_now
 from sentrel.identity.principal import Principal
 from sentrel.mcp.results import (
     ToolError,
     ToolResult,
     clip_block,
     clip_line,
-    server_now,
     stamp,
 )
 from sentrel.mcp.tools import ToolOut, ToolSpec, describe

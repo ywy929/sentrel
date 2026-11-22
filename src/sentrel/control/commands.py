@@ -36,11 +36,11 @@ from sentrel.control.dispatch import (
     Senders,
     SendTarget,
 )
-from sentrel.control.models import Command
+from sentrel.control.models import Command, CommandStatus
 from sentrel.control.spec import CommandInvalid, Commands, validate_command
 from sentrel.control.write_lock import site_is_locked
 from sentrel.db.session import tenant_session
-from sentrel.devices.models import Gateway
+from sentrel.devices.models import Gateway, Transport
 from sentrel.devices.routes_devices import load_device
 from sentrel.errors import Conflict, NotFound, body_error
 from sentrel.hierarchy.models import Zone
@@ -96,8 +96,8 @@ class CommandRecord:
     site_id: UUID
     name: str
     params: dict[str, Any]
-    transport: str
-    status: str
+    transport: Transport
+    status: CommandStatus
     retryable: bool | None
     error: dict[str, Any] | None
     vendor_ref: str | None

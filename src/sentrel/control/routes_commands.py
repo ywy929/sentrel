@@ -1,7 +1,7 @@
 """Device commands: issue one, list them, read one."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -9,7 +9,8 @@ from pydantic import Field
 from sqlalchemy import select
 
 from sentrel.control.commands import CommandRecord, PrincipalIssuer, UserIssuer, issue_command
-from sentrel.control.models import Command
+from sentrel.control.models import Command, CommandStatus
+from sentrel.devices.models import Transport
 from sentrel.errors import NotFound
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -20,8 +21,6 @@ router = APIRouter(tags=["control"])
 
 WriteCommands = Annotated[Principal, Depends(require("commands:write"))]
 ReadHierarchy = Annotated[Principal, Depends(require("hierarchy:read"))]
-
-Status = Literal["pending", "dispatched", "rejected"]
 
 
 class CommandCreate(CamelModel):
@@ -35,8 +34,8 @@ class CommandOut(CamelModel):
     site_id: UUID
     name: str
     params: dict[str, Any]
-    transport: str
-    status: str
+    transport: Transport
+    status: CommandStatus
     retryable: bool | None
     error: dict[str, Any] | None
     vendor_ref: str | None
@@ -106,7 +105,7 @@ async def list_commands(
     params: PageQuery,
     device_id: Annotated[UUID | None, Query(alias="deviceId")] = None,
     site_id: Annotated[UUID | None, Query(alias="siteId")] = None,
-    status_: Annotated[Status | None, Query(alias="status")] = None,
+    status_: Annotated[CommandStatus | None, Query(alias="status")] = None,
 ) -> Page[CommandOut]:
     stmt = select(Command).where(Command.tenant_id == principal.tenant_id)
     if device_id is not None:

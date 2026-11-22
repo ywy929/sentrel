@@ -5,7 +5,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from sentrel.alarms.models import KINDS, SEVERITIES, STATUSES
 from sentrel.cli import app as cli
+from sentrel.control.models import COMMAND_STATUSES, COMMAND_TRANSPORTS
 from sentrel.main import create_app
 
 SNAPSHOT = Path(__file__).resolve().parent.parent / "ui" / "openapi.json"
@@ -25,3 +27,15 @@ def test_openapi_command_prints_the_snapshot_serialisation() -> None:
     result = CliRunner().invoke(cli, ["openapi"])
     assert result.exit_code == 0
     assert result.output == _serialised()
+
+
+def test_vocabulary_response_fields_are_enums() -> None:
+    schemas = create_app().openapi()["components"]["schemas"]
+    for model, field, values in (
+        ("AlarmOut", "kind", KINDS),
+        ("AlarmOut", "severity", SEVERITIES),
+        ("AlarmOut", "status", STATUSES),
+        ("CommandOut", "transport", COMMAND_TRANSPORTS),
+        ("CommandOut", "status", COMMAND_STATUSES),
+    ):
+        assert schemas[model]["properties"][field].get("enum") == list(values), (model, field)

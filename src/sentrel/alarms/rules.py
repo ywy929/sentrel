@@ -13,10 +13,10 @@ from typing import Annotated, Literal, cast
 
 from pydantic import Field
 
+from sentrel.alarms.models import Severity
 from sentrel.catalogue.spec import ChannelSpec
 from sentrel.schemas import CamelModel, StorableText
 
-Severity = Literal["critical", "major", "minor", "warning"]
 Operator = Literal["<", "<=", ">", ">=", "=="]
 
 RULE_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"

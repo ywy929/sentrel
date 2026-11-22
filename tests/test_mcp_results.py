@@ -8,6 +8,7 @@ import pytest
 from mcp.types import TextContent
 from pydantic import BaseModel
 
+from sentrel.clock import server_now
 from sentrel.mcp import cursors
 from sentrel.mcp.results import (
     ToolError,
@@ -15,7 +16,6 @@ from sentrel.mcp.results import (
     clip_block,
     clip_line,
     render,
-    server_now,
 )
 
 

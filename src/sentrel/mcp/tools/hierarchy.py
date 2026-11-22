@@ -5,11 +5,13 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import Field
-from sqlalchemy import ColumnElement, Select, and_, func, or_, select, tuple_
+from sqlalchemy import Select, and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.alarms.models import Alarm
+from sentrel.alarms import reads
+from sentrel.alarms.models import OPEN_STATUSES, UNCLEARED_STATUSES
 from sentrel.catalogue.models import DeviceType
+from sentrel.clock import server_now
 from sentrel.devices.liveness import Liveness, device_liveness
 from sentrel.devices.models import Channel, Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
@@ -21,7 +23,6 @@ from sentrel.mcp.results import (
     and_more,
     clip_block,
     clip_line,
-    server_now,
     stamp,
 )
 from sentrel.mcp.tools import DEFAULT_LIMIT, MAX_LIMIT, ListOut, ToolOut, ToolSpec, describe
@@ -222,19 +223,15 @@ class GetDeviceOut(ToolOut):
     readings: list[ReadingItem] | None
 
 
-async def _alarm_counts(db: AsyncSession, target: ColumnElement[bool]) -> tuple[int, int]:
-    """(open, shelved) alarms on a target, as list_alarms counts them: open is active plus
-    acknowledged; shelved and cleared ones are not open."""
-    by_status = dict(
-        (
-            await db.execute(
-                select(Alarm.status, func.count()).where(target).group_by(Alarm.status)
-            )
-        ).all()
+async def _alarm_counts(
+    db: AsyncSession, *, site_id: UUID | None = None, device_id: UUID | None = None
+) -> tuple[int, int]:
+    """(open, shelved) alarms in a site or on a device, counted by the read list_alarms, the
+    alarm summary and the site status route share."""
+    by_status = await reads.count_by_status(
+        db, reads.Filters(statuses=UNCLEARED_STATUSES, site_id=site_id, device_id=device_id)
     )
-    return by_status.get("active", 0) + by_status.get("acknowledged", 0), by_status.get(
-        "shelved", 0
-    )
+    return sum(by_status.get(s, 0) for s in OPEN_STATUSES), by_status.get("shelved", 0)
 
 
 def _device_rows() -> Select[Device, str, Zone, Site]:
@@ -337,21 +334,7 @@ async def site_overview(
 
     open_alarms = shelved_alarms = None
     if "alarms:read" in principal.scopes:
-        site_devices = (
-            select(Device.id)
-            .join(Zone, and_(Zone.tenant_id == Device.tenant_id, Zone.id == Device.zone_id))
-            .where(
-                Zone.site_id == site.id,
-                Zone.deleted_at.is_(None),
-                Device.deleted_at.is_(None),
-            )
-        )
-        site_gateways = select(Gateway.id).where(
-            Gateway.site_id == site.id, Gateway.deleted_at.is_(None)
-        )
-        open_alarms, shelved_alarms = await _alarm_counts(
-            db, or_(Alarm.device_id.in_(site_devices), Alarm.gateway_id.in_(site_gateways))
-        )
+        open_alarms, shelved_alarms = await _alarm_counts(db, site_id=site.id)
 
     data = SiteOverviewOut(
         server_now=now,
@@ -616,7 +599,7 @@ async def get_device(
         ]
     open_alarms = shelved_alarms = None
     if "alarms:read" in principal.scopes:
-        open_alarms, shelved_alarms = await _alarm_counts(db, Alarm.device_id == device.id)
+        open_alarms, shelved_alarms = await _alarm_counts(db, device_id=device.id)
 
     data = GetDeviceOut(
         server_now=now,

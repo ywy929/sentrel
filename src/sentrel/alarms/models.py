@@ -6,7 +6,7 @@ next raise for that rule inserts a new row. Cleared rows are the history.
 """
 
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 from uuid import UUID
 
 from sqlalchemy import (
@@ -23,14 +23,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base, IdMixin, TimestampMixin
 
-AlarmKind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
-AlarmStatus = Literal["active", "acknowledged", "shelved", "cleared"]
+# The alarm vocabulary. Every route, tool and check constraint takes its values from here.
+Kind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
+Status = Literal["active", "acknowledged", "shelved", "cleared"]
+Severity = Literal["critical", "major", "minor", "warning"]
 ClearReason = Literal["recovered", "manual", "rule_removed", "not_in_service", "target_deleted"]
 
-KINDS: Final = ("threshold", "silence", "gateway_silence", "feed_failure")
-STATUSES: Final = ("active", "acknowledged", "shelved", "cleared")
-CLEAR_REASONS: Final = ("recovered", "manual", "rule_removed", "not_in_service", "target_deleted")
-SEVERITIES: Final = ("critical", "major", "minor", "warning")
+KINDS: Final[tuple[Kind, ...]] = get_args(Kind)
+STATUSES: Final[tuple[Status, ...]] = get_args(Status)
+SEVERITIES: Final[tuple[Severity, ...]] = get_args(Severity)
+CLEAR_REASONS: Final[tuple[ClearReason, ...]] = get_args(ClearReason)
+
+# Open: raised and not shelved. Uncleared: open or shelved, what every surface counts.
+OPEN_STATUSES: Final[tuple[Status, ...]] = ("active", "acknowledged")
+UNCLEARED_STATUSES: Final[tuple[Status, ...]] = (*OPEN_STATUSES, "shelved")
 
 THRESHOLD_PREFIX: Final = "threshold:"
 
@@ -94,9 +100,9 @@ class Alarm(IdMixin, TimestampMixin, Base):
     device_id: Mapped[UUID | None] = mapped_column(default=None)
     gateway_id: Mapped[UUID | None] = mapped_column(default=None)
     rule_key: Mapped[str] = mapped_column(Text)
-    kind: Mapped[str] = mapped_column(Text)
-    severity: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(Text, default="active", server_default=text("'active'"))
+    kind: Mapped[Kind] = mapped_column(Text)
+    severity: Mapped[Severity] = mapped_column(Text)
+    status: Mapped[Status] = mapped_column(Text, default="active", server_default=text("'active'"))
     condition: Mapped[str | None] = mapped_column(Text, default=None)
     raised_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

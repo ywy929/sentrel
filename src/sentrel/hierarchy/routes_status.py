@@ -13,13 +13,14 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
 from sentrel.alarms import reads
+from sentrel.alarms.models import UNCLEARED_STATUSES
 from sentrel.catalogue.models import DeviceType
+from sentrel.clock import server_now
 from sentrel.devices.liveness import device_liveness
 from sentrel.devices.models import Device
 from sentrel.hierarchy.models import Zone
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
-from sentrel.mcp.results import server_now
 from sentrel.schemas import CamelModel
 
 router = APIRouter(prefix="/sites", tags=["sites"])
@@ -115,7 +116,7 @@ async def site_status(site_id: UUID, db: TenantDb) -> SiteStatus:
         for device, type_name, zone in rows
     ]
     alarm_rows = await reads.all_matching(
-        db, reads.Filters(statuses=("active", "acknowledged", "shelved"), site_id=site.id)
+        db, reads.Filters(statuses=UNCLEARED_STATUSES, site_id=site.id)
     )
     alarms = [
         AlarmStatus(

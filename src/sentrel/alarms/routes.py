@@ -25,7 +25,15 @@ from pydantic import AwareDatetime, Field
 from sqlalchemy import func, select
 
 from sentrel.alarms import reads, store
-from sentrel.alarms.models import SEVERITIES, Alarm
+from sentrel.alarms.models import (
+    OPEN_STATUSES,
+    SEVERITIES,
+    UNCLEARED_STATUSES,
+    Alarm,
+    Kind,
+    Severity,
+    Status,
+)
 from sentrel.cursors import decode_cursor, encode_cursor, invalid_cursor, utc_instant
 from sentrel.devices.models import Device
 from sentrel.errors import AppError, Conflict, NotFound, body_error
@@ -43,11 +51,6 @@ MAX_LIMIT = 200
 MAX_NOTE_LENGTH = 1000
 MAX_SHELVE = timedelta(days=7)
 
-Status = Literal["active", "acknowledged", "shelved", "cleared"]
-Severity = Literal["critical", "major", "minor", "warning"]
-Kind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
-DEFAULT_STATUSES: tuple[Status, ...] = ("active", "acknowledged")
-
 
 class AlarmTarget(CamelModel):
     type: Literal["device", "gateway"]
@@ -57,10 +60,10 @@ class AlarmTarget(CamelModel):
 
 class AlarmOut(CamelModel):
     id: UUID
-    kind: str
+    kind: Kind
     rule_key: str
-    severity: str
-    status: str
+    severity: Severity
+    status: Status
     condition: str | None
     last_value: Any
     target: AlarmTarget
@@ -193,7 +196,7 @@ async def list_alarms(
     cursor: Annotated[str | None, Query()] = None,
 ) -> Page[AlarmOut]:
     filters = reads.Filters(
-        statuses=status or DEFAULT_STATUSES,
+        statuses=status or OPEN_STATUSES,
         severities=severity,
         kind=kind,
         device_id=device_id,
@@ -227,14 +230,14 @@ async def alarm_summary(
     stmt = (
         select(Alarm.status, Alarm.severity, func.count())
         .select_from(reads.FROM)
-        .where(Alarm.status.in_(("active", "acknowledged", "shelved")))
+        .where(Alarm.status.in_(UNCLEARED_STATUSES))
         .group_by(Alarm.status, Alarm.severity)
     )
     if zone_id is not None:
         stmt = stmt.where(Device.zone_id == zone_id)
     if site_id is not None:
         stmt = stmt.where(reads.SITE_ID == site_id)
-    open_counts: dict[str, int] = {"active": 0, "acknowledged": 0}
+    open_counts: dict[str, int] = dict.fromkeys(OPEN_STATUSES, 0)
     by_severity: dict[str, int] = dict.fromkeys(SEVERITIES, 0)
     shelved = 0
     for row_status, row_severity, count in (await db.execute(stmt)).all():

@@ -983,8 +983,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /** Kind */
-            kind: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "threshold" | "silence" | "gateway_silence" | "feed_failure";
             /**
              * Lastevaluatedat
              * Format: date-time
@@ -1008,8 +1011,11 @@ export interface components {
              * Format: date-time
              */
             serverTime: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "critical" | "major" | "minor" | "warning";
             /** Shelvedby */
             shelvedBy: string | null;
             /** Shelveduntil */
@@ -1019,8 +1025,11 @@ export interface components {
              * Format: uuid
              */
             siteId: string;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "acknowledged" | "shelved" | "cleared";
             target: components["schemas"]["AlarmTarget"];
             /** Zoneid */
             zoneId: string | null;
@@ -1205,10 +1214,16 @@ export interface components {
              * Format: uuid
              */
             siteId: string;
-            /** Status */
-            status: string;
-            /** Transport */
-            transport: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "dispatched" | "rejected";
+            /**
+             * Transport
+             * @enum {string}
+             */
+            transport: "broker" | "vendor_api";
             /** Vendorref */
             vendorRef: string | null;
         };

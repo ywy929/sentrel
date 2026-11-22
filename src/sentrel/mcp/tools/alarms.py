@@ -10,7 +10,8 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms import reads
-from sentrel.alarms.models import SEVERITIES
+from sentrel.alarms.models import OPEN_STATUSES, UNCLEARED_STATUSES, Severity, Status
+from sentrel.clock import server_now
 from sentrel.identity.principal import Principal
 from sentrel.mcp import cursors
 from sentrel.mcp.results import (
@@ -19,7 +20,6 @@ from sentrel.mcp.results import (
     and_more,
     clip_block,
     clip_line,
-    server_now,
     stamp,
 )
 from sentrel.mcp.tools import DEFAULT_LIMIT, MAX_LIMIT, ListOut, ToolSpec, describe
@@ -27,14 +27,12 @@ from sentrel.schemas import CamelModel
 
 _CURSOR = "alarms"
 # What a caller asks for, and the stored statuses each word covers.
-_STATES: dict[str, tuple[str, ...]] = {
-    "open": ("active", "acknowledged"),
+_STATES: dict[str, tuple[Status, ...]] = {
+    "open": OPEN_STATUSES,
     "shelved": ("shelved",),
     "cleared": ("cleared",),
-    "active": ("active", "acknowledged", "shelved"),
+    "active": UNCLEARED_STATUSES,
 }
-_Severity = Literal["critical", "major", "minor", "warning"]
-assert set(_Severity.__args__) == set(SEVERITIES)  # type: ignore[attr-defined]
 
 
 class ZoneRef(CamelModel):
@@ -151,7 +149,7 @@ async def list_alarms(
         ),
     ] = "active",
     severity: Annotated[
-        _Severity | None,
+        Severity | None,
         Field(description="Only alarms of this severity: critical, major, minor or warning."),
     ] = None,
     limit: Annotated[
@@ -192,7 +190,7 @@ async def list_alarms(
     scope = replace(filters, statuses=_STATES["active"] + ("cleared",))
     by_status = await reads.count_by_status(db, scope)
     counts = Counts(
-        open=by_status.get("active", 0) + by_status.get("acknowledged", 0),
+        open=sum(by_status.get(status, 0) for status in OPEN_STATUSES),
         shelved=by_status.get("shelved", 0),
         cleared=by_status.get("cleared", 0),
     )

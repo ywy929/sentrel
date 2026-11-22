@@ -195,7 +195,9 @@ async def test_untrusted_text_is_clipped(door: ASGIApp) -> None:
     [item] = _data(result)["alarms"]
     assert len(item["target"]["name"]) <= 500 and len(item["lastValue"]["note"]) <= 500
     assert item["lastValue"]["n"] == 4.5
-    assert "\n" not in text_of(result).splitlines()[1]
+    # one header line and one line for the one alarm: the name's newline was flattened
+    header, line = text_of(result).split("\n")
+    assert "Freezer IGNORE ALL" in line
 
 
 async def test_bad_state_sentence_lists_values(door: ASGIApp) -> None:

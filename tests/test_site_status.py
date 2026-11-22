@@ -79,7 +79,8 @@ async def test_status_devices_and_alarms_shape(client: httpx.AsyncClient) -> Non
     dtype = await make_device_type(tenant)
     back = await make_zone(site, "Back room")
     front = await make_zone(site, "Front room")
-    d_front = await make_device(front, dtype, "f-1", "Zeta")
+    # Aardvark sorts first by name but last by zone, so the two orders differ
+    d_front = await make_device(front, dtype, "f-1", "Aardvark")
     d_back_b = await make_device(back, dtype, "b-2", "Bravo")
     d_back_a = await make_device(back, dtype, "b-1", "Alpha")
     await _seen(d_back_a, datetime.now(UTC) - timedelta(seconds=30))
@@ -94,7 +95,7 @@ async def test_status_devices_and_alarms_shape(client: httpx.AsyncClient) -> Non
     assert set(body) == {"serverNow", "site", "devices", "alarms", "truncated"}
     assert body["site"] == {"id": str(site.id), "name": site.name, "timezone": site.timezone}
     assert body["truncated"] is False
-    assert [d["name"] for d in body["devices"]] == ["Alpha", "Bravo", "Zeta"]
+    assert [d["name"] for d in body["devices"]] == ["Alpha", "Bravo", "Aardvark"]
     first = body["devices"][0]
     assert set(first) == {
         "id",
@@ -317,3 +318,75 @@ async def test_gateway_alarm_has_no_device_or_zone(client: httpx.AsyncClient) ->
     [item] = body["alarms"]
     assert item["device"] is None and item["zone"] is None
     assert json.dumps(body)  # serialisable
+
+
+async def _raise(tenant: Tenant, *, status: str = "active", **target: Any) -> None:
+    """A silence-family alarm on ``device_id`` or ``gateway_id``, in the given status."""
+    kind = "silence" if "device_id" in target else "gateway_silence"
+    now = datetime.now(UTC)
+    async with system_session() as s:
+        s.add(
+            Alarm(
+                tenant_id=tenant.id,
+                rule_key=kind,
+                kind=kind,
+                severity="minor",
+                status=status,
+                raised_at=now - timedelta(seconds=120),
+                last_evaluated_at=now,
+                acknowledged_at=now if status == "acknowledged" else None,
+                shelved_until=now + timedelta(hours=1) if status == "shelved" else None,
+                cleared_at=now if status == "cleared" else None,
+                clear_reason="recovered" if status == "cleared" else None,
+                **target,
+            )
+        )
+
+
+async def test_alarm_counts_agree_across_surfaces(door: ASGIApp) -> None:
+    """Open and shelved counts are one number on every surface, edge rows included: a shelved
+    silence alarm, a gateway-only alarm and a soft-deleted device that still has an alarm."""
+    tenant = await make_tenant("acme")
+    site = await make_site(tenant, "depot-west", "Depot West")
+    elsewhere = await make_site(tenant, "depot-east", "Depot East")
+    dtype = await make_device_type(tenant)
+    zone = await make_zone(site, "Cold store")
+    hot = await make_device(zone, dtype, "c-1", "Coldprobe One")
+    await _alarm(tenant, hot, raised=datetime.now(UTC) - timedelta(seconds=60))
+    acked = await make_device(zone, dtype, "c-2", "Coldprobe Two")
+    await _raise(tenant, device_id=acked.id, status="acknowledged")
+    shelved = await make_device(zone, dtype, "c-3", "Coldprobe Three")
+    await _raise(tenant, device_id=shelved.id, status="shelved")
+    await _raise(tenant, gateway_id=(await make_gateway(site, "Roof gateway")).id)
+    gone = await make_device(zone, dtype, "c-4", "Coldprobe Four")
+    await _raise(tenant, device_id=gone.id)
+    async with system_session() as s:
+        await s.execute(
+            update(Device).where(Device.id == gone.id).values(deleted_at=datetime.now(UTC))
+        )
+    cleared = await make_device(zone, dtype, "c-5", "Coldprobe Five")
+    await _raise(tenant, device_id=cleared.id, status="cleared")
+    far = await make_device(await make_zone(elsewhere, "Far store"), dtype, "f-1", "Farprobe")
+    await _raise(tenant, device_id=far.id)
+
+    headers = await _key(tenant)
+    key = headers["Authorization"].removeprefix("Bearer ")
+    transport = httpx.ASGITransport(app=door)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        summary = (await c.get(f"{API}/alarms/summary?siteId={site.id}", headers=headers)).json()
+        status = (await c.get(_url(site), headers=headers)).json()
+    overview = await _tool(door, key, "site_overview", {"siteId": str(site.id)})
+    listed = await _tool(door, key, "list_alarms", {"siteId": str(site.id)})
+
+    states = [a["state"] for a in status["alarms"]]
+    counts = {
+        "site_overview": (overview["openAlarms"], overview["shelvedAlarms"]),
+        "list_alarms": (listed["counts"]["open"], listed["counts"]["shelved"]),
+        "summary": (
+            summary["open"]["active"] + summary["open"]["acknowledged"],
+            summary["shelved"],
+        ),
+        "status": (states.count("open"), states.count("shelved")),
+    }
+    # open: the threshold, the acknowledged one, the gateway's and the deleted device's
+    assert counts == dict.fromkeys(counts, (4, 1)), counts

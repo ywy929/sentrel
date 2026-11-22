@@ -7,7 +7,7 @@ rendered as an error result, never raised to the client.
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, TypeAdapter
@@ -47,10 +47,6 @@ def clip_line(s: str, n: int = 120) -> str:
 def clip_block(s: str, n: int = 500) -> str:
     """Untrusted text for structured content: at most ``n`` characters."""
     return _clip(s, n)
-
-
-def server_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def stamp(value: datetime) -> str:

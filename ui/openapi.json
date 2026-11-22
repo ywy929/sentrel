@@ -79,6 +79,12 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "threshold",
+              "silence",
+              "gateway_silence",
+              "feed_failure"
+            ],
             "title": "Kind",
             "type": "string"
           },
@@ -120,6 +126,12 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "critical",
+              "major",
+              "minor",
+              "warning"
+            ],
             "title": "Severity",
             "type": "string"
           },
@@ -153,6 +165,12 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "active",
+              "acknowledged",
+              "shelved",
+              "cleared"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -644,10 +662,19 @@
             "type": "string"
           },
           "status": {
+            "enum": [
+              "pending",
+              "dispatched",
+              "rejected"
+            ],
             "title": "Status",
             "type": "string"
           },
           "transport": {
+            "enum": [
+              "broker",
+              "vendor_api"
+            ],
             "title": "Transport",
             "type": "string"
           },
