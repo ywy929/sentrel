@@ -7,7 +7,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, Field, model_validator
 
-from sentrel.schemas import CamelModel, StorableText
+from sentrel.schemas import CamelModel, StorableText, storable_text
 
 NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
 
@@ -121,6 +121,11 @@ def validate_command(
     declared = {p.key: p for p in spec.params}
     for key in params:
         if key not in declared:
+            # An undeclared key is caller input: name it only when it is safe to echo.
+            try:
+                storable_text(key)
+            except ValueError:
+                raise CommandInvalid("params", "unknown parameter") from None
             raise CommandInvalid(f"params.{key}", "unknown parameter")
     out: dict[str, object] = {}
     for key, param in declared.items():

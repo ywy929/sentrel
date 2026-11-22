@@ -6,6 +6,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from sentrel.identity.models import ROLES
+from sentrel.identity.principal import ROLE_SCOPES
 from sentrel.tenancy.models import Tenant
 from tests.conftest import Database, auth_headers
 from tests.factories import make_tenant, make_user
@@ -320,3 +321,7 @@ async def test_roles_match_the_migrated_check_constraint(owner_conn: AsyncConnec
         )
     ).scalar_one()
     assert re.findall(r"'([a-z]+)'::text", definition) == list(ROLES)
+
+
+def test_role_scopes_are_keyed_by_exactly_the_roles() -> None:
+    assert set(ROLE_SCOPES) == set(ROLES)

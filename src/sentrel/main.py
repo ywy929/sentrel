@@ -94,12 +94,24 @@ _HTTP_CODES = {
 }
 
 
+def _encodable(value: Any) -> Any:
+    """``value`` with every string made UTF-8 encodable (an unpaired surrogate becomes its
+    ``\\udXXX`` escape), so echoed request input can never turn an error body into a 500."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_encodable(k): _encodable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_encodable(v) for v in value]
+    return value
+
+
 def _envelope(
     status: int, code: str, message: str, details: Any = None, headers: dict[str, str] | None = None
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status,
-        content={"error": {"code": code, "message": message, "details": details}},
+        content=_encodable({"error": {"code": code, "message": message, "details": details}}),
         headers=headers,
     )
 

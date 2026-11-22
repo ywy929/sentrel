@@ -8,7 +8,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import (
-    AfterValidator,
     AnyHttpUrl,
     Field,
     StringConstraints,
@@ -68,7 +67,7 @@ def _valid_base_url(value: str) -> str:
     return value
 
 
-IntegrationName = Annotated[Name, AfterValidator(storable_text)]
+IntegrationName = Name
 
 
 class _Capabilities(CamelModel):

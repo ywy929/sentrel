@@ -4,9 +4,11 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from sentrel.identity.models import Role
+
 _READ = frozenset({"alarms:read", "hierarchy:read", "telemetry:read"})
 
-ROLE_SCOPES: dict[str, frozenset[str]] = {
+ROLE_SCOPES: dict[Role, frozenset[str]] = {
     "viewer": _READ,
     "operator": _READ | {"alarms:write", "commands:write"},
     "admin": frozenset(

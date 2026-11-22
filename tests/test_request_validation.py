@@ -15,16 +15,28 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import text
 from starlette.types import ASGIApp
 
+from sentrel.assistant.routes import AskBody
 from sentrel.control.dispatch import Senders, SendTarget
+from sentrel.db.session import system_session
 from sentrel.identity.principal import SERVICE_SCOPES
 from sentrel.schemas import DESCRIPTION_MAX_LENGTH
 from sentrel.vendors.base import REGISTRY
 from tests.conftest import auth_headers
-from tests.factories import make_service_key, make_tenant, make_user
+from tests.factories import (
+    make_device,
+    make_device_type,
+    make_service_key,
+    make_site,
+    make_tenant,
+    make_user,
+    make_zone,
+)
 
 API = "/api/v1"
+KEY = "<key>"
 PROBE = "@@probe@@"  # swapped for a raw JSON escape in the encoded body
 BAD_VALUES = {"nul": '"\\u0000x"', "surrogate": '"\\ud800"'}
 # Accents, emoji, CJK, right-to-left (Hebrew and Arabic).
@@ -50,10 +62,10 @@ _INTEGRATION = {"vendor": sorted(REGISTRY)[0], "name": "Cloud", "baseUrl": "http
 # "METHOD path-template" -> a body that is valid on its own. Path ids are random UUIDs, so a
 # valid body ends in 404/409 at worst: validation runs before the lookup.
 BASELINES: dict[str, dict[str, Any]] = {
-    "POST /alarms/{alarm_id}/acknowledge": {"note": "seen"},
-    "POST /alarms/{alarm_id}/clear": {"note": "done"},
+    "POST /alarms/{alarm_id}/acknowledge": {"notes": "seen"},
+    "POST /alarms/{alarm_id}/clear": {"notes": "done"},
     "POST /alarms/{alarm_id}/shelve": {"until": SOON, "notes": "later"},
-    "POST /alarms/{alarm_id}/unshelve": {"note": "back"},
+    "POST /alarms/{alarm_id}/unshelve": {"notes": "back"},
     "POST /assistant/ask": {"messages": [{"role": "user", "text": "hello"}]},
     "POST /auth/login": {"email": "someone@example.test", "password": "correct horse"},
     "POST /control-profiles": {
@@ -106,13 +118,22 @@ KEY_ROUTES = {
     "POST /devices/{device_id}/uploads",
 }
 
+# Free-form object keys that a route checks only after it has loaded the device or device type
+# (so a random id gives 404): swept by test_unstorable_free_form_keys_are_a_422_with_real_rows.
+KEYS_NEED_REAL_ROWS = {
+    "POST /devices/{device_id}/commands",
+    "POST /devices/{device_id}/events",
+    "POST /control-profiles",
+    "PATCH /control-profiles/{profile_id}",
+}
+
 # The positive sweep skips these: a valid body would start a real model call.
 NO_POSITIVE_SWEEP = {"POST /assistant/ask"}
 
 # Field names that hold free text. Everything else has its own grammar (slugs, emails, keys,
 # external ids, time zones, passwords, expressions, content types) and is left to the negative
 # sweep alone.
-FREE_TEXT_FIELDS = {"name", "description", "notes", "note", "displayName", "unit", "hardwareId"}
+FREE_TEXT_FIELDS = {"name", "description", "notes", "displayName", "unit", "hardwareId"}
 # ... and a command spec's ``name`` is a key, not a label.
 NOT_FREE_TEXT = {("commands", "*", "name")}
 
@@ -129,8 +150,17 @@ def _resolve(schema: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
 def string_leaves(
     schema: dict[str, Any], doc: dict[str, Any], path: tuple[str, ...] = ()
 ) -> list[tuple[tuple[str, ...], int | None]]:
-    """Every string-typed leaf under ``schema``: ``(path, max_length)``; ``*`` is an array item."""
+    """Every string-typed leaf under ``schema``: ``(path, max_length)``.
+
+    ``*`` is an array item; ``<key>`` is a key of a free-form object. A schema construct this
+    cannot walk (a map with typed values) fails loudly, so it is never silently unswept.
+    """
     schema = _resolve(schema, doc)
+    if "allOf" in schema:
+        out0: list[tuple[tuple[str, ...], int | None]] = []
+        for part in schema["allOf"]:
+            out0 += string_leaves(part, doc, path)
+        return out0
     if "anyOf" in schema or "oneOf" in schema:
         out: list[tuple[tuple[str, ...], int | None]] = []
         for branch in schema.get("anyOf", []) + schema.get("oneOf", []):
@@ -145,6 +175,11 @@ def string_leaves(
     out = []
     for key, prop in schema.get("properties", {}).items():
         out += string_leaves(prop, doc, (*path, key))
+    extra = schema.get("additionalProperties")
+    if extra is True or extra == {}:
+        out.append(((*path, KEY), None))  # a free-form object: its keys are caller text
+    elif extra:
+        raise AssertionError(f"{'.'.join(path)}: a map with typed values; teach the sweep")
     return out
 
 
@@ -161,6 +196,8 @@ def with_value(baseline: dict[str, Any], path: tuple[str, ...], value: Any) -> d
                 node[0] = value
             else:
                 node = node[0]
+        elif last and step == KEY:
+            node[value] = 1  # a free-form object's key; the probe is the key itself
         elif last:
             node[step] = value
         else:
@@ -227,6 +264,21 @@ async def _send(
     return await client.request(method, url, content=content, headers=sent)
 
 
+def _names_field(error: dict[str, Any], path: tuple[str, ...]) -> bool:
+    """Whether some error's ``loc`` names the probed field (every named step, in order).
+
+    Routes' own checks write a path as one dotted string (``steps.0.at``), so locs are split
+    on dots; an unencodable key is not echoed, so ``<key>`` and ``*`` steps are not required.
+    """
+    wanted = [step for step in path if step not in ("*", KEY)]
+    for item in error["details"]["errors"]:
+        flat = [part for step in item["loc"][1:] for part in str(step).split(".")]
+        it = iter(flat)
+        if all(step in it for step in wanted):
+            return True
+    return False
+
+
 async def _openapi(client: httpx.AsyncClient) -> dict[str, Any]:
     return (await client.get(f"{API}/openapi.json")).json()
 
@@ -247,6 +299,8 @@ async def test_baseline_bodies_are_valid(
     bad = {}
     for op, baseline in BASELINES.items():
         if op in NO_POSITIVE_SWEEP:
+            # A valid body would start a model call, so check it against its own model.
+            AskBody.model_validate(baseline)
             continue
         r = await _send(client, op, admin_headers, json.dumps(baseline).encode())
         if (
@@ -272,6 +326,8 @@ async def test_unstorable_text_is_a_422_in_every_string_field(
         leaves = string_leaves(schema, doc)
         operations_swept += bool(leaves)
         for path, _ in leaves:
+            if path[-1] == KEY and op in KEYS_NEED_REAL_ROWS:
+                continue
             body = with_value(BASELINES[op], path, PROBE)
             for kind, raw in BAD_VALUES.items():
                 probed += 1
@@ -280,7 +336,10 @@ async def test_unstorable_text_is_a_422_in_every_string_field(
                 if r.status_code != 422:
                     failures.append(f"{where}: {r.status_code}")
                     continue
-                assert r.json()["error"]["code"] == "validation_error"
+                error = r.json()["error"]
+                assert error["code"] == "validation_error"
+                if not _names_field(error, path):
+                    failures.append(f"{where}: 422 for another field: {error['details']}")
     assert not failures, "\n".join(failures)
     # A floor, so a broken walker cannot pass by sweeping nothing.
     assert operations_swept >= 20
@@ -366,3 +425,78 @@ async def test_description_longer_than_the_bound_is_a_422(
             body = with_value(BASELINES[op], ("description",), "x" * length)
             r = await _send(client, op, admin_headers, json.dumps(body).encode())
             assert (r.status_code == 422) is expected_422, f"{op} {length}: {r.status_code}"
+
+
+async def test_unstorable_free_form_keys_are_a_422_with_real_rows(
+    client: httpx.AsyncClient, admin_headers: dict[str, dict[str, str]]
+) -> None:
+    """A key of a command's params or an event's body, with a device and type that exist.
+
+    The 422 must carry no unencodable text (the key is not echoed) and the call never 500s.
+    """
+    tenant = await make_tenant("borealis")
+    site = await make_site(tenant)
+    device_type = await make_device_type(tenant)
+    async with system_session() as s:
+        await s.execute(
+            text("update device_types set commands = cast(:c as jsonb) where id = :id"),
+            {
+                "c": json.dumps(
+                    [
+                        {
+                            "name": "set_target",
+                            "params": [{"key": "value", "dataType": "number"}],
+                        }
+                    ]
+                ),
+                "id": device_type.id,
+            },
+        )
+    device = await make_device(await make_zone(site), device_type)
+    user = await make_user("root@borealis.example", tenant=tenant, role="admin")
+    _, key = await make_service_key(tenant, tuple(SERVICE_SCOPES))
+    json_type = {"Content-Type": "application/json"}
+    headers = {
+        "user": {**auth_headers(user, tenant), **json_type},
+        "key": {"Authorization": f"Bearer {key}", **json_type},
+    }
+    steps = {"at": "06:00", "command": "set_target", "params": {"value": 1}}
+    created = await client.post(
+        f"{API}/control-profiles",
+        json={"name": "Night", "deviceTypeId": str(device_type.id), "steps": [steps]},
+        headers=headers["user"],
+    )
+    assert created.status_code == 201
+    profile_id = created.json()["id"]
+    cases: list[tuple[str, str, dict[str, Any]]] = [
+        (
+            "POST",
+            f"/devices/{device.id}/commands",
+            {"name": "set_target", "params": {"value": 1, PROBE: 1}},
+        ),
+        (
+            "POST",
+            "/control-profiles",
+            {
+                "name": "N",
+                "deviceTypeId": str(device_type.id),
+                "steps": [{**steps, "params": {"value": 1, PROBE: 1}}],
+            },
+        ),
+        (
+            "PATCH",
+            f"/control-profiles/{profile_id}",
+            {"steps": [{**steps, "params": {"value": 1, PROBE: 1}}]},
+        ),
+        (
+            "POST",
+            f"/devices/{device.id}/events",
+            {"events": [{"type": "door.open", "ts": TS, "body": {PROBE: 1}}]},
+        ),
+    ]
+    for method, path, body in cases:
+        for kind, raw in BAD_VALUES.items():
+            sent = headers["key"] if path.endswith("/events") else headers["user"]
+            r = await client.request(method, API + path, content=encode(body, raw), headers=sent)
+            assert r.status_code == 422, f"{method} {path} [{kind}]: {r.status_code}"
+            assert r.json()["error"]["code"] == "validation_error"
