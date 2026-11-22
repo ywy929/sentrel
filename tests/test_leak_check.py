@@ -372,6 +372,49 @@ def test_binary_file_skipped(repo: Path, words: Path) -> None:
     assert run(repo, words=words).returncode == 0
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-be"])
+def test_bom_marked_wide_text_is_scanned(repo: Path, words: Path, encoding: str) -> None:
+    # utf-16 and utf-32 write a BOM; the -le/-be/-32-be variants get one added by hand.
+    data = "fine\nthis has a Zorblat inside\n".encode(encoding)
+    boms = {
+        "utf-16-le": b"\xff\xfe",
+        "utf-16-be": b"\xfe\xff",
+        "utf-32-be": b"\x00\x00\xfe\xff",
+    }
+    (repo / "wide.txt").write_bytes(boms.get(encoding, b"") + data)
+    commit(repo)
+    result = run(repo, words=words)
+    assert result.returncode == 1
+    assert "wide.txt:2: matched Z…(7)" in result.stdout
+    assert "orblat" not in result.stdout + result.stderr
+
+
+def test_bom_less_wide_text_stays_binary(repo: Path, words: Path) -> None:
+    (repo / "wide.txt").write_bytes("zorblat\n".encode("utf-16-le"))
+    commit(repo)
+    assert run(repo, words=words).returncode == 0
+
+
+def test_wide_text_added_in_a_range_is_scanned(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    first = commit(repo)
+    (repo / "wide.txt").write_bytes("zorblat\n".encode("utf-16"))
+    commit(repo)
+    assert run(repo, "--range", f"{first}..HEAD", words=words).returncode == 1
+
+
+def test_missing_blob_cannot_check_in_range_mode(repo: Path, words: Path) -> None:
+    # A partial clone has the tree but not the blob: that is "cannot check", never "found".
+    (repo / "a.txt").write_text("unique-content-for-a-loose-object\n")
+    commit(repo)
+    blob = git(repo, "rev-parse", "HEAD:a.txt")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    result = run(repo, "--range", "HEAD..HEAD", words=words)
+    assert result.returncode == 2
+    assert "Traceback" not in result.stderr
+    assert "leak check:" in result.stderr
+
+
 def test_clean_repo_passes(repo: Path, words: Path) -> None:
     (repo / "a.txt").write_text("nothing to see\n")
     commit(repo)

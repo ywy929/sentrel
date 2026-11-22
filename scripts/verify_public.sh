@@ -8,8 +8,9 @@
 # correct ingress from a broken one held up by the API's backstop. Cloudflare's own 404 (the
 # catch-all) has no x-request-id and no JSON body; everything the API answers carries
 # x-request-id. So an unpublished path must get the edge's 404, and a published one must reach
-# the API. It reads no secret and changes nothing. Exits 1 if any check fails.
-set -u
+# the API; the MQTT host must never be answered by the API at all. It reads no secret and
+# changes nothing. Exits 1 if any check fails.
+set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
   echo "usage: $0 <https://ui-host> <https://mqtt-host>" >&2
@@ -25,8 +26,9 @@ trap 'rm -rf "$work"' EXIT
 fetch() {
   local method=$1 url=$2
   shift 2
+  : >"$work/body" >"$work/headers" # a failed request must not leave the last answer behind
   status=$(curl -s -X "$method" -o "$work/body" -D "$work/headers" -w '%{http_code}' \
-    --max-time 15 "$@" "$url") || status=000
+    --max-time 15 "$@" -- "$url") || status=000
 }
 
 from_api() { grep -qi '^x-request-id:' "$work/headers"; }
@@ -75,7 +77,9 @@ fi
 # The MQTT host: the WebSocket listener only, never EMQX's dashboard.
 for path in / /api/v5/status; do
   fetch GET "$mqtt$path"
-  if [ "$status" != 200 ] && ! grep -qi 'dashboard' "$work/body"; then
+  if from_api; then
+    fail "mqtt host $path was answered by the API (x-request-id): the hostname is misrouted"
+  elif [ "$status" != 200 ] && ! grep -qi 'dashboard' "$work/body"; then
     pass "mqtt host $path is no dashboard (status $status)"
   else
     fail "mqtt host $path answered like the EMQX dashboard (status $status)"

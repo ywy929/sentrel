@@ -26,6 +26,7 @@ from sentrel.settings import (
     DEV_SEED_PASSWORD,
     Settings,
 )
+from tests.tooling import skip_unless_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 OVERLAY = ROOT / "compose.public.yaml"
@@ -176,10 +177,7 @@ def _compose_available() -> bool:
     return probe.returncode == 0
 
 
-# In CI these must run: a runner without compose fails them instead of skipping the guard.
-needs_compose = pytest.mark.skipif(
-    not os.environ.get("CI") and not _compose_available(), reason="docker compose is missing"
-)
+needs_compose = skip_unless_tool(_compose_available(), "docker compose is missing")
 
 
 def _render(

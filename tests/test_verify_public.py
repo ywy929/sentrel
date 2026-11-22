@@ -13,14 +13,15 @@ from pathlib import Path
 import pytest
 
 from tests.test_deploy_config import _route
+from tests.tooling import skip_unless_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "verify_public.sh"
 UI_HOST = "sentrel.example.com"
 MQTT_HOST = "mqtt.example.com"
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("bash") is None or shutil.which("curl") is None, reason="needs bash and curl"
+pytestmark = skip_unless_tool(
+    shutil.which("bash") is not None and shutil.which("curl") is not None, "needs bash and curl"
 )
 
 # What a backend answers: (status, headers, body).
@@ -155,6 +156,27 @@ def test_a_published_dashboard_fails(edges: Callable[..., str]) -> None:
     out = edges(_edge(UI_HOST), _dashboard)
     assert out.startswith("exit=1"), out
     assert "dashboard" in out.lower()
+
+
+def test_the_api_answering_on_the_mqtt_host_fails(edges: Callable[..., str]) -> None:
+    # A catch-all on the MQTT hostname hands it to the API: 404 and no dashboard, yet misrouted.
+    out = edges(_edge(UI_HOST), _api)
+    assert out.startswith("exit=1"), out
+    assert "mqtt host" in out and "FAIL" in out
+
+
+def test_an_argument_starting_with_a_dash_is_a_url_not_an_option(
+    edges: Callable[..., str],
+) -> None:
+    # `curl -h/healthz` would print curl's help and exit 0; after `--` it is just a bad URL.
+    del edges
+    out = subprocess.run(
+        ["bash", str(SCRIPT), "-h", "-h"], capture_output=True, text=True, timeout=120, check=False
+    )
+    text = out.stdout + out.stderr
+    assert out.returncode == 1, text
+    assert "Usage: curl" not in text
+    assert "status 000" in text
 
 
 def test_usage_without_arguments() -> None:

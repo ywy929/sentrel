@@ -13,6 +13,7 @@ import pytest
 from sentrel.settings import DEV_CHILLNET_VENDOR_SECRET, DEV_POLARBASE_VENDOR_SECRET
 from tests.conftest import PG_IMAGE
 from tests.emqx import EMQX_IMAGE
+from tests.tooling import skip_unless_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 SENTREL = {
@@ -34,7 +35,7 @@ def _compose_available() -> bool:
     return probe.returncode == 0
 
 
-pytestmark = pytest.mark.skipif(not _compose_available(), reason="docker compose is missing")
+pytestmark = skip_unless_tool(_compose_available(), "docker compose is missing")
 
 
 def _config(*profile: str, shell: dict[str, str] | None = None) -> dict[str, Any]:
@@ -155,9 +156,11 @@ def test_api_is_published_and_one_shots_do_not_restart(demo: dict[str, Any]) -> 
         assert demo[name].get("restart") == "on-failure", name
 
 
-def test_seed_output_readers_restart_after_every_seed(demo: dict[str, Any]) -> None:
-    # Each `up` reruns the seed, which rotates the simulator's broker passwords and rewrites the
-    # fake vendor configs; a reader still running would hold the old ones.
+def test_seed_output_readers_restart_when_seed_is_restarted(demo: dict[str, Any]) -> None:
+    # `depends_on.restart: true` makes compose restart a reader when compose itself restarts or
+    # recreates `seed` (each `up` reruns it, rotating the simulator's broker passwords and
+    # rewriting the fake vendor configs). It does not restart readers if something else reruns
+    # the seed container.
     for name in ("simulator", "fakevendor-polarbase", "fakevendor-chillnet"):
         dep = demo[name]["depends_on"]["seed"]
         assert dep["condition"] == "service_completed_successfully", name

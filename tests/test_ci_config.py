@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.tooling import skip_unless_tool
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 REQUIRED_JOBS = {"python", "e2e", "ui", "image", "audit", "leak", "demo-smoke"}
@@ -142,3 +144,37 @@ def test_demo_smoke_starts_the_demo_and_waits_for_live_data(workflow: dict[str, 
     assert wait["shell"] == "bash" and "set -euo pipefail" in wait["run"]
     # An empty or null token or site id fails at once, with a message saying which.
     assert "sign-in failed" in wait["run"] and "no site" in wait["run"]
+
+
+def test_tool_skips_are_off_in_ci_and_on_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    def skips(available: bool) -> bool:
+        return bool(skip_unless_tool(available, "x").mark.args[0])
+
+    monkeypatch.delenv("CI", raising=False)
+    assert skips(False) and not skips(True)
+    monkeypatch.setenv("CI", "true")
+    assert not skips(False) and not skips(True)
+
+
+def test_the_test_jobs_run_with_ci_set(workflow: dict[str, Any]) -> None:
+    # GitHub sets CI=true; the tool-dependent tests rely on it to fail rather than skip, so no
+    # level of the workflow may override or blank it.
+    def envs(node: Any) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        if isinstance(node, dict):
+            if isinstance(node.get("env"), dict):
+                found.append(node["env"])
+            for value in node.values():
+                found += envs(value)
+        elif isinstance(node, list):
+            for value in node:
+                found += envs(value)
+        return found
+
+    assert not [env for env in envs(workflow) if "CI" in env]
+    assert not [
+        step
+        for name in ("python", "e2e")
+        for step in _steps(workflow["jobs"][name])
+        if "CI=" in str(step.get("run", ""))
+    ]

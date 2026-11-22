@@ -18,8 +18,11 @@ range is scanned too: its author, committer, message and every line it adds, lab
 caught. A zero or empty A means every commit not on any remote, or the whole history with --ci.
 --bundle DIR scans a built directory. --history is a one-off for before the repository goes
 public: it scans every blob and every commit ever recorded, in all refs. It is slow and is not
-used by CI or the hook. Files are read as UTF-8 (UTF-16 is not decoded); a file whose first
-8000 bytes hold a NUL is binary and skipped; files over 5 MB are skipped with a warning.
+used by CI or the hook. Files are read as UTF-8, except that a UTF-16 or UTF-32 byte-order mark
+selects that decoding (checked before the binary probe, since wide text is full of NULs). A
+UTF-16 or UTF-32 file with no BOM cannot be told from binary: it stays "binary" and is
+skipped. A file whose first 8000 bytes hold a NUL is binary and skipped; files over 5 MB are
+skipped with a warning.
 
 Exit codes: 0 clean, 1 hits, 2 cannot check (no word list, bad pattern, not a git repo, git
 failure, missing bundle directory). Standard library only.
@@ -39,6 +42,13 @@ ALLOW_FILE = "scripts/leak_allow.txt"
 MAX_BYTES = 5_000_000
 BINARY_PROBE = 8000
 ZERO = "0"
+# UTF-32 first: its little-endian BOM begins with the UTF-16 little-endian one.
+WIDE_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
 
 SHAPES = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -118,12 +128,13 @@ class Scanner:
             self.hits += 1
 
     def data(self, label: str, data: bytes) -> None:
-        if b"\0" in data[:BINARY_PROBE]:
+        encoding = next((name for bom, name in WIDE_BOMS if data.startswith(bom)), "utf-8")
+        if encoding == "utf-8" and b"\0" in data[:BINARY_PROBE]:
             return
         if len(data) > MAX_BYTES:
             print(f"leak check: skipping {label}: over 5 MB", file=sys.stderr)
             return
-        self.text(label, data.decode("utf-8", errors="replace"))
+        self.text(label, data.decode(encoding, errors="replace"))
 
     def file(self, root: Path, path: Path) -> None:
         try:
@@ -187,6 +198,8 @@ def scan_tree(scanner: Scanner, rev: str) -> None:
         _, kind, sha, size = meta.split()
         if kind != "blob":
             continue
+        if not size.isdigit():  # git prints BAD for a blob this clone does not have
+            raise CannotCheck(f"leak check: cannot read {path}: its blob is missing")
         if int(size) > MAX_BYTES:
             print(f"leak check: skipping {path}: over 5 MB", file=sys.stderr)
             continue
@@ -197,7 +210,10 @@ def scan_tree(scanner: Scanner, rev: str) -> None:
     data, at = out.stdout, 0
     for _, path in wanted:
         header_end = data.index(b"\n", at)
-        size = int(data[at:header_end].split()[2])
+        header = data[at:header_end].split()
+        if len(header) != 3 or not header[2].isdigit():
+            raise CannotCheck(f"leak check: cannot read {path}: git cat-file gave no content")
+        size = int(header[2])
         scanner.data(path, data[header_end + 1 : header_end + 1 + size])
         at = header_end + 1 + size + 1
 
