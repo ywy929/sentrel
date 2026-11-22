@@ -88,11 +88,37 @@ def test_word_in_commit_message_of_range_fails(repo: Path, words: Path) -> None:
     assert run(repo, "--range", "HEAD..HEAD", words=words).returncode == 0
 
 
-def test_new_branch_range_falls_back_to_recent_commits(repo: Path, words: Path) -> None:
+def test_zero_base_scans_every_commit_not_on_a_remote(repo: Path, words: Path) -> None:
     (repo / "a.txt").write_text("one\n")
     commit(repo, "mentions quuxly here")
+    for n in range(60):
+        (repo / "a.txt").write_text(f"{n}\n")
+        commit(repo, f"c{n}")
+    zero = f"{'0' * 40}..HEAD"
+    assert run(repo, "--range", zero, words=words).returncode == 1
+    assert run(repo, "--range", zero, "--ci", words=words).returncode == 1
+    assert run(repo, "--range", "..HEAD", "--ci", words=words).returncode == 1
+
+
+def test_commits_on_a_remote_are_not_rescanned_locally(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    sha = commit(repo, "mentions quuxly here")
+    git(repo, "update-ref", "refs/remotes/origin/main", sha)
+    assert run(repo, "--range", f"{'0' * 40}..HEAD", words=words).returncode == 0
+
+
+def test_author_and_committer_identity_are_scanned(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    git(repo, "add", "-A")
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "x"],
+        cwd=repo,
+        check=True,
+        env={**os.environ, **GIT_ENV, "GIT_AUTHOR_NAME": "Zorblat Smith"},
+    )
     result = run(repo, "--range", f"{'0' * 40}..HEAD", words=words)
     assert result.returncode == 1
+    assert "commit" in result.stdout
 
 
 def test_bundle_hit_fails(repo: Path, words: Path, tmp_path: Path) -> None:
@@ -150,6 +176,126 @@ def test_allow_list_placeholder_passes(repo: Path, words: Path) -> None:
     assert run(repo, words=words).returncode == 1
 
 
+def test_allow_list_never_applies_to_words(repo: Path, words: Path) -> None:
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "leak_allow.txt").write_text("zorblat\n")
+    (repo / "a.txt").write_text("zorblat\n")
+    commit(repo)
+    assert run(repo, words=words).returncode == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "zorblat_client",
+        "ZORBLAT_TOKEN",
+        "zorblat2",
+        "(zorblat)",
+        "zorblat",
+    ],
+)
+def test_letter_only_boundaries_match_identifiers(repo: Path, words: Path, text: str) -> None:
+    (repo / "a.txt").write_text(f"x {text} y\n")
+    commit(repo)
+    assert run(repo, words=words).returncode == 1
+
+
+@pytest.mark.parametrize("text", ["azorblat", "zorblatx", "Zorblatting"])
+def test_adjacent_letters_do_not_match(repo: Path, words: Path, text: str) -> None:
+    (repo / "a.txt").write_text(f"{text}\n")
+    commit(repo)
+    assert run(repo, words=words).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["foo bar", "Foo  Bar", "foo\tbar", "foo-bar", "foo_bar", "foo\nbar", "FOO_BAR"],
+)
+def test_multi_word_terms_match_variants_with_offset_line(
+    repo: Path, tmp_path: Path, text: str
+) -> None:
+    multi = tmp_path / "multi.txt"
+    multi.write_text("foo bar\n")
+    (repo / "a.txt").write_text(f"first\n{text}\n")
+    commit(repo)
+    result = run(repo, words=multi)
+    assert result.returncode == 1
+    assert "a.txt:2: matched f…(" in result.stdout.lower()
+
+
+@pytest.mark.parametrize("line", ["re:(unclosed", "re:", "re:x*"])
+def test_bad_regex_line_exits_2_without_the_pattern(repo: Path, tmp_path: Path, line: str) -> None:
+    (repo / "a.txt").write_text("clean\n")
+    commit(repo)
+    bad = tmp_path / "bad.txt"
+    bad.write_text(f"# c\n{line}\n")
+    result = run(repo, words=bad)
+    assert result.returncode == 2
+    assert "invalid pattern on line 2 of the word list" in result.stderr
+    assert "unclosed" not in result.stderr
+
+
+def test_shapes_run_without_a_word_list(repo: Path, tmp_path: Path) -> None:
+    (repo / "k.txt").write_text("robot@proj" + ".iam.gserviceaccount.com\n")
+    commit(repo)
+    missing = tmp_path / "nope.txt"
+    local = run(repo, words=missing)
+    assert local.returncode == 2
+    assert "k.txt:1: matched" in local.stdout
+    ci = run(repo, "--ci", words=missing)
+    assert ci.returncode == 1
+    assert "::warning::" in ci.stdout
+    assert "k.txt:1: matched" in ci.stdout
+
+
+def test_not_a_git_repo_exits_2(tmp_path: Path, words: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    result = run(plain, words=words, env={"GIT_CEILING_DIRECTORIES": str(tmp_path)})
+    assert result.returncode == 2
+
+
+def test_unknown_base_fails_closed_locally(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    commit(repo)
+    result = run(repo, "--range", f"{'1' * 40}..HEAD", words=words)
+    assert result.returncode == 2
+    assert "zorblat" not in result.stderr.lower()
+
+
+def test_missing_bundle_exits_2(repo: Path, words: Path, tmp_path: Path) -> None:
+    (repo / "a.txt").write_text("clean\n")
+    commit(repo)
+    result = run(repo, "--bundle", str(tmp_path / "nope"), words=words)
+    assert result.returncode == 2
+
+
+def test_nul_after_probe_window_does_not_hide_a_hit(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_bytes(b"zorblat\n" + b"x" * 9000 + b"\0")
+    commit(repo)
+    assert run(repo, words=words).returncode == 1
+
+
+def test_large_file_is_skipped_with_a_warning(repo: Path, words: Path) -> None:
+    (repo / "big.txt").write_bytes(b"zorblat\n" + b"x" * 5_000_001)
+    commit(repo)
+    result = run(repo, words=words)
+    assert result.returncode == 0
+    assert "skipping big.txt" in result.stderr
+
+
+def test_history_mode_finds_removed_content(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("zorblat\n")
+    commit(repo, "one")
+    (repo / "a.txt").write_text("clean\n")
+    commit(repo, "two")
+    assert run(repo, words=words).returncode == 0
+    result = run(repo, "--history", words=words)
+    assert result.returncode == 1
+    assert "blob" in result.stdout
+    assert "zorblat" not in result.stdout.lower()
+
+
 def test_missing_list_exits_2_locally_and_warns_in_ci(repo: Path, tmp_path: Path) -> None:
     (repo / "a.txt").write_text("clean\n")
     commit(repo)
@@ -193,20 +339,56 @@ def test_clean_repo_passes(repo: Path, words: Path) -> None:
     assert "leak check: ok" in result.stdout
 
 
-def test_hook_installer_is_idempotent_and_protects_foreign_hooks(repo: Path) -> None:
-    def install(*extra: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["sh", str(HOOKS), *extra], cwd=repo, capture_output=True, text=True)
+def install(repo: Path, *extra: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", str(HOOKS), *extra], cwd=cwd or repo, capture_output=True, text=True
+    )
 
+
+def test_hook_installer_is_idempotent_and_protects_foreign_hooks(repo: Path) -> None:
     hook = repo / ".git" / "hooks" / "pre-push"
-    assert install().returncode == 0
+    assert install(repo).returncode == 0
     assert os.access(hook, os.X_OK)
     first = hook.read_text()
     assert "leak_check.py" in first
-    assert install().returncode == 0
+    assert install(repo).returncode == 0
     assert hook.read_text() == first
     hook.write_text("#!/bin/sh\necho foreign\n")
-    refused = install()
+    refused = install(repo)
     assert refused.returncode != 0
     assert "foreign" in hook.read_text()
-    assert install("--force").returncode == 0
+    assert install(repo, "--force").returncode == 0
     assert "leak_check.py" in hook.read_text()
+    assert "foreign" in (repo / ".git" / "hooks" / "pre-push.bak").read_text()
+
+
+def test_hook_installer_rejects_unknown_arguments(repo: Path) -> None:
+    assert install(repo, "--forcce").returncode == 2
+    assert not (repo / ".git" / "hooks" / "pre-push").exists()
+
+
+def test_hook_installs_from_a_subdirectory(repo: Path) -> None:
+    sub = repo / "deep" / "er"
+    sub.mkdir(parents=True)
+    assert install(repo, cwd=sub).returncode == 0
+    assert (repo / ".git" / "hooks" / "pre-push").is_file()
+
+
+def test_hook_skips_deletions_and_passes_zero_base_through(repo: Path) -> None:
+    install(repo)
+    hook = (repo / ".git" / "hooks" / "pre-push").read_text()
+    assert '[ "$local_sha" = "$zero" ] && continue' in hook
+    assert '--range "$remote_sha..$local_sha"' in hook
+
+
+def test_hook_skips_when_the_script_is_absent(repo: Path) -> None:
+    install(repo)
+    result = subprocess.run(
+        [str(repo / ".git" / "hooks" / "pre-push")],
+        cwd=repo,
+        input="refs/heads/main abc refs/heads/main def\n",
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert "skipping" in result.stderr

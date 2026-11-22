@@ -73,14 +73,10 @@ jobs:
         continue-on-error: true
         run: npm --prefix ui audit
 
-  # The forbidden-word list is a secret (empty on forks, where the word check is skipped with a warning).
+  # The forbidden-word list is a secret (empty on forks: the word check is skipped with a warning, secret shapes still run).
   leak:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      SENTREL_LEAK_WORDS: ${{ secrets.SENTREL_LEAK_WORDS }}
-      EVENT_BEFORE: ${{ github.event.before }}
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,10 +90,14 @@ jobs:
       - run: npm --prefix ui ci
       - run: npm --prefix ui run build
       - name: Leak check
+        env:
+          SENTREL_LEAK_WORDS: ${{ secrets.SENTREL_LEAK_WORDS }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           printf '%s' "$SENTREL_LEAK_WORDS" > "$RUNNER_TEMP/leak-words.txt"
           # A pull request scans base..head; a push scans before..sha. The script falls back to
-          # the last 50 commits when the base is all zeros (a new branch) or empty.
+          # the whole history when the base is all zeros (a new branch) or empty.
           base="${PR_BASE:-$EVENT_BEFORE}"
           python3 scripts/leak_check.py --ci --words "$RUNNER_TEMP/leak-words.txt" \
             --range "${base}..${GITHUB_SHA}" --bundle ui/dist
