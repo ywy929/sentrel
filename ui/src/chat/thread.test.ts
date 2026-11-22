@@ -28,7 +28,7 @@ test("history_caps_20_trims_4000_drops_leading_assistant_and_failed_turns", () =
   expect(h).toHaveLength(19);
   expect(h[0].role).toBe("user");
   expect(h[h.length - 1]).toEqual({ role: "user", text: "new?" });
-  expect(h.every((m) => m.text.length <= 4000)).toBe(true);
+  expect(h.filter((m) => m.role === "assistant").every((m) => m.text === "x".repeat(4000))).toBe(true);
   expect(h.map((m) => m.text).join()).not.toContain("q16");
 });
 

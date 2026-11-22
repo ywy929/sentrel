@@ -15,3 +15,19 @@ test("answer_markdown_drops_html_and_never_loads_images", () => {
   expect(external).toHaveAttribute("rel", "noopener noreferrer");
   expect(screen.getByRole("link", { name: "rel" })).not.toHaveAttribute("target");
 });
+
+test("answer_neutralises_javascript_links_and_reference_images", () => {
+  const { container } = render(
+    <Answer text={"[bad](javascript:alert(1))\n\n![ref][r]\n\n[r]: http://evil/x.png"} />,
+  );
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.innerHTML).not.toContain("javascript:");
+  expect(container.textContent).toContain("[image: ref]");
+});
+
+test("answer_treats_protocol_relative_links_as_external", () => {
+  render(<Answer text="[out](//evil.example/x)" />);
+  const link = screen.getByRole("link", { name: "out" });
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+});

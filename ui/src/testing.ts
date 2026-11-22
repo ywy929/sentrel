@@ -38,14 +38,53 @@ const enc = new TextEncoder();
 /** A streaming response whose chunks you push by hand. */
 export function controlledStream(status = 200) {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({ start: (c) => (controller = c) });
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start: (c) => (controller = c),
+    cancel: () => {
+      cancelled = true;
+    },
+  });
   return {
+    get cancelled() {
+      return cancelled;
+    },
+    /** Like a real fetch: aborting the signal errors the body. */
+    bind: (signal?: AbortSignal | null) =>
+      signal?.addEventListener("abort", () => {
+        try {
+          controller.error(new DOMException("aborted", "AbortError"));
+        } catch {
+          /* already closed */
+        }
+      }),
     response: new Response(body, { status, headers: { "Content-Type": "text/event-stream" } }),
-    push: (chunk: string | Uint8Array) =>
-      controller.enqueue(typeof chunk === "string" ? enc.encode(chunk) : chunk),
-    close: () => controller.close(),
+    /** Silently ignored once the body has been aborted or closed, like a dead socket. */
+    push: (chunk: string | Uint8Array) => {
+      try {
+        controller.enqueue(typeof chunk === "string" ? enc.encode(chunk) : chunk);
+      } catch {
+        /* errored or closed */
+      }
+    },
+    close: () => {
+      try {
+        controller.close();
+      } catch {
+        /* errored */
+      }
+    },
   };
 }
 
 export const sse = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
 export const DONE = { type: "done", inputTokens: 1, outputTokens: 1, toolCalls: 0 };
+
+/** A fetch stub that serves these streams in order and honours the request's abort signal. */
+export function serve(...list: ReturnType<typeof controlledStream>[]) {
+  return vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const s = list.shift()!;
+    s.bind(init?.signal);
+    return s.response;
+  });
+}

@@ -2,10 +2,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import { Chat } from "./Chat";
-import { DONE, controlledStream, envelope, sse } from "./testing";
+import { DONE, controlledStream, envelope, serve, sse } from "./testing";
 
 function streams(...list: ReturnType<typeof controlledStream>[]) {
-  const fn = vi.fn(async () => list.shift()!.response);
+  const fn = serve(...list);
   vi.stubGlobal("fetch", fn);
   return fn;
 }
@@ -120,4 +120,63 @@ test("late_events_from_a_stopped_stream_do_not_reach_the_next_turn", async () =>
   expect(await screen.findByText("fresh")).toBeInTheDocument();
   expect(screen.queryByText(/STALE/)).toBeNull();
   expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+});
+
+test("chat_stop_aborts_the_request", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  const fetchMock = streams(s);
+  render(<Chat />);
+  await send(user, "q");
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].signal!.aborted).toBe(true);
+});
+
+test("unfinished_tool_calls_say_did_not_finish_after_stop_and_after_errors", async () => {
+  const user = userEvent.setup();
+  const a = controlledStream();
+  const b = controlledStream();
+  streams(a, b);
+  render(<Chat />);
+  await send(user, "one");
+  a.push(sse({ type: "tool_start", id: "1", name: "slow_tool", arguments: {} }));
+  expect(await screen.findByText(/running…/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.getByText(/did not finish/)).toBeInTheDocument();
+  expect(screen.queryByText(/running…/)).toBeNull();
+
+  await send(user, "two");
+  b.push(sse({ type: "tool_start", id: "2", name: "other_tool", arguments: {} }));
+  b.close(); // cut off
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(screen.getAllByText(/did not finish/)).toHaveLength(2);
+  expect(screen.queryByText(/running…/)).toBeNull();
+});
+
+test("chat_enter_sends_shift_enter_adds_newline", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  const fetchMock = streams(s);
+  render(<Chat />);
+  const box = screen.getByLabelText("Question") as HTMLTextAreaElement;
+  await user.type(box, "line one{Shift>}{Enter}{/Shift}line two");
+  expect(box.value).toBe("line one\nline two");
+  expect(fetchMock).not.toHaveBeenCalled();
+  await user.type(box, "{Enter}");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+  expect(body.messages).toEqual([{ role: "user", text: "line one\nline two" }]);
+  expect(box.value).toBe("");
+});
+
+test("chat_enter_while_streaming_does_not_send", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  const fetchMock = streams(s);
+  render(<Chat />);
+  await send(user, "q");
+  const box = screen.getByLabelText("Question") as HTMLTextAreaElement;
+  await user.type(box, "more{Enter}");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(box.value).toBe("more\n");
 });

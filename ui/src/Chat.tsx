@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import { ask } from "./api/stream";
 import { Answer } from "./Answer";
 import { errorCopy, historyFor, reducer } from "./chat/thread";
@@ -36,12 +36,18 @@ export function Chat() {
     }
   }
 
-  function submit(e: FormEvent) {
-    e.preventDefault();
+  function submit(e?: FormEvent) {
+    e?.preventDefault();
     const question = draft.trim();
     if (!question || streaming) return;
     setDraft("");
     void start(question, turns);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || streaming) return;
+    e.preventDefault();
+    submit();
   }
 
   function stop() {
@@ -86,6 +92,7 @@ export function Chat() {
           value={draft}
           maxLength={4000}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
         />
         {streaming ? (
           <button type="button" onClick={stop}>

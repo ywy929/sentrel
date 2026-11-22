@@ -6,7 +6,7 @@ export function ToolTrace({ call }: { call: ToolCall }) {
     <details className="tool">
       <summary>
         <code>{call.name}</code>
-        {call.finished ? ` ${call.ms} ms` : " running…"}
+        {call.finished ? ` ${call.ms} ms` : call.abandoned ? " did not finish" : " running…"}
         {call.isError && <strong className="badge"> error</strong>}
       </summary>
       <pre>{JSON.stringify(call.arguments, null, 2)}</pre>

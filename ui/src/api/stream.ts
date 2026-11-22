@@ -15,7 +15,34 @@ export type AssistantEvent =
 
 export type Message = { role: "user" | "assistant"; text: string };
 
-const TYPES = new Set(["tool_start", "tool_end", "text", "done", "error"]);
+const KINDS = new Set<string>(["model_busy", "timeout", "too_many_steps", "no_answer", "failed"]);
+const isStr = (v: unknown) => typeof v === "string";
+const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+
+/** The event if it is a well-formed known event; null for an unknown type; "bad" for a malformed known one. */
+function validate(e: Record<string, unknown>): AssistantEvent | null | "bad" {
+  switch (e.type) {
+    case "tool_start":
+      return isStr(e.id) && isStr(e.name) && e.arguments && typeof e.arguments === "object" && !Array.isArray(e.arguments)
+        ? (e as AssistantEvent)
+        : "bad";
+    case "tool_end":
+      return isStr(e.id) && isNum(e.ms) && typeof e.isError === "boolean" && isStr(e.text) ? (e as AssistantEvent) : "bad";
+    case "text":
+      return isStr(e.delta) ? (e as AssistantEvent) : "bad";
+    case "done":
+      return isNum(e.inputTokens) && isNum(e.outputTokens) && isNum(e.toolCalls) ? (e as AssistantEvent) : "bad";
+    case "error": {
+      if (!isStr(e.kind) || !isStr(e.message)) return "bad";
+      const retryAfter = isNum(e.retryAfter) ? (e.retryAfter as number) : null;
+      // an error kind this client does not know still ends the turn, with the generic sentence
+      const kind = KINDS.has(e.kind as string) ? (e.kind as ErrorKind) : "failed";
+      return { type: "error", kind, message: e.message as string, retryAfter };
+    }
+    default:
+      return null;
+  }
+}
 
 const failure = (kind: ErrorKind, message: string, retryAfter: number | null = null): AssistantEvent => ({
   type: "error",
@@ -58,7 +85,7 @@ function parseBlock(block: string): AssistantEvent | null | "bad" {
   if (!data) return null;
   try {
     const event = JSON.parse(data);
-    if (event && typeof event === "object" && TYPES.has(event.type)) return event as AssistantEvent;
+    if (event && typeof event === "object") return validate(event);
   } catch {
     /* fall through */
   }
@@ -94,10 +121,15 @@ export async function* ask(messages: Message[], signal: AbortSignal): AsyncGener
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let raw = ""; // decoded but not yet newline-normalised
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, "\n");
+      raw += decoder.decode(value, { stream: !done });
+      // hold back a trailing "\r": its "\n" may be the first byte of the next chunk
+      const cut = !done && raw.endsWith("\r") ? raw.length - 1 : raw.length;
+      buffer += raw.slice(0, cut).replace(/\r\n/g, "\n");
+      raw = raw.slice(cut);
       let at: number;
       while ((at = buffer.indexOf("\n\n")) >= 0) {
         const parsed = parseBlock(buffer.slice(0, at));

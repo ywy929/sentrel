@@ -5,6 +5,8 @@ export type ToolCall = {
   name: string;
   arguments: Record<string, unknown>;
   finished: boolean;
+  /** the turn ended while this call had no result */
+  abandoned?: boolean;
   ms?: number;
   isError?: boolean;
   text?: string;
@@ -36,8 +38,10 @@ export function reducer(turns: Turn[], action: Action): Turn[] {
   return [...turns.slice(0, -1), applyToTurn(last, action)];
 }
 
+const abandon = (turn: Turn): ToolCall[] => turn.tools.map((t) => (t.finished ? t : { ...t, abandoned: true }));
+
 function applyToTurn(turn: Turn, action: Action): Turn {
-  if (action.type === "stop") return { ...turn, status: "stopped" };
+  if (action.type === "stop") return { ...turn, status: "stopped", tools: abandon(turn) };
   if (action.type !== "event") return turn;
   const e = action.event;
   switch (e.type) {
@@ -53,9 +57,9 @@ function applyToTurn(turn: Turn, action: Action): Turn {
     case "text":
       return { ...turn, answer: turn.answer + e.delta };
     case "done":
-      return { ...turn, status: "done" };
+      return { ...turn, status: "done", tools: abandon(turn) };
     case "error":
-      return { ...turn, status: "error", error: { kind: e.kind, retryAfter: e.retryAfter } };
+      return { ...turn, status: "error", tools: abandon(turn), error: { kind: e.kind, retryAfter: e.retryAfter } };
   }
 }
 
