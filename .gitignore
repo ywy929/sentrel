@@ -11,3 +11,4 @@ dist/
 var/
 ui/node_modules
 ui/dist
+.env.public

@@ -12,13 +12,13 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import aiomqtt
 import httpx
 
 from sentrel.broker.topics import COMMANDER_CLIENT_PREFIX, COMMANDER_USERNAME, downlink_topic
+from sentrel.brokerurl import client_kwargs
 from sentrel.devices.models import Transport
 from sentrel.vendors import credentials
 from sentrel.vendors.base import REGISTRY
@@ -96,7 +96,7 @@ class BrokerSender:
     """
 
     def __init__(self, broker_url: str, secret: str, *, connect_timeout_s: float = 5.0) -> None:
-        self.broker = urlparse(broker_url)
+        self.broker = client_kwargs(broker_url)  # a bad URL fails at startup
         self.secret = secret
         self.connect_timeout_s = connect_timeout_s
 
@@ -105,8 +105,7 @@ class BrokerSender:
             {"commandId": str(target.command_id), "name": target.name, "params": target.params}
         ).encode("utf-8")
         client = aiomqtt.Client(
-            hostname=self.broker.hostname or "localhost",
-            port=self.broker.port or 1883,
+            **self.broker,
             identifier=COMMANDER_CLIENT_PREFIX + uuid4().hex,
             username=COMMANDER_USERNAME,
             password=self.secret,

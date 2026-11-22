@@ -170,9 +170,8 @@ def _write_private(path: Path, text: str) -> None:
 
 
 async def _seed(
-    password: str, simulator_path: Path | None, vendor_base_url: str
+    settings: Settings, password: str, simulator_path: Path | None, vendor_base_url: str
 ) -> tuple[dict[str, int], list[str], int, list[str], str | None, str | None]:
-    settings = Settings()
     db_engine.configure(settings.database_url)
     gateways = 0
     try:
@@ -223,6 +222,13 @@ def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
         typer.echo(line)
 
 
+_KEY_NOT_SHOWN = (
+    "Created the demo {what}; its value is printed only in env 'local', not {env!r}. "
+    "To use one, sign in as the tenant's admin and create a key with "
+    "POST /api/v1/service-principals."
+)
+
+
 @app.command("seed")
 def seed(
     simulator_config_path: Annotated[
@@ -262,6 +268,11 @@ def seed(
     """
     if show_secrets and fakevendor_config_dir is None:
         raise _fail("--show-secrets needs --fakevendor-config")
+    settings = Settings()
+    # Outside a developer's machine this output lands in logs (`docker compose logs`).
+    show_keys = settings.env == "local"
+    if show_secrets and not show_keys:
+        raise _fail(f"--show-secrets is for env 'local' only, not {settings.env!r}")
     try:
         sample = fakevendor_base_url_template.format(slug="polarbase", port=9101)
     except (KeyError, IndexError, ValueError):
@@ -278,7 +289,7 @@ def seed(
     except AppError as exc:
         raise _fail(exc.message) from None
     created, sign_ins, gateways, notes, service_key, mcp_key = asyncio.run(
-        _seed(password, simulator_config_path, fakevendor_base_url_template)
+        _seed(settings, password, simulator_config_path, fakevendor_base_url_template)
     )
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))
     for note in notes:
@@ -291,14 +302,18 @@ def seed(
             f"Rotated broker credentials of {gateways} gateways; simulator config written to "
             f"{simulator_config_path} (it holds their passwords)"
         )
-    if service_key is not None:
+    if service_key is not None and show_keys:
         typer.echo(
             "Demo service key (shown only now); run this in the shell that starts the simulator:"
         )
         typer.echo(f"  export SENTREL_SIMULATOR_SERVICE_KEY={service_key}")
-    if mcp_key is not None:
+    elif service_key is not None:
+        typer.echo(_KEY_NOT_SHOWN.format(what="simulator's service key", env=settings.env))
+    if mcp_key is not None and show_keys:
         typer.echo("Demo MCP key (shown only now); run this in the shell that starts the client:")
         typer.echo(f"  export SENTREL_MCP_SERVICE_KEY={mcp_key}")
+    elif mcp_key is not None:
+        typer.echo(_KEY_NOT_SHOWN.format(what="MCP key", env=settings.env))
     if fakevendor_config_dir is not None:
         _write_fakevendor_configs(fakevendor_config_dir, show_secrets)
 
@@ -610,7 +625,8 @@ def fakevendor(
         if name == "polarbase"
         else fake_chillnet.create_app(loaded)
     )
-    uvicorn.run(served, host=host, port=port)
+    # Logging is configure_logging's: uvicorn's default config would replace its handlers.
+    uvicorn.run(served, host=host, port=port, log_config=None)
 
 
 @app.command("openapi")

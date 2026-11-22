@@ -38,7 +38,6 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
 from uuid import UUID
 
 import aiomqtt
@@ -48,6 +47,7 @@ from paho.mqtt.properties import Properties
 from pydantic import Field
 
 from sentrel.broker.topics import downlink_filter, parse_downlink_topic, uplink_topic
+from sentrel.brokerurl import client_kwargs
 from sentrel.catalogue.spec import DataType
 from sentrel.scenarios import (
     DOOR_KEY,
@@ -399,7 +399,7 @@ async def run(
     spent, it raises ``aiomqtt.MqttError``, as a lost link does. ``client_factory``, ``sleep``
     and ``clock`` are for tests.
     """
-    broker = urlparse(config.broker_url)
+    broker = client_kwargs(config.broker_url)
     rng = random.Random(seed)
     state: dict[tuple[UUID, str], dict[str, Value]] = {}
     book = book if book is not None else ScenarioBook(config)
@@ -444,8 +444,7 @@ async def run(
             first_try, retries = clock(), 0  # per gateway: one bad gateway cannot starve the rest
             while gateway.gateway_id not in clients:
                 client = client_factory(
-                    hostname=broker.hostname or "localhost",
-                    port=broker.port or 1883,
+                    **broker,
                     identifier=username,  # the broker requires client id == username
                     username=username,
                     password=gateway.password,

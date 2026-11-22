@@ -3,6 +3,9 @@ request, the caller in the access line, and every long-running process configure
 
 import json
 import logging
+import logging.config
+import os
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -11,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 from fastapi import Depends, FastAPI
 from starlette.types import ASGIApp
 from typer.testing import CliRunner as TyperRunner
@@ -327,3 +331,92 @@ async def test_access_line_names_principal(client: httpx.AsyncClient, lines: _Li
     assert [line["status"] for line in access] == [200, 200, 200, 401]
     assert f"principal=user:{user.id}" in access[1]["message"]
     assert "principal=-" in access[0]["message"]
+
+
+PUBLIC_ENV = {
+    "SENTREL_ENV": "public",
+    "SENTREL_JWT_SECRET": "j" * 40,
+    "SENTREL_FORWARDER_SECRET": "f" * 40,
+    "SENTREL_BROKER_AUTH_SECRET": "b" * 40,
+    "SENTREL_SCHEDULER_SECRET": "s" * 40,
+    "SENTREL_COMMANDER_SECRET": "c" * 40,
+    "SENTREL_BLOB_SIGNING_SECRET": "l" * 40,
+    "SENTREL_MCP_ALLOWED_ORIGINS": '["https://zorbic.example.net"]',
+    # Never reached: the line below is logged before the app starts up.
+    "SENTREL_DATABASE_URL": "postgresql+asyncpg://nobody:nothing@127.0.0.1:9/nowhere",
+}
+
+
+def test_served_api_writes_uvicorns_own_lines_as_json(tmp_path: Path) -> None:
+    """The image's command, in public: uvicorn's lines go through sentrel's JSON formatter."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SENTREL_")} | PUBLIC_ENV
+    command = [sys.executable, "-m", "uvicorn", "sentrel.main:create_asgi_app", "--factory"]
+    command += ["--host", "127.0.0.1", "--port", "0", "--no-access-log"]
+    proc = subprocess.Popen(
+        command, cwd=tmp_path, env=env, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    seen: list[str] = []
+    found = threading.Event()
+
+    def read() -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            seen.append(raw)
+            if "Started server process" in raw:
+                found.set()
+                return
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        assert found.wait(30), "".join(seen)
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=30)
+    started = json.loads(seen[-1])
+    assert started["logger"] == "uvicorn.error"
+    assert started["severity"] == "INFO"
+    assert started["message"].startswith("Started server process")
+    assert "color_message" not in started
+    for line in seen:
+        assert line.lstrip().startswith("{"), line
+
+
+def test_uvicorn_loggers_share_the_sentrel_handler(
+    capsys: pytest.CaptureFixture[str], restore_logging: None
+) -> None:
+    """After uvicorn's own logging config (as `uvicorn` sets it up before the factory runs)."""
+    logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
+    configure_logging(Settings(_env_file=None, log_format="json"))
+    logging.getLogger("uvicorn.error").warning("Invalid HTTP request received.")
+    access = logging.getLogger("uvicorn.access")
+    access.info('%s - "%s %s HTTP/%s" %d', "192.0.2.4", "GET", "/", "1.1", 200)
+    error, line = (json.loads(out) for out in capsys.readouterr().err.strip().splitlines())
+    assert (error["logger"], error["severity"]) == ("uvicorn.error", "WARNING")
+    assert line["logger"] == "uvicorn.access"
+    assert line["message"] == '192.0.2.4 - "GET / HTTP/1.1" 200'
+
+
+def test_access_log_switched_off_stays_off(restore_logging: None) -> None:
+    """--no-access-log leaves uvicorn's access logger without handlers; uvicorn reads that
+    (hasHandlers) to decide whether to log at all, so configure_logging must not add one."""
+    logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
+    access = logging.getLogger("uvicorn.access")
+    access.handlers = []
+    access.propagate = False
+    configure_logging(Settings(_env_file=None, log_format="json"))
+    assert not access.hasHandlers()
+
+
+def test_fakevendor_leaves_logging_to_configure_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """uvicorn.run would otherwise install its own text handlers over sentrel's."""
+    served: dict[str, Any] = {}
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.update(kw))
+    fake = tmp_path / "fake.json"
+    fake.write_text(json.dumps({"secret": "made-up", "devices": []}))
+    args = ["fakevendor", "chillnet", "--config", str(fake), "--port", "9"]
+    result = TyperRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    assert "log_config" in served and served["log_config"] is None

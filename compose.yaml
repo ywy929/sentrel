@@ -35,6 +35,10 @@ services:
         "authorization" = "Bearer ${SENTREL_BROKER_AUTH_SECRET:-local-development-broker-auth-secret-0123456789}"}
     ports:
       - "${SENTREL_BROKER_PORT:-1883}:1883"
+    # MQTT over WebSockets (EMQX's default listener, path /mqtt), inside the compose network
+    # only: compose.public.yaml's tunnel publishes it for devices outside this host.
+    expose:
+      - "8083"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

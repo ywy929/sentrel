@@ -30,10 +30,12 @@ _ENVELOPE = (
     "exception",
     "stack_info",
 )
-# Attributes every LogRecord has; anything else on a record came from ``extra``.
+# Attributes every LogRecord has; anything else on a record came from ``extra``. uvicorn adds
+# ``color_message``, the message again with terminal colour codes.
 _STANDARD = frozenset(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
     "message",
     "asctime",
+    "color_message",
 }
 
 
@@ -187,7 +189,10 @@ def configure_logging(settings: Settings) -> None:
     ``settings`` asks for. Safe to call again: the handler is reused and its formatter reset.
 
     The tree does not propagate, so a handler someone puts on the root logger never repeats
-    sentrel's lines in another shape.
+    sentrel's lines in another shape. uvicorn's loggers get the same handler in place of their
+    own, so its startup lines and errors take the same format; call this after uvicorn has
+    configured its logging (the API's factory runs after) or run uvicorn with
+    ``log_config=None``.
     """
     log = logging.getLogger("sentrel")
     handler = next((h for h in log.handlers if h.get_name() == HANDLER_NAME), None)
@@ -200,3 +205,14 @@ def configure_logging(settings: Settings) -> None:
     )
     log.setLevel(logging.INFO)
     log.propagate = False
+    # uvicorn.error propagates to uvicorn. uvicorn writes access lines only while its access
+    # logger has a handler (hasHandlers), so that one is swapped only if it has its own: with
+    # --no-access-log it has none and stays silent; with log_config=None it propagates here.
+    uvicorn = logging.getLogger("uvicorn")
+    uvicorn.handlers = [handler]
+    uvicorn.propagate = False
+    if uvicorn.level == logging.NOTSET:  # uvicorn did not configure it (log_config=None)
+        uvicorn.setLevel(logging.INFO)
+    access = logging.getLogger("uvicorn.access")
+    if access.handlers:
+        access.handlers = [handler]

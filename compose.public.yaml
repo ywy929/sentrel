@@ -1,0 +1,113 @@
+# The public deploy on one host: the demo profile, reachable only through a Cloudflare Tunnel.
+#
+#   docker compose --env-file .env.public -f compose.yaml -f compose.public.yaml --profile demo up -d
+#
+# .env.public is git-ignored; .env.public.example lists what it holds and docs/deploy.md says
+# how to write it. Every value below marked ${VAR:?...} is required: if one is missing or empty,
+# compose stops before anything starts, so nothing runs on compose.yaml's development defaults.
+#
+# No service publishes a host port: cloudflared, dialling out to Cloudflare, is the only way in.
+# The tunnel is remote-managed (cloudflared does not expand variables in a local config file),
+# so its ingress rules live in the Cloudflare dashboard; deploy/cloudflared/ingress.yml is the
+# committed copy to enter there. They publish the API's public paths and EMQX's WebSocket
+# listener, and never /internal/*. Inside the network the processes still talk plainly:
+# http://api:8000 and mqtt://broker:1883.
+
+# Its own project, so its own volumes: a local demo's database (users seeded with the demo
+# password, which a re-seed leaves alone) is never the public one.
+name: sentrel-public
+
+x-public-env: &public-env
+  SENTREL_ENV: public
+  SENTREL_JWT_SECRET: "${SENTREL_JWT_SECRET:?set SENTREL_JWT_SECRET in .env.public}"
+  SENTREL_FORWARDER_SECRET: "${SENTREL_FORWARDER_SECRET:?set SENTREL_FORWARDER_SECRET in .env.public}"
+  SENTREL_BROKER_AUTH_SECRET: "${SENTREL_BROKER_AUTH_SECRET:?set SENTREL_BROKER_AUTH_SECRET in .env.public}"
+  SENTREL_SCHEDULER_SECRET: "${SENTREL_SCHEDULER_SECRET:?set SENTREL_SCHEDULER_SECRET in .env.public}"
+  SENTREL_COMMANDER_SECRET: "${SENTREL_COMMANDER_SECRET:?set SENTREL_COMMANDER_SECRET in .env.public}"
+  SENTREL_BLOB_SIGNING_SECRET: "${SENTREL_BLOB_SIGNING_SECRET:?set SENTREL_BLOB_SIGNING_SECRET in .env.public}"
+  # The UI is served from the same origin; this admits browser MCP clients on that origin only.
+  SENTREL_MCP_ALLOWED_ORIGINS: '["https://${SENTREL_PUBLIC_HOSTNAME:?set SENTREL_PUBLIC_HOSTNAME in .env.public}"]'
+
+x-public-vendor-secrets: &public-vendor-secrets
+  SENTREL_VENDOR_SECRET_POLARBASE_DEMO: "${SENTREL_VENDOR_SECRET_POLARBASE_DEMO:?set SENTREL_VENDOR_SECRET_POLARBASE_DEMO in .env.public}"
+  SENTREL_VENDOR_SECRET_CHILLNET_DEMO: "${SENTREL_VENDOR_SECRET_CHILLNET_DEMO:?set SENTREL_VENDOR_SECRET_CHILLNET_DEMO in .env.public}"
+
+services:
+  db:
+    ports: !reset []
+    restart: unless-stopped
+
+  broker:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      EMQX_AUTHENTICATION__1__HEADERS: >-
+        {"content-type" = "application/json",
+        "authorization" = "Bearer ${SENTREL_BROKER_AUTH_SECRET:?set SENTREL_BROKER_AUTH_SECRET in .env.public}"}
+
+  migrate:
+    environment: *public-env
+
+  seed:
+    environment:
+      <<: [*public-env, *public-vendor-secrets]
+      SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:?set SENTREL_SEED_PASSWORD in .env.public}"
+
+  api:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      <<: [*public-env, *public-vendor-secrets]
+      # uvicorn trusts X-Forwarded-* only from cloudflared's fixed address (networks, below).
+      SENTREL_FORWARDED_ALLOW_IPS: 10.217.40.10
+      # Optional: with no key the assistant is off.
+      SENTREL_GEMINI_API_KEY: "${SENTREL_GEMINI_API_KEY:-}"
+
+  forwarder:
+    restart: unless-stopped
+    environment: *public-env
+
+  scheduler:
+    restart: unless-stopped
+    environment: *public-env
+
+  simulator:
+    restart: unless-stopped
+    environment: *public-env
+
+  fakevendor-polarbase:
+    ports: !reset []
+    restart: unless-stopped
+    environment: *public-env
+
+  fakevendor-chillnet:
+    ports: !reset []
+    restart: unless-stopped
+    environment: *public-env
+
+  # The only door. TUNNEL_TOKEN names the tunnel and carries its credentials; the dashboard holds
+  # its ingress. It never updates itself: the image is pinned by digest and changed by commit.
+  cloudflared:
+    # cloudflared 2026.10.7 (multi-arch index)
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    profiles: ["demo"]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env.public}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: 10.217.40.10
+
+# A fixed subnet so cloudflared's address is known. Other containers draw from the upper half
+# only, so none can be handed cloudflared's address. If the subnet clashes with a network on
+# this host, change it here, cloudflared's address and SENTREL_FORWARDED_ALLOW_IPS together.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.217.40.0/24
+          ip_range: 10.217.40.128/25

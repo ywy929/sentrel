@@ -10,6 +10,8 @@ DEV_BROKER_AUTH_SECRET = "local-development-broker-auth-secret-0123456789"
 DEV_SCHEDULER_SECRET = "local-development-scheduler-secret-0123456789"
 DEV_COMMANDER_SECRET = "local-development-commander-secret-0123456789"
 DEV_BLOB_SIGNING_SECRET = "local-development-blob-signing-secret-0123456789"
+# The demo profile's seed password (compose.yaml).
+DEV_SEED_PASSWORD = "demo-password"
 MIN_SECRET_LENGTH = 32
 
 
@@ -44,6 +46,8 @@ class Settings(BaseSettings):
     dead_letter_path: str = "var/dead-letter.jsonl"
     # Browser origins the MCP door accepts; a request with no Origin header is always accepted.
     mcp_allowed_origins: list[str] = []
+    # Read by `sentrel seed` (from its environment); here so env "public" can refuse the demo's.
+    seed_password: str | None = None
     # The assistant: off with no key. With no MCP URL it calls the app's own /mcp in process.
     gemini_api_key: str | None = None
     ui_dist_dir: str = "ui/dist"
@@ -81,8 +85,19 @@ class Settings(BaseSettings):
                     "forwarder_secret, broker_auth_secret, scheduler_secret, "
                     "commander_secret and blob_signing_secret must all differ"
                 )
-        if self.blob_store == "local" and self.env not in ("local", "test"):
-            raise ValueError(f"blob_store 'local' is for development only, not env {self.env!r}")
+        # The public deploy: one host behind a tunnel, its UI the one browser origin.
+        if self.env == "public":
+            if self.seed_password == DEV_SEED_PASSWORD:
+                raise ValueError("seed_password must not be the demo default when env is 'public'")
+            if not self.mcp_allowed_origins:
+                raise ValueError(
+                    "mcp_allowed_origins must list the public UI origin when env is 'public'"
+                )
+        # The one-host public deploy keeps blobs on the API's own disk; anything else, a bucket.
+        if self.blob_store == "local" and self.env not in ("local", "test", "public"):
+            raise ValueError(
+                f"blob_store 'local' is for development and env 'public' only, not {self.env!r}"
+            )
         if self.blob_store != "local" and not self.blob_bucket:
             raise ValueError(f"blob_bucket is required when blob_store is {self.blob_store!r}")
         return self

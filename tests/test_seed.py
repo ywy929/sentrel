@@ -794,3 +794,54 @@ async def test_seed_mcp_key_idempotent_printed_once(
     assert "SENTREL_MCP_SERVICE_KEY" not in second.output
     assert "service key 'demo-mcp' of northwind-cold already exists" in second.output
     assert await keys() == [key]
+
+
+def _public_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A public deploy's environment (made-up values): the seed's output lands in its logs."""
+    monkeypatch.setenv("SENTREL_ENV", "public")
+    for name, fill in (
+        ("JWT", "j"),
+        ("FORWARDER", "f"),
+        ("BROKER_AUTH", "b"),
+        ("SCHEDULER", "s"),
+        ("COMMANDER", "c"),
+        ("BLOB_SIGNING", "l"),
+    ):
+        monkeypatch.setenv(f"SENTREL_{name}_SECRET", fill * 40)
+    monkeypatch.setenv("SENTREL_MCP_ALLOWED_ORIGINS", '["https://zorbic.example.net"]')
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+
+
+async def test_public_seed_never_prints_a_key_value(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _public_env(monkeypatch)
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    keys = (await owner_conn.execute(text("select count(*) from service_principals"))).scalar_one()
+    assert keys == 2  # the demo keys exist; only their values stay out of the logs
+    assert "sk_" not in result.output
+    assert "export SENTREL_SIMULATOR_SERVICE_KEY" not in result.output
+    assert "export SENTREL_MCP_SERVICE_KEY" not in result.output
+    assert result.output.count("POST /api/v1/service-principals") == 2
+
+
+async def test_public_seed_refuses_show_secrets(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _public_env(monkeypatch)
+    out = tmp_path / "fakevendors"
+    result = await cli_runner.invoke(["seed", "--fakevendor-config", str(out), "--show-secrets"])
+    assert result.exit_code == 1
+    assert "--show-secrets" in result.output and "local" in result.output
+    assert not out.exists()
+
+
+async def test_public_seed_refuses_the_demo_password(
+    cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _public_env(monkeypatch)
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", "demo-password")
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code != 0
+    assert "seed_password" in str(result.exception) + result.output

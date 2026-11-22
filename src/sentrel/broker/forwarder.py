@@ -17,7 +17,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import aiomqtt
@@ -29,6 +28,7 @@ from sentrel.broker.topics import (
     SHARED_UPLINK_FILTER,
     parse_uplink_topic,
 )
+from sentrel.brokerurl import client_kwargs
 from sentrel.settings import Settings
 
 logger = logging.getLogger("sentrel.forwarder")
@@ -148,10 +148,8 @@ async def subscribe_uplinks(client: aiomqtt.Client) -> None:
 
 
 async def _consume(settings: Settings, forwarder: Forwarder) -> None:
-    broker = urlparse(settings.broker_url)
     client = aiomqtt.Client(
-        hostname=broker.hostname or "localhost",
-        port=broker.port or 1883,
+        **client_kwargs(settings.broker_url),
         identifier=FORWARDER_CLIENT_PREFIX + uuid4().hex[:8],
         username=FORWARDER_USERNAME,
         password=settings.forwarder_secret,

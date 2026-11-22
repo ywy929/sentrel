@@ -1,6 +1,7 @@
 """One EMQX container per test session, shared by every end-to-end module.
 
-Configured from the repository's ``docker/emqx`` files. Its HTTP authentication calls the API
+Configured from the repository's ``docker/emqx`` files; MQTT (1883) and its WebSocket listener
+(8083, ``/mqtt``) are both mapped. Its HTTP authentication calls the API
 served in-process by uvicorn on ``0.0.0.0`` and reached from the container as
 ``host.docker.internal``. The forwarder runs as a task with its live MQTT loop, so every
 message goes through it. The ``broker`` fixture is registered in ``tests/conftest.py``.
@@ -40,10 +41,15 @@ class Broker:
     host: str
     port: int
     api_url: str = ""  # the in-process API, for what a device does over HTTP (blob uploads)
+    ws_port: int = 0  # EMQX's WebSocket listener (8083 in the container)
 
     @property
     def url(self) -> str:
         return f"mqtt://{self.host}:{self.port}"
+
+    @property
+    def ws_url(self) -> str:
+        return f"ws://{self.host}:{self.ws_port}/mqtt"
 
     def client(self, username: str, password: str, identifier: str | None = None) -> aiomqtt.Client:
         return aiomqtt.Client(
@@ -133,7 +139,7 @@ async def broker(
     headers = f'{{"content-type" = "application/json", "authorization" = "{bearer}"}}'
     container = (
         DockerContainer(EMQX_IMAGE)
-        .with_exposed_ports(1883)
+        .with_exposed_ports(1883, 8083)
         .with_env(
             "EMQX_AUTHENTICATION__1__URL",
             f"http://host.docker.internal:{api_port}/internal/broker/authenticate",
@@ -153,6 +159,7 @@ async def broker(
             container.get_container_host_ip(),
             int(container.get_exposed_port(1883)),
             api_url=f"http://127.0.0.1:{api_port}",
+            ws_port=int(container.get_exposed_port(8083)),
         )
         await _wait_until_broker_admits_forwarder(broker, container)
 
