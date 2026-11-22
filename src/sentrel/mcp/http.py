@@ -1,8 +1,9 @@
 """The MCP HTTP door: stateless streamable HTTP at ``/mcp``, behind three checks.
 
 1. Origin: a request carrying an ``Origin`` header not in ``mcp_allowed_origins`` is ``403``.
-2. Auth: only a live service key holding ``mcp:use``; anything else is ``401`` with a
-   ``WWW-Authenticate: Bearer`` challenge (there is no OAuth discovery: keys are not tokens).
+2. Auth: a live service key holding ``mcp:use``, or else a valid assistant grant; anything
+   else is ``401`` with a ``WWW-Authenticate: Bearer`` challenge (there is no OAuth
+   discovery). A person's access token is refused.
 3. Rate: 120 requests a minute per principal, counted in Postgres; over it is ``429`` with
    ``Retry-After``. Every authenticated request counts (``tools/list`` included); Origin and
    auth refusals do not. The wait never outlasts the minute.
@@ -10,7 +11,6 @@
 The admitted principal is bound for the request, so the tools see it.
 """
 
-from collections.abc import Collection
 from datetime import UTC, datetime
 
 from fastapi.responses import JSONResponse
@@ -18,11 +18,13 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from sentrel import ratelimit
+from sentrel.assistant.grant import decode_grant
 from sentrel.db.session import system_session, tenant_session
 from sentrel.errors import AppError, Forbidden, TooManyRequests, Unauthenticated
 from sentrel.identity.deps import bearer_credential
 from sentrel.identity.principal import Principal
 from sentrel.mcp.principal import bind_principal, principal_from_key
+from sentrel.settings import Settings
 
 RATE_LIMIT = 120
 RATE_PURPOSE = "mcp"
@@ -40,9 +42,10 @@ def _refusal(error: AppError) -> JSONResponse:
 
 
 class McpDoor:
-    def __init__(self, app: ASGIApp, allowed_origins: Collection[str]) -> None:
+    def __init__(self, app: ASGIApp, settings: Settings) -> None:
         self.app = app
-        self.allowed_origins = frozenset(allowed_origins)
+        self.settings = settings
+        self.allowed_origins = frozenset(settings.mcp_allowed_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -60,6 +63,8 @@ class McpDoor:
         credential = bearer_credential(request)
         async with system_session() as db:
             principal = await principal_from_key(db, credential)
+        if principal is None:
+            principal = decode_grant(credential, self.settings)
         if principal is None or principal.tenant_id is None:
             raise Unauthenticated()
         async with tenant_session(principal.tenant_id) as db:

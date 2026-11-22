@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     dead_letter_path: str = "var/dead-letter.jsonl"
     # Browser origins the MCP door accepts; a request with no Origin header is always accepted.
     mcp_allowed_origins: list[str] = []
+    # The assistant: off with no key. With no MCP URL it calls the app's own /mcp in process.
+    gemini_api_key: str | None = None
+    assistant_enabled: bool = True
+    assistant_model: str = "gemini-2.5-flash"
+    assistant_mcp_url: str | None = None
+    assistant_grant_seconds: int = 120
 
     @model_validator(mode="after")
     def _reject_weak_secrets_outside_local(self) -> Self:

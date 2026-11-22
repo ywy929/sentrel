@@ -220,7 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # A route for exactly /mcp, not a mount: every other path still gets the API's own 404.
     mcp_server = build_server()
     app.state.mcp_server = mcp_server
-    door = McpDoor(mcp_server.streamable_http_app(), settings.mcp_allowed_origins)
+    door = McpDoor(mcp_server.streamable_http_app(), settings)
     app.router.routes.append(Route("/mcp", door))
 
     @app.get("/healthz")

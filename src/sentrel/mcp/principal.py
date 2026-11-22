@@ -1,4 +1,8 @@
-"""Who is calling an MCP tool: a service key holding ``mcp:use``, bound for the call."""
+"""Who is calling an MCP tool, bound for the call.
+
+A service key holding ``mcp:use``, or a user admitted by an assistant grant
+(``sentrel.assistant.grant``), which the HTTP door tries after the key.
+"""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
