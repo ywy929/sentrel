@@ -255,6 +255,27 @@ async def test_concurrent_ticks_fire_once() -> None:
     assert len(await _commands()) == 2
 
 
+async def test_a_slow_tick_for_an_older_boundary_claims_and_sends_nothing() -> None:
+    w = await _world(devices=1)
+    await run_tick(at(12, 30), senders=w.senders)  # stores the 12:00 boundary
+    stale = await run_tick(at(6, 30), senders=w.senders)  # an overlapping tick, an older now
+    assert stale.fired == 0 and stale.commands == 0
+    assert await _last_boundary(w.schedule) == at(12, 0)
+    assert w.sent() == [("fridge-0", "start_defrost", {})]
+    # The schedule still moves forward afterwards.
+    night = await run_tick(at(22, 1), senders=w.senders)
+    assert night.fired == 1 and await _last_boundary(w.schedule) == at(22, 0)
+
+
+async def test_consecutive_ticks_fire_each_boundary_exactly_once() -> None:
+    w = await _world(devices=1)
+    fired = [
+        (await run_tick(now, senders=w.senders)).fired
+        for now in (at(6, 30), at(6, 31), at(12, 0), at(12, 1), at(22, 1), at(22, 2))
+    ]
+    assert fired == [1, 0, 1, 0, 1, 0]
+
+
 async def test_locked_site_claims_boundary_sends_nothing_and_unlock_sends_nothing() -> None:
     w = await _world()
     await _set_lock(w.site, True)

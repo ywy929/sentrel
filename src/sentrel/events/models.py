@@ -38,3 +38,4 @@ class Event(Base):
 Index("ix_events_tenant_id_device_id_ts", Event.tenant_id, Event.device_id, Event.ts.desc())
 Index("ix_events_tenant_id_type_ts", Event.tenant_id, Event.type, Event.ts.desc())
 Index("ix_events_tenant_id_site_id_ts", Event.tenant_id, Event.site_id, Event.ts.desc())
+Index("ix_events_tenant_id_ts_id", Event.tenant_id, Event.ts.desc(), Event.id.desc())

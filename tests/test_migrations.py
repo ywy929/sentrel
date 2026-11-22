@@ -282,6 +282,7 @@ def test_events_table(database: Database) -> None:
     assert indexes["ix_events_tenant_id_device_id_ts"].endswith("(tenant_id, device_id, ts DESC)")
     assert indexes["ix_events_tenant_id_type_ts"].endswith("(tenant_id, type, ts DESC)")
     assert indexes["ix_events_tenant_id_site_id_ts"].endswith("(tenant_id, site_id, ts DESC)")
+    assert indexes["ix_events_tenant_id_ts_id"].endswith("(tenant_id, ts DESC, id DESC)")
 
 
 def test_migrated_database_is_at_head(database: Database) -> None:

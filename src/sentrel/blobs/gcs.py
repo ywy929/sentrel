@@ -19,6 +19,13 @@ class GcsStore:
         if credentials is None:
             credentials, project = google.auth.default()
             client = client or storage.Client(project=project, credentials=credentials)
+        if not hasattr(credentials, "signer") and not hasattr(credentials, "service_account_email"):
+            raise ValueError(
+                "GCS credentials cannot sign URLs: they have neither a signer nor a service "
+                "account email (authorized-user credentials from "
+                "`gcloud auth application-default login` are like this). Use a service "
+                "account key, or service account impersonation."
+            )
         self.bucket = bucket
         self._credentials = credentials
         self._client = client or storage.Client(

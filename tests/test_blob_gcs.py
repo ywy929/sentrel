@@ -108,3 +108,15 @@ def test_gcs_keyless_uses_sign_blob() -> None:
         assert call["service_account_email"] == _KeylessCredentials.service_account_email
         assert call["access_token"] == "ya29.fake"
         assert call["version"] == "v4"
+
+
+class _AuthorizedUserCredentials:
+    """What ``gcloud auth application-default login`` yields: no signer, no service account."""
+
+    token = "ya29.fake"
+    valid = True
+
+
+def test_gcs_credentials_that_cannot_sign_fail_at_construction() -> None:
+    with pytest.raises(ValueError, match="service account key.*impersonation"):
+        GcsStore("bkt", client=object(), credentials=_AuthorizedUserCredentials())

@@ -104,13 +104,14 @@ The **tick** (`POST /internal/control/tick`, the scheduler's fourth job, every 6
 
 - **Latest crossed boundary.** In the site's time zone, the most recent step time not after now,
   looking back across midnight: at 02:00 a profile of 06:00 and 22:00 is in its 22:00 state.
-- **Edge-triggered.** The tick compares that instant with the one it stored. Only a new one fires,
-  claimed with a conditional update, so each boundary fires once however many ticks run. Each
+- **Edge-triggered.** The tick compares that instant with the one it stored. Only a later one
+  fires (an older one, from a slow or overlapping tick, never does), claimed with a conditional update, so each boundary fires once however many ticks run. Each
   fire sends one ordinary command per device, issued by the schedule, so the lock, the checks and
   the records are exactly those of a hand-issued command.
 - **Downtime.** After the tick was down, only the latest boundary fires, not each missed one.
-- **Edits.** Changing a step's time can make an earlier instant the latest and so fire at once;
-  changing only its parameters fires nothing until the next boundary.
+- **Edits.** Changing a step's time to a later instant can make it the latest and so fire at
+  once; changing it to an earlier instant, or changing only its parameters, fires nothing until
+  the next later boundary.
 - **DST.** A step time in a spring-forward gap fires at the matching instant after the gap; a
   time repeated by a fall-back fires once, at the first occurrence.
 - **New and re-enabled schedules.** A schedule created, re-pointed or re-enabled has a NULL or
@@ -151,6 +152,9 @@ the setpoint; for a vendor device (`cn-fridge-1`, behind the fake chillnet) the 
 - On a DST spring-forward day, a step inside the gap and the step exactly one hour later
   can map to the same instant (Europe/London, 2026-03-29: 01:30 and 02:30 are both 01:30 UTC):
   only the later step fires that day.
-- The tick has no time budget of its own. It sends serially, and the scheduler's 300 s request
-  timeout is the only bound. Overlapping ticks are safe: boundary claims are exclusive.
+- The tick has a 120 s budget: it starts no new schedule after that, and the next tick fires
+  the ones left. Overlapping ticks are safe: a boundary is claimed only if it is later than the
+  stored one, so a slow tick can never send an older step.
+- Editing a step's time to an earlier instant does not fire it at once; nothing fires until the
+  next later boundary.
 - Profile and schedule writes are admin only.

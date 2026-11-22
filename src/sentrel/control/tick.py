@@ -8,12 +8,14 @@ request names one), then works on each tenant in its own tenant sessions:
    ``status = 'pending'``.
 2. **Schedules.** For each live, enabled schedule of a live zone with a live profile, the
    latest crossed boundary in the site's time zone (``boundaries.latest_crossed``).
-3. **Claim.** A boundary other than the stored one is claimed with a conditional ``UPDATE``,
-   committed; only the claimer goes on, so concurrent ticks fire each boundary once. The
+3. **Claim.** A boundary later than the stored one (or any, when none is stored) is claimed
+   with a conditional ``UPDATE``, committed; only the claimer goes on, so concurrent ticks
+   fire each boundary once and a slow or overlapping tick can never send an older step. The
    claim re-reads the schedule and its profile, so a schedule disabled, deleted or re-pointed
    since the list is not fired and a step edited since is honoured. After
-   downtime only the latest boundary fires. Editing a step's time can make another instant
-   the latest and fire at once; editing only its params fires nothing until the next one.
+   downtime only the latest boundary fires. Editing a step's time to a later instant can make
+   it the latest and fire at once; editing it to an earlier one, or editing only its params,
+   fires nothing until the next later boundary.
 4. **Locked.** On a write-locked site the claim stands but nothing is sent (``locked``), so
    unlocking sends nothing: the next boundary does. The lock is read through the tenant
    session.
@@ -43,7 +45,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from sentrel.control.boundaries import latest_crossed
 from sentrel.control.commands import MESSAGES, ScheduleIssuer, issue_command
@@ -146,11 +148,8 @@ async def _claim(tenant_id: UUID, due: _Due, now: datetime) -> _Claim | None:
     async with tenant_session(tenant_id) as db:
         row = (
             await db.execute(
-                select(
-                    ZoneSchedule.last_boundary_at,
-                    ControlProfile.device_type_id,
-                    ControlProfile.steps,
-                )
+                select(ControlProfile.device_type_id, ControlProfile.steps)
+                .select_from(ZoneSchedule)
                 .join(ControlProfile, ControlProfile.id == ZoneSchedule.profile_id)
                 .where(
                     ZoneSchedule.id == due.schedule_id,
@@ -164,16 +163,22 @@ async def _claim(tenant_id: UUID, due: _Due, now: datetime) -> _Claim | None:
         ).first()
         if row is None:
             return None
-        last_boundary_at, device_type_id, steps = row
+        device_type_id, steps = row
         times = [time.fromisoformat(step["at"]) for step in steps]
         boundary, index = latest_crossed(times, ZoneInfo(due.timezone), now)
-        if boundary == last_boundary_at:
-            return None
-        await db.execute(
+        claimed = await db.execute(
             update(ZoneSchedule)
-            .where(ZoneSchedule.id == due.schedule_id)
+            .where(
+                ZoneSchedule.id == due.schedule_id,
+                or_(
+                    ZoneSchedule.last_boundary_at.is_(None),
+                    ZoneSchedule.last_boundary_at < boundary,
+                ),
+            )
             .values(last_boundary_at=boundary)
         )
+        if claimed.rowcount != 1:  # type: ignore[attr-defined]
+            return None
         return _Claim(device_type_id, steps[index])
 
 
