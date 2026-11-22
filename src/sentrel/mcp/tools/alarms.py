@@ -37,10 +37,16 @@ _Severity = Literal["critical", "major", "minor", "warning"]
 assert set(_Severity.__args__) == set(SEVERITIES)  # type: ignore[attr-defined]
 
 
+class ZoneRef(CamelModel):
+    id: UUID
+    name: str
+
+
 class Target(CamelModel):
     device_id: UUID | None
     gateway_id: UUID | None
     name: str
+    zone: ZoneRef | None
 
 
 class AlarmItem(CamelModel):
@@ -79,10 +85,6 @@ def _shown(value: Any) -> Any:
     return value
 
 
-def _state(status: str) -> Literal["open", "shelved", "cleared"]:
-    return "open" if status in _STATES["open"] else status  # type: ignore[return-value]
-
-
 def _item(row: Any, now: datetime) -> AlarmItem:
     alarm = row.Alarm
     device = alarm.device_id is not None
@@ -91,7 +93,7 @@ def _item(row: Any, now: datetime) -> AlarmItem:
         kind=alarm.kind,
         rule_key=clip_block(alarm.rule_key),
         severity=alarm.severity,
-        state=_state(alarm.status),
+        state=reads.display_state(alarm.status),
         raised_at=alarm.raised_at,
         acknowledged_at=alarm.acknowledged_at,
         cleared_at=alarm.cleared_at,
@@ -100,6 +102,9 @@ def _item(row: Any, now: datetime) -> AlarmItem:
             device_id=alarm.device_id,
             gateway_id=alarm.gateway_id,
             name=clip_block((row.device_name if device else row.gateway_name) or ""),
+            zone=None
+            if row.zone_id is None
+            else ZoneRef(id=row.zone_id, name=clip_block(row.zone_name or "")),
         ),
         last_value=_shown(alarm.last_value),
     )
@@ -110,9 +115,11 @@ def _line(item: AlarmItem) -> str:
     last = (
         "" if item.last_value is None else f"; last value {clip_line(json.dumps(item.last_value))}"
     )
+    zone = item.target.zone
+    room = "" if zone is None else f" (room {clip_line(zone.name)})"
     return (
         f"- {item.severity} {item.kind} [{clip_line(item.rule_key)}] id {item.id}, {item.state}: "
-        f"{target} {clip_line(item.target.name)}, raised {stamp(item.raised_at)}, "
+        f"{target} {clip_line(item.target.name)}{room}, raised {stamp(item.raised_at)}, "
         f"open for {item.open_for_seconds}s" + last
     )
 

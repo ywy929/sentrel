@@ -8,7 +8,7 @@ raised first, by ``(raised_at, id)``; the position after a page is that pair of 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Select, func, join, select, tuple_
@@ -36,12 +36,13 @@ FROM = (
 SITE_ID = func.coalesce(Zone.site_id, Gateway.site_id)
 
 
-def item_stmt() -> Select[Alarm, str, str, UUID, UUID]:
+def item_stmt() -> Select[Alarm, str, str, UUID, str, UUID]:
     return select(
         Alarm,
         Device.name.label("device_name"),
         Gateway.name.label("gateway_name"),
         Device.zone_id.label("zone_id"),
+        Zone.name.label("zone_name"),
         SITE_ID.label("site_id"),
     ).select_from(FROM)
 
@@ -50,6 +51,11 @@ def open_for_seconds(alarm: Alarm, now: datetime) -> int:
     """Seconds from raised to cleared, or to ``now`` while the alarm is not cleared."""
     end = alarm.cleared_at if alarm.cleared_at is not None else now
     return max(0, int((end - alarm.raised_at).total_seconds()))
+
+
+def display_state(status: str) -> Literal["open", "shelved", "cleared"]:
+    """The word callers see for a stored status: active and acknowledged are both open."""
+    return "open" if status in ("active", "acknowledged") else status  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,12 @@ async def page(
     another page follows."""
     stmt = _where(item_stmt(), f, after)
     stmt = stmt.order_by(Alarm.raised_at.desc(), Alarm.id.desc()).limit(limit + 1)
+    return list((await db.execute(stmt)).all())
+
+
+async def all_matching(db: AsyncSession, f: Filters) -> list[Any]:
+    """Every matching row, newest raised first, with no page cap."""
+    stmt = _where(item_stmt(), f, None).order_by(Alarm.raised_at.desc(), Alarm.id.desc())
     return list((await db.execute(stmt)).all())
 
 

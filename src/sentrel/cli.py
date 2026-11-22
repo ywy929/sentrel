@@ -397,6 +397,14 @@ def fakevendor(
     uvicorn.run(served, host=host, port=port)
 
 
+@app.command("openapi")
+def openapi() -> None:
+    """Print the API's OpenAPI document as sorted, indented JSON (the UI's typed contract)."""
+    from sentrel.main import create_app
+
+    typer.echo(json.dumps(create_app().openapi(), indent=2, sort_keys=True))
+
+
 @app.command("mcp")
 def mcp(
     service_key: Annotated[

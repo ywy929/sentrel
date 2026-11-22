@@ -11,7 +11,7 @@ from starlette.types import ASGIApp
 from sentrel.alarms.models import Alarm
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device, Gateway
-from sentrel.hierarchy.models import Site
+from sentrel.hierarchy.models import Site, Zone
 from sentrel.tenancy.models import Tenant
 from tests.factories import (
     make_device,
@@ -28,6 +28,7 @@ from tests.mcp_helpers import mcp_session, text_of
 class World:
     tenant: Tenant
     site: Site
+    zone: Zone
     device: Device
     gateway: Gateway
     key: str
@@ -37,7 +38,7 @@ async def _world(slug: str = "acme", scopes: tuple[str, ...] | None = None) -> W
     w = World()
     w.tenant = await make_tenant(slug)
     w.site = await make_site(w.tenant)
-    zone = await make_zone(w.site)
+    w.zone = zone = await make_zone(w.site)
     w.device = await make_device(zone, await make_device_type(w.tenant))
     w.gateway = await make_gateway(w.site)
     _, w.key = await make_service_key(
@@ -114,7 +115,12 @@ async def test_alarms_open_for_seconds_open_and_cleared(door: ASGIApp) -> None:
     assert item["kind"] == "threshold" and item["ruleKey"] == "threshold:air.temperature"
     assert item["severity"] == "major" and item["state"] == "open"
     assert item["clearedAt"] is None and item["acknowledgedAt"] is None
-    assert item["target"] == {"deviceId": str(w.device.id), "gatewayId": None, "name": "Device 1"}
+    assert item["target"] == {
+        "deviceId": str(w.device.id),
+        "gatewayId": None,
+        "name": "Device 1",
+        "zone": {"id": str(w.zone.id), "name": "Freezer 1"},
+    }
     assert "300s" in text_of(result) or "open for" in text_of(result)
 
 
@@ -136,6 +142,7 @@ async def test_shelved_counted_apart(door: ASGIApp) -> None:
     assert [a["state"] for a in shelved["alarms"]] == ["shelved"]
     gateway_item = next(a for a in data["alarms"] if a["target"]["gatewayId"])
     assert gateway_item["target"]["deviceId"] is None
+    assert gateway_item["target"]["zone"] is None
 
 
 async def test_filters_and_paging(door: ASGIApp) -> None:
@@ -270,3 +277,16 @@ async def test_open_and_shelved_agree_across_alarm_tools(door: ASGIApp) -> None:
     async with mcp_session(door, narrow[1]) as session:
         data = _data(await session.call_tool("get_device", {"deviceId": str(w.device.id)}))
     assert data["openAlarms"] is None and data["shelvedAlarms"] is None
+
+
+async def test_list_alarms_target_zone_and_text_names_room(door: ASGIApp) -> None:
+    w = await _world()
+    await _alarm(w, raised=datetime.now(UTC) - timedelta(seconds=60))
+    await _alarm(w, gateway=True, raised=datetime.now(UTC) - timedelta(seconds=30))
+    result = await _call(door, w.key, {})
+    items = _data(result)["alarms"]
+    device_item = next(a for a in items if a["target"]["deviceId"])
+    assert device_item["target"]["zone"] == {"id": str(w.zone.id), "name": "Freezer 1"}
+    assert next(a for a in items if a["target"]["gatewayId"])["target"]["zone"] is None
+    line = next(ln for ln in text_of(result).splitlines() if str(device_item["id"]) in ln)
+    assert "Freezer 1" in line
