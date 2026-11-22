@@ -41,6 +41,7 @@ const Z = {
   freezer: { id: "b9bc7ce6-b1cb-446f-b9fe-361be6a2c2be", name: "Freezer 3", n: 2 },
   chiller: { id: "3d9b4e66-536f-47cf-85b6-8b1f53a0b23b", name: "Chiller 2", n: 3 },
   dock: { id: "a15547a7-77d0-443d-9523-2dcc56593541", name: "Dock ante-room", n: 4 },
+  bay: { id: "2114971f-e007-48f2-a2b4-63fe41bb267f", name: "Loading bay", n: 5 },
 };
 type Zone = (typeof Z)[keyof typeof Z];
 const zoneRef = (z: Zone): Ref => ({ id: z.id, name: z.name });
@@ -66,18 +67,23 @@ const device = (
   livenessReason,
 });
 
-// The site's physical gateway went quiet about 1h 35m ago, so every room sensor behind it is
-// silent; the controllers report for themselves. The door camera is out of service.
+// The site's physical gateway went quiet about 1h 35m ago. The room sensors behind it are
+// therefore unknown (gateway_silent), not silent: the sweep suppresses their silence and raises
+// one gateway_silence alarm instead (devices/liveness.py, rule 4). The controllers and the camera
+// report for themselves: one controller is genuinely silent and has its own silence alarm, the
+// camera has never reported, and the loading bay's room sensor is out of service.
 const D = {
   blastRc: device("4543fc0b-3123-4c3d-b5d2-a024ca04fdfc", Z.blast, "rc", "reporting", 12),
-  blastRs: device("21fbe64d-7dee-4649-9b7e-937d2070414d", Z.blast, "rs", "silent", 5712, "gateway_silent"),
-  camera: device("b78c2c2a-7d05-4fb2-8c88-2dc95508ca35", Z.blast, "cam", "unknown", 93_610, "out_of_service", false),
+  blastRs: device("21fbe64d-7dee-4649-9b7e-937d2070414d", Z.blast, "rs", "unknown", 5712, "gateway_silent"),
+  camera: device("b78c2c2a-7d05-4fb2-8c88-2dc95508ca35", Z.blast, "cam", "unknown", null, "never_reported"),
   chillerRc: device("e72770b7-5130-4c7b-a7f3-681ea65baf3f", Z.chiller, "rc", "reporting", 41),
-  chillerRs: device("b8ee8a67-7872-4d43-9e81-b89467a7ded1", Z.chiller, "rs", "silent", 5698, "gateway_silent"),
-  dockRc: device("0df5172d-2af6-4e30-a9af-e2bdf6051fc9", Z.dock, "rc", "unknown", null, "never_reported"),
-  dockRs: device("9f98d4c6-cca7-413a-8145-f885fe88f8ec", Z.dock, "rs", "silent", 5705, "gateway_silent"),
+  chillerRs: device("b8ee8a67-7872-4d43-9e81-b89467a7ded1", Z.chiller, "rs", "unknown", 5698, "gateway_silent"),
+  dockRc: device("0df5172d-2af6-4e30-a9af-e2bdf6051fc9", Z.dock, "rc", "silent", 2710),
+  dockRs: device("9f98d4c6-cca7-413a-8145-f885fe88f8ec", Z.dock, "rs", "unknown", 5705, "gateway_silent"),
   freezerRc: device("bdb162fd-4534-48b4-8312-4a201569f8b6", Z.freezer, "rc", "reporting", 8),
-  freezerRs: device("eb3979d2-9311-4ef0-850f-52a273ba8010", Z.freezer, "rs", "silent", 5720, "gateway_silent"),
+  freezerRs: device("eb3979d2-9311-4ef0-850f-52a273ba8010", Z.freezer, "rs", "unknown", 5720, "gateway_silent"),
+  bayRc: device("74cd6dd1-2709-4798-9030-79757a4fc989", Z.bay, "rc", "reporting", 27),
+  bayRs: device("290dbe43-4faa-4e41-be59-3e13070669f8", Z.bay, "rs", "unknown", 93_610, "out_of_service", false),
 };
 const DEVICES: Device[] = [
   D.blastRc,
@@ -89,11 +95,13 @@ const DEVICES: Device[] = [
   D.dockRs,
   D.freezerRc,
   D.freezerRs,
+  D.bayRc,
+  D.bayRs,
 ];
 
 const GATEWAY = { id: "477260ed-b4ff-4d91-bf61-a5ddebc958a2", name: `${SITE_NAME} gateway` };
 
-type AlarmFixture = Alarm & { kind: "threshold" | "gateway_silence"; target: Ref };
+type AlarmFixture = Alarm & { kind: "threshold" | "silence" | "gateway_silence"; target: Ref };
 
 const alarm = (
   id: string,
@@ -119,11 +127,13 @@ const alarm = (
   target: on ? { id: on.id, name: on.name } : GATEWAY,
 });
 
+// System alarms carry their kind as the rule key (alarms/silence.py: SILENCE, GATEWAY_SILENCE),
+// all major. temp_high was raised before the gateway went quiet and stays open.
 const ALARM_LIST: AlarmFixture[] = [
   alarm("7679fb05-a7ce-4df5-a6a5-0ecbb774bde6", "threshold", "temp_low", "minor", "shelved", 14_420, D.chillerRs, -0.6),
   alarm("6fb55c89-43fa-49ac-ad62-ced5e4298fc1", "threshold", "temp_high", "major", "open", 6_210, D.blastRs, 9.4),
-  alarm("d3114dee-e177-4e59-b5ac-3cbbd1792d43", "threshold", "door_open", "warning", "open", 5_930, D.freezerRs, true),
   alarm("477c1d92-e513-4355-a05e-9a59ced1aa6c", "gateway_silence", "gateway_silence", "major", "open", 5_390, null, null),
+  alarm("d3114dee-e177-4e59-b5ac-3cbbd1792d43", "silence", "silence", "major", "open", 2_410, D.dockRc, null),
   alarm("cca0e439-7c69-4b07-b865-a2f14ba53da6", "threshold", "evaporator_warm", "major", "open", 1_820, D.freezerRc, -3.1),
 ];
 const ALARMS: Alarm[] = ALARM_LIST.map(({ kind: _kind, target: _target, ...rest }) => rest);
@@ -206,12 +216,13 @@ export const TOOL_RESULT_ALARMS = [
 ].join("\n");
 
 export const ANSWER =
-  "The Kestrel Yard gateway has been silent for about 1h 30m (`gateway_silence`), so the four " +
-  "**room sensors** behind it are silent:\n\n" +
-  "- Blast Freezer A, Chiller 2, Dock ante-room and Freezer 3 room sensors, last report about 95 minutes ago.\n" +
-  "- The **Dock ante-room controller** has never reported.\n\n" +
-  "Three more alarms are open: `temp_high` in Blast Freezer A (last value 9.4), `door_open` in Freezer 3, " +
-  "and `evaporator_warm` on the Freezer 3 controller. `temp_low` in Chiller 2 is shelved.";
+  "The Kestrel Yard gateway has been quiet for about 1h 30m, so the four **room sensors** behind it " +
+  "read *unknown (gateway silent)* rather than silent: one `gateway_silence` alarm stands for all of them.\n\n" +
+  "- The **Dock ante-room controller** reports for itself and is **silent**: last report 45 minutes ago, " +
+  "with its own `silence` alarm.\n" +
+  "- The **Kestrel Yard door camera** has never reported, and the **Loading bay room sensor** is out of service.\n\n" +
+  "`evaporator_warm` is open on the Freezer 3 controller, and `temp_high` in Blast Freezer A has been open " +
+  "since before the gateway went quiet. `temp_low` in Chiller 2 is shelved.";
 
 export const HISTORY_ARGUMENTS = {
   deviceId: D.blastRs.id,

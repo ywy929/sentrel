@@ -222,3 +222,23 @@ test("right_to_left_names_stay_text_in_a_wrapping_cell", async () => {
   expect(rule).toContain("unicode-bidi: plaintext");
   expect(css).toMatch(/td\.name \{[^}]*overflow-wrap: anywhere/);
 });
+
+test("liveness_reason_shows_as_text_beside_the_badge", async () => {
+  mockFetch({
+    "GET /api/v1/sites/s1/status": {
+      body: {
+        ...status,
+        devices: [
+          { ...status.devices[0], id: "d1", name: "Behind a quiet gateway", liveness: "unknown", livenessReason: "gateway_silent" },
+          { ...status.devices[0], id: "d2", name: "Plainly reporting" },
+        ],
+      },
+    },
+  });
+  render(<StatusTable siteId="s1" />);
+  const quiet = (await screen.findByText("Behind a quiet gateway")).closest("tr")!;
+  expect(within(quiet).getByText("unknown")).toHaveClass("badge");
+  expect(within(quiet).getByText("gateway silent")).toHaveClass("reason");
+  const plain = screen.getByText("Plainly reporting").closest("tr")!;
+  expect(plain.querySelector(".reason")).toBeNull();
+});

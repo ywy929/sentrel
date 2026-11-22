@@ -104,8 +104,9 @@ export function StatusTable({ siteId }: { siteId: string }) {
                   {status.devices.map((d) => (
                     <tr key={d.id}>
                       <td className="name">{d.name}</td>
-                      <td title={d.livenessReason ?? undefined}>
+                      <td className="liveness" title={d.livenessReason ?? undefined}>
                         <span className={`badge badge-${d.liveness}`}>{d.liveness}</span>
+                        {d.livenessReason && <span className="reason">{d.livenessReason.replace(/_/g, " ")}</span>}
                       </td>
                       <td className="num">
                         {d.secondsSinceLastReport === null ? "never" : formatDuration(d.secondsSinceLastReport)}

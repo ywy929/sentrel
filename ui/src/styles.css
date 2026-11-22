@@ -386,6 +386,17 @@ tbody tr:hover td.empty {
   background: none;
 }
 
+td.liveness {
+  white-space: nowrap;
+}
+.reason {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.reason::before {
+  content: "· ";
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -784,6 +795,17 @@ tbody tr:hover td.empty {
   }
   td.name {
     min-width: 6rem;
+  }
+  td.liveness {
+    white-space: normal;
+  }
+  .reason {
+    display: block;
+    margin: 2px 0 0;
+    white-space: nowrap;
+  }
+  .reason::before {
+    content: none;
   }
   .table-wrap {
     max-height: none;
