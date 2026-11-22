@@ -76,10 +76,14 @@ class StreamingASGITransport(httpx.AsyncBaseTransport):
     httpx's own transport buffers the whole body, so it cannot show the first event arriving
     early, nor a client leaving mid-stream. Spec version 2.3, as uvicorn's HTTP protocols
     declare, so Starlette listens for the disconnect.
+
+    With ``stall=True`` the reader goes slow after the first chunk: every later body send
+    blocks, as a server's send does while its socket's write buffer is full.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, stall: bool = False) -> None:
         self.app = app
+        self.stall = stall
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = b"".join([part async for part in request.stream])  # type: ignore[union-attr]
@@ -115,6 +119,8 @@ class StreamingASGITransport(httpx.AsyncBaseTransport):
                 start.update(message)
                 started.set()
             elif message["type"] == "http.response.body":
+                if self.stall and not chunks.empty():
+                    await asyncio.Event().wait()
                 if message.get("body"):
                     chunks.put_nowait(message["body"])
                 if not message.get("more_body", False):
@@ -152,9 +158,11 @@ def _inject(asgi_app: ASGIApp, turns: list[list[FakeItem]]) -> tuple[FakeModel, 
 
 
 @asynccontextmanager
-async def _client(asgi_app: ASGIApp, headers: dict[str, str]) -> AsyncIterator[httpx.AsyncClient]:
+async def _client(
+    asgi_app: ASGIApp, headers: dict[str, str], stall: bool = False
+) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
-        transport=StreamingASGITransport(asgi_app), base_url="http://test", headers=headers
+        transport=StreamingASGITransport(asgi_app, stall), base_url="http://test", headers=headers
     ) as client:
         yield client
 
@@ -379,42 +387,189 @@ async def test_model_busy_question_still_counted(
     assert match["tools"] == "list_sites" and match["input"] == "5"
 
 
+class _Watch:
+    """Records the fake model being cancelled and the MCP session opening and closing."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.seen: list[str] = []
+        real_open = routes_module.open_tools
+
+        @asynccontextmanager
+        async def watched_open(*args: Any) -> AsyncIterator[Any]:
+            self.seen.append("opened")
+            try:
+                async with real_open(*args) as tools:
+                    yield tools
+            finally:
+                self.seen.append("closed")
+
+        monkeypatch.setattr(routes_module, "open_tools", watched_open)
+
+    def blocker(self, linger: float = 0.0) -> asyncio.Event:
+        """An item that blocks the model's turn until cancelled, then spends ``linger`` s
+        cleaning up, as a session stuck closing would."""
+        seen = self.seen
+
+        class Blocker(asyncio.Event):
+            async def wait(self) -> bool:
+                try:
+                    return await super().wait()
+                except asyncio.CancelledError:
+                    seen.append("cancelled")
+                    await asyncio.sleep(linger)
+                    raise
+
+        return Blocker()
+
+
 async def test_disconnect_cancels_producer_and_closes_session(
     door: ASGIApp, monkeypatch: pytest.MonkeyPatch, assistant_log: pytest.LogCaptureFixture
 ) -> None:
     asker = await _asker()
-    seen: list[str] = []
-
-    class WatchedEvent(asyncio.Event):
-        async def wait(self) -> bool:
-            try:
-                return await super().wait()
-            except asyncio.CancelledError:
-                seen.append("cancelled")
-                raise
-
-    real_open = routes_module.open_tools
-
-    @asynccontextmanager
-    async def watched_open(*args: Any) -> AsyncIterator[Any]:
-        seen.append("opened")
-        try:
-            async with real_open(*args) as tools:
-                yield tools
-        finally:
-            seen.append("closed")
-
-    monkeypatch.setattr(routes_module, "open_tools", watched_open)
-    _inject(door, [[TextPiece("Partial"), WatchedEvent(), TextPiece(" never sent")]])
+    watch = _Watch(monkeypatch)
+    _inject(door, [[TextPiece("Partial"), watch.blocker(), TextPiece(" never sent")]])
     async with asyncio.timeout(10), _client(door, asker.headers) as client:
         async with client.stream("POST", ASK, json=QUESTION) as response:
             first = await anext(_events(response))
             assert first == {"type": "text", "delta": "Partial"}
         # Leaving the block closed the response: the client is gone.
-    assert seen == ["opened", "cancelled", "closed"]
+    assert watch.seen == ["opened", "cancelled", "closed"]
     assert _no_producer_left()
     [line] = _question_lines(assistant_log)
     assert "outcome=cancelled" in line
+
+
+async def test_disconnect_during_a_stalled_send_still_cleans_up(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, assistant_log: pytest.LogCaptureFixture
+) -> None:
+    """The client leaves while the server is blocked sending to it, not waiting on the queue:
+    the body iterator sits suspended at its ``yield`` and must still be closed at once."""
+    asker = await _asker()
+    watch = _Watch(monkeypatch)
+    _inject(door, [[TextPiece("Partial"), TextPiece(" stuck in send"), watch.blocker()]])
+    async with asyncio.timeout(10), _client(door, asker.headers, stall=True) as client:
+        async with client.stream("POST", ASK, json=QUESTION) as response:
+            first = await anext(_events(response))
+            assert first == {"type": "text", "delta": "Partial"}
+            # Let the producer reach the blocker and the server block in its second send.
+            await asyncio.sleep(0.2)
+    assert watch.seen == ["opened", "cancelled", "closed"]
+    assert _no_producer_left()
+    [line] = _question_lines(assistant_log)
+    assert "outcome=cancelled" in line
+
+
+async def test_stuck_producer_cleanup_is_bounded_and_logged(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, assistant_log: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(routes_module, "CLEANUP_TIMEOUT_S", 0.1)
+    asker = await _asker()
+    watch = _Watch(monkeypatch)
+    _inject(door, [[TextPiece("Partial"), watch.blocker(linger=1.0)]])
+    started = asyncio.get_running_loop().time()
+    async with asyncio.timeout(10), _client(door, asker.headers) as client:
+        async with client.stream("POST", ASK, json=QUESTION) as response:
+            await anext(_events(response))
+    assert asyncio.get_running_loop().time() - started < 0.9
+    stuck = [r for r in assistant_log.records if r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in stuck] == ["assistant producer did not stop within 0.1 s"]
+    # It does stop, later; let it finish before the test ends.
+    [producer] = [t for t in asyncio.all_tasks() if t.get_name() == routes_module.PRODUCER_NAME]
+    async with asyncio.timeout(5):
+        await asyncio.gather(producer, return_exceptions=True)
+    assert watch.seen == ["opened", "cancelled", "closed"]
+
+
+async def test_other_timeouts_are_failed_not_the_deadline(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, assistant_log: pytest.LogCaptureFixture
+) -> None:
+    asker = await _asker()
+
+    @asynccontextmanager
+    async def unreachable(*args: Any) -> AsyncIterator[Any]:
+        raise TimeoutError("connect timed out")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(routes_module, "open_tools", unreachable)
+    _inject(door, [[TextPiece("never")]])
+    events = await _ask(door, asker.headers)
+    assert events == [
+        {
+            "type": "error",
+            "kind": "failed",
+            "message": "Something went wrong while answering; try again.",
+            "retryAfter": None,
+        }
+    ]
+    [traced] = [r for r in assistant_log.records if r.exc_info is not None]
+    assert traced.exc_info is not None and isinstance(traced.exc_info[1], TimeoutError)
+    [line] = _question_lines(assistant_log)
+    assert "outcome=failed" in line
+
+
+async def test_producer_dying_of_a_base_exception_still_ends_with_failed(
+    door: ASGIApp, assistant_log: pytest.LogCaptureFixture
+) -> None:
+    asker = await _asker()
+
+    class Stray(asyncio.Event):
+        async def wait(self) -> bool:
+            raise asyncio.CancelledError("from a library's own cancel scope")
+
+    _inject(door, [[TextPiece("Partial"), Stray()]])
+    async with asyncio.timeout(10):
+        events = await _ask(door, asker.headers)
+    assert events == [
+        {"type": "text", "delta": "Partial"},
+        {
+            "type": "error",
+            "kind": "failed",
+            "message": "Something went wrong while answering; try again.",
+            "retryAfter": None,
+        },
+    ]
+    assert _no_producer_left()
+    [line] = _question_lines(assistant_log)
+    assert "outcome=failed" in line
+    assert any(r.levelno == logging.ERROR for r in assistant_log.records)
+
+
+async def test_platform_admin_acting_in_a_tenant_gets_that_tenants_read_grant(
+    door: ASGIApp, monkeypatch: pytest.MonkeyPatch, assistant_log: pytest.LogCaptureFixture
+) -> None:
+    acme = await make_tenant("acme")
+    await make_site(acme, "depot-north", "Depot North")
+    borealis = await make_tenant("borealis", "Borealis")
+    await make_site(borealis, "borealis-yard", "Borealis Yard")
+    root = await make_user("root@platform.example", platform_admin=True)
+    grants: list[str] = []
+    real_issue = routes_module.issue_grant
+
+    def recording_issue(*args: Any) -> str:
+        grants.append(real_issue(*args))
+        return grants[-1]
+
+    monkeypatch.setattr(routes_module, "issue_grant", recording_issue)
+    _inject(
+        door,
+        [
+            [ToolCalls([ToolCall("c1", "list_sites", {})])],
+            [TextPiece("One site."), Usage(1, 1)],
+        ],
+    )
+    headers = {**auth_headers(root), "X-Sentrel-Tenant": "acme"}
+    events = await _ask(door, headers)
+    [end] = [e for e in events if e["type"] == "tool_end"]
+    assert "Depot North" in end["text"] and "Borealis" not in end["text"]
+    [grant] = grants
+    claims = decode_grant(grant, _inner(door).state.settings)
+    assert claims is not None
+    assert (claims.id, claims.tenant_id) == (root.id, acme.id)
+    # The read scopes and the door's own: never tenants:manage or any write scope.
+    assert claims.scopes == {"alarms:read", "hierarchy:read", "telemetry:read", "mcp:use"}
+    assert claims.platform_admin is False
+    [line] = _question_lines(assistant_log)
+    assert f"tenant={acme.id} " in line
 
 
 async def test_tenant_b_device_through_tenant_a_assistant_not_found(
@@ -584,6 +739,8 @@ async def test_31st_question_in_an_hour_429_retry_after(
     assert response.json()["error"]["code"] == "assistant_rate_limited"
     assert 29 * 60 <= int(response.headers["Retry-After"]) <= 31 * 60
     assert factory.calls == []
+    # A refused question is not counted, so obeying Retry-After gets back in.
+    assert await _assistant_count(owner_conn, Asker(asker.tenant, asker.user)) == 30
 
 
 # --- the hour window ------------------------------------------------------------------------
@@ -606,5 +763,29 @@ async def test_rate_take_hour_window_sums_the_last_sixty_minutes() -> None:
         assert await take(now) is None
         # The fourth is over; the oldest counted row (07:31) leaves the window at 08:31.
         assert await take(now) == 45
-        # A minute window over the same rows sees only this minute's two, plus this one.
+        # A minute window over the same rows sees only this minute's one, plus this one.
         assert await ratelimit.take(db, tenant.id, who, "assistant", now, limit=3) is None
+
+
+async def test_rate_take_hour_window_refusal_is_not_counted_and_retry_after_is_honest() -> None:
+    tenant = await make_tenant("acme")
+    who = uuid.uuid4()
+    now = datetime(2026, 11, 22, 8, 30, 15, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    async with tenant_session(tenant.id) as db:
+
+        async def take(at: datetime) -> int | None:
+            return await ratelimit.take(db, tenant.id, who, "assistant", at, limit=30, window=hour)
+
+        for _ in range(10):
+            assert await take(now - timedelta(minutes=50)) is None
+        for _ in range(20):
+            assert await take(now - timedelta(minutes=40)) is None
+        # Full: the ten from 07:40 leave the window at 08:40, 585 s from now.
+        assert await take(now) == 585
+        assert await take(now + timedelta(seconds=300)) == 285
+        counted = await db.scalar(
+            text("select sum(count) from rate_counters where principal_id = :p"), {"p": who}
+        )
+        assert counted == 30
+        assert await take(now + timedelta(seconds=585)) is None

@@ -7,16 +7,17 @@ is counted as soon as it is admitted, however it ends.
 
 Once open, a producer task does the work: it mints a grant, opens one MCP session, runs the
 loop under the question's deadline and puts each event on a queue. The response only drains
-that queue. When the client leaves, the response's cleanup cancels the producer and waits for
-it, so the MCP session is closed before the request ends. Every stream ends with exactly one
-``done`` or ``error``, and every question logs one line on ``sentrel.assistant``, with names
-and counts only: never the question or the answer.
+that queue. When the client leaves, the response closes its body iterator, whose cleanup
+cancels the producer and waits for it (for at most ``CLEANUP_TIMEOUT_S``), so the MCP session
+is closed before the request ends. Every stream ends with exactly one ``done`` or ``error``,
+and every question logs one line on ``sentrel.assistant``, with names and counts only: never
+the question or the answer.
 """
 
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Self
@@ -26,7 +27,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from mcp.types import Tool
 from pydantic import BaseModel, Field, model_validator
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from sentrel import ratelimit
 from sentrel.assistant.events import Done, Error, ErrorKind, Event, ToolStart, sse
@@ -56,6 +57,7 @@ MAX_TEXT = 4000
 HOURLY_LIMIT = 30
 RATE_PURPOSE = "assistant"
 QUESTION_TIMEOUT_S = 90.0
+CLEANUP_TIMEOUT_S = 5.0
 PRODUCER_NAME = "assistant-question"
 
 TIMEOUT_SENTENCE = "That took too long; ask something narrower."
@@ -169,27 +171,29 @@ async def _produce(question: _Question, queue: asyncio.Queue[Event | None], tall
         if tally.outcome is None:
             put(Error(kind=kind, message=message))
 
+    deadline = asyncio.timeout(QUESTION_TIMEOUT_S)
     try:
-        async with asyncio.timeout(QUESTION_TIMEOUT_S):
+        async with deadline:
             grant = issue_grant(question.principal, question.settings)
             async with open_tools(grant, question.settings, question.app) as tools:
                 async for event in run_question(
                     tools, counted, question.thread, question.missing_scopes, datetime.now(UTC)
                 ):
                     put(event)
-    except TimeoutError:
-        end("timeout", TIMEOUT_SENTENCE)
-    except McpSessionLost:
-        logger.error("assistant lost its MCP session", exc_info=True)
-        end("failed", LOST_SENTENCE)
-    except Exception:
-        logger.error("assistant answer failed", exc_info=True)
-        end("failed", FAILED_SENTENCE)
+    except Exception as error:
+        if isinstance(error, TimeoutError) and deadline.expired():
+            end("timeout", TIMEOUT_SENTENCE)
+        elif isinstance(error, McpSessionLost):
+            logger.error("assistant lost its MCP session", exc_info=True)
+            end("failed", LOST_SENTENCE)
+        else:
+            logger.error("assistant answer failed", exc_info=True)
+            end("failed", FAILED_SENTENCE)
     finally:
         queue.put_nowait(None)
 
 
-async def _stream(question: _Question) -> AsyncIterator[bytes]:
+async def _stream(question: _Question) -> AsyncGenerator[bytes]:
     started = time.monotonic()
     tally = _Tally()
     queue: asyncio.Queue[Event | None] = asyncio.Queue()
@@ -197,31 +201,75 @@ async def _stream(question: _Question) -> AsyncIterator[bytes]:
     try:
         while (event := await queue.get()) is not None:
             yield sse(event)
+        if tally.outcome is None:
+            # The producer died of a BaseException its handlers leave alone.
+            [died] = await asyncio.gather(producer, return_exceptions=True)
+            logger.error(
+                "assistant producer ended without an answer",
+                exc_info=died if isinstance(died, BaseException) else None,
+            )
+            stray = Error(kind="failed", message=FAILED_SENTENCE)
+            tally.see(stray)
+            yield sse(stray)
     finally:
         producer.cancel()
         # The server cancels this response's scope when the client leaves; shield the wait,
-        # or it would be cancelled too and the MCP session would outlive the request.
-        with anyio.CancelScope(shield=True):
-            await asyncio.gather(producer, return_exceptions=True)
+        # or it would be cancelled too and the MCP session would outlive the request. Bound
+        # it, so a session stuck closing cannot hold the request. (``wait``, not ``gather``:
+        # a cancelled gather would cancel the producer again.)
+        with anyio.move_on_after(CLEANUP_TIMEOUT_S, shield=True) as cleanup:
+            await asyncio.wait({producer})
+        if cleanup.cancelled_caught:
+            logger.error("assistant producer did not stop within %s s", CLEANUP_TIMEOUT_S)
         _log(question.principal, tally, started)
 
 
+class _ClosingStreamingResponse(StreamingResponse):
+    """A streaming response that closes its body generator however sending ends.
+
+    Starlette never closes it. When the client leaves while a send is blocked (a slow
+    reader), the generator stays suspended at its ``yield``, and its cleanup would wait for
+    garbage collection.
+    """
+
+    def __init__(self, content: AsyncGenerator[bytes], headers: dict[str, str]) -> None:
+        super().__init__(content, media_type="text/event-stream", headers=headers)
+        self._content = content
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._content.aclose()
+
+
 def _log(principal: Principal, tally: _Tally, started: float) -> None:
-    fields = {
-        "principal": str(principal.id),
-        "tenant": str(principal.tenant_id),
-        "tools": ",".join(sorted(tally.tools)),
-        "calls": tally.calls,
-        "input_tokens": tally.input_tokens,
-        "output_tokens": tally.output_tokens,
-        "outcome": tally.outcome or "cancelled",
-        "ms": round((time.monotonic() - started) * 1000),
-    }
+    principal_id, tenant_id = str(principal.id), str(principal.tenant_id)
+    tools = ",".join(sorted(tally.tools))
+    outcome = tally.outcome or "cancelled"
+    ms = round((time.monotonic() - started) * 1000)
     logger.info(
         "assistant question principal=%s tenant=%s tools=%s calls=%d input_tokens=%d "
         "output_tokens=%d outcome=%s ms=%d",
-        *fields.values(),
-        extra=fields,
+        principal_id,
+        tenant_id,
+        tools,
+        tally.calls,
+        tally.input_tokens,
+        tally.output_tokens,
+        outcome,
+        ms,
+        extra={
+            "principal": principal_id,
+            "tenant": tenant_id,
+            "tools": tools,
+            "calls": tally.calls,
+            "input_tokens": tally.input_tokens,
+            "output_tokens": tally.output_tokens,
+            "outcome": outcome,
+            "ms": ms,
+        },
     )
 
 
@@ -263,8 +311,6 @@ async def ask(request: Request, principal: Asking, body: AskBody) -> StreamingRe
         thread=[ChatMessage(m.role, m.text) for m in body.messages],
         missing_scopes=sorted(GRANT_READ_SCOPES - principal.scopes),
     )
-    return StreamingResponse(
-        _stream(question),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return _ClosingStreamingResponse(
+        _stream(question), headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )

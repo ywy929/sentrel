@@ -23,10 +23,17 @@ _COUNT = text(
 )
 _PRUNE = text("DELETE FROM rate_counters WHERE minute < :cutoff")
 _WINDOW = text(
-    "SELECT coalesce(sum(count), 0), min(minute) FROM rate_counters "
+    "SELECT minute, count FROM rate_counters "
     "WHERE tenant_id = :tenant_id AND principal_id = :principal_id AND purpose = :purpose "
-    "AND minute > :after"
+    "AND minute > :after ORDER BY minute"
 )
+# Serialises one principal's takes on one purpose, so two can't both read "one left".
+_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+
+
+def _seconds(wait: timedelta) -> int:
+    whole = wait.total_seconds()
+    return max(1, int(whole) + (whole % 1 > 0))
 
 
 async def take(
@@ -39,8 +46,13 @@ async def take(
     limit: int,
     window: timedelta = _MINUTE,
 ) -> int | None:
-    """Count one call: ``None`` if it is within ``limit`` for the ``window`` ending this
-    minute, else the seconds until the oldest counted minute leaves the window.
+    """Take one call: ``None`` if it is within ``limit`` for the ``window`` ending this
+    minute, else the seconds to wait.
+
+    The one-minute window counts every call, refused ones included, and the wait is to the
+    end of the minute. A longer window counts only admitted calls, so a refusal adds
+    nothing, and the wait is until enough of the oldest counted minutes leave the window
+    for one more call: a caller who waits that long is admitted.
 
     ``window`` is whole minutes, at most ``KEEP``. Runs in the caller's tenant transaction.
     ``now`` must be timezone-aware.
@@ -50,11 +62,18 @@ async def take(
     minute = now.replace(second=0, microsecond=0)
     key = {"tenant_id": tenant_id, "principal_id": principal_id, "purpose": purpose}
     await db.execute(_PRUNE, {"cutoff": now - KEEP})
-    count = (await db.execute(_COUNT, {**key, "minute": minute})).scalar_one()
-    oldest = minute
-    if window > _MINUTE:
-        count, oldest = (await db.execute(_WINDOW, {**key, "after": minute - window})).one()
-    if count <= limit:
+    if window == _MINUTE:
+        count = (await db.execute(_COUNT, {**key, "minute": minute})).scalar_one()
+        return None if count <= limit else _seconds(minute + _MINUTE - now)
+
+    await db.execute(_LOCK, {"key": f"ratelimit:{tenant_id}:{principal_id}:{purpose}"})
+    rows = (await db.execute(_WINDOW, {**key, "after": minute - window})).all()
+    remaining = sum(count for _, count in rows)
+    if remaining < limit:
+        await db.execute(_COUNT, {**key, "minute": minute})
         return None
-    wait = (oldest + window - now).total_seconds()
-    return max(1, int(wait) + (wait % 1 > 0))
+    for row_minute, count in rows:
+        remaining -= count
+        if remaining < limit:
+            return _seconds(row_minute + window - now)
+    raise ValueError("limit must be at least one")
