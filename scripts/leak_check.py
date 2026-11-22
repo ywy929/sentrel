@@ -60,8 +60,8 @@ def compile_term(line: str) -> re.Pattern[str]:
     return re.compile(left + body + right, re.IGNORECASE)
 
 
-def load_terms(path: Path) -> list[re.Pattern[str]]:
-    terms: list[re.Pattern[str]] = []
+def load_terms(path: Path) -> list[tuple[int, re.Pattern[str]]]:
+    terms: list[tuple[int, re.Pattern[str]]] = []
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -69,7 +69,7 @@ def load_terms(path: Path) -> list[re.Pattern[str]]:
         try:
             if line.startswith("re:"):
                 pattern = re.compile(line[3:], re.IGNORECASE)
-                if pattern.search(""):
+                if any(m.end() == m.start() for m in pattern.finditer("a b-1 \n")):
                     raise re.error("matches empty")
             else:
                 pattern = compile_term(line)
@@ -77,24 +77,28 @@ def load_terms(path: Path) -> list[re.Pattern[str]]:
             raise CannotCheck(
                 f"leak check: invalid pattern on line {number} of the word list"
             ) from None
-        terms.append(pattern)
+        terms.append((number, pattern))
     return terms
 
 
 def redact(text: str) -> str:
-    return f"{text[0]}…({len(text)})"
+    return f"{text[:1]}…({len(text)})"
 
 
 class Scanner:
-    def __init__(self, terms: list[re.Pattern[str]], allow: set[str]) -> None:
+    def __init__(self, terms: list[tuple[int, re.Pattern[str]]], allow: set[str]) -> None:
         self.terms = terms
         self.allow = allow
         self.hits = 0
 
     def text(self, label: str, text: str, *, lines: bool = True) -> None:
         found: list[tuple[int, str]] = []
-        for pattern in self.terms:
+        for number, pattern in self.terms:
             for match in pattern.finditer(text):
+                if not match.group(0):
+                    raise CannotCheck(
+                        f"leak check: invalid pattern on line {number} of the word list"
+                    )
                 found.append((match.start(), redact(match.group(0))))
         for pattern in SHAPES:
             for match in pattern.finditer(text):

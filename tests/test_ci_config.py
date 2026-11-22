@@ -99,3 +99,10 @@ def test_dependabot_covers_every_ecosystem() -> None:
     assert updates["npm"]["directory"] == "/ui"
     for update in updates.values():
         assert update["schedule"]["interval"] == "weekly"
+
+
+def test_leak_secret_is_step_level_env_only(workflow: dict[str, Any]) -> None:
+    job = workflow["jobs"]["leak"]
+    assert "SENTREL_LEAK_WORDS" not in str(job.get("env", {}))
+    holders = [s for s in _steps(job) if "SENTREL_LEAK_WORDS" in str(s.get("env", {}))]
+    assert [s.get("name") for s in holders] == ["Leak check"]

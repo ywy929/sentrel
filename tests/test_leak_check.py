@@ -9,6 +9,8 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "leak_check.py"
 HOOKS = Path(__file__).resolve().parent.parent / "scripts" / "install-hooks.sh"
+SAFE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat"}
+TIMEOUT = 30
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -19,12 +21,13 @@ GIT_ENV = {
 
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "commit.gpgsign=false", *args],
         cwd=repo,
         check=True,
         capture_output=True,
         text=True,
-        env={**os.environ, **GIT_ENV},
+        env={**os.environ, **GIT_ENV, **SAFE_ENV},
+        timeout=TIMEOUT,
     )
     return result.stdout.strip()
 
@@ -35,8 +38,10 @@ def run(
     cmd = [sys.executable, str(SCRIPT), *args]
     if words is not None:
         cmd += ["--words", str(words)]
-    full_env = {**os.environ, **(env or {})}
-    return subprocess.run(cmd, cwd=repo, capture_output=True, text=True, env=full_env)
+    full_env = {**os.environ, **SAFE_ENV, **(env or {})}
+    return subprocess.run(
+        cmd, cwd=repo, capture_output=True, text=True, env=full_env, timeout=TIMEOUT
+    )
 
 
 @pytest.fixture
@@ -111,14 +116,16 @@ def test_author_and_committer_identity_are_scanned(repo: Path, words: Path) -> N
     (repo / "a.txt").write_text("one\n")
     git(repo, "add", "-A")
     subprocess.run(
-        ["git", "commit", "-q", "-m", "x"],
+        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"],
         cwd=repo,
         check=True,
-        env={**os.environ, **GIT_ENV, "GIT_AUTHOR_NAME": "Zorblat Smith"},
+        timeout=TIMEOUT,
+        env={**os.environ, **GIT_ENV, **SAFE_ENV, "GIT_AUTHOR_NAME": "Zorblat Smith"},
     )
     result = run(repo, "--range", f"{'0' * 40}..HEAD", words=words)
     assert result.returncode == 1
     assert "commit" in result.stdout
+    assert "zorblat" not in result.stdout.lower()
 
 
 def test_bundle_hit_fails(repo: Path, words: Path, tmp_path: Path) -> None:
@@ -223,9 +230,9 @@ def test_multi_word_terms_match_variants_with_offset_line(
     assert "a.txt:2: matched f…(" in result.stdout.lower()
 
 
-@pytest.mark.parametrize("line", ["re:(unclosed", "re:", "re:x*"])
+@pytest.mark.parametrize("line", ["re:(unclosed", "re:", "re:x*", "re:\\b", "re:(?=x)"])
 def test_bad_regex_line_exits_2_without_the_pattern(repo: Path, tmp_path: Path, line: str) -> None:
-    (repo / "a.txt").write_text("clean\n")
+    (repo / "a.txt").write_text("clean x\n")
     commit(repo)
     bad = tmp_path / "bad.txt"
     bad.write_text(f"# c\n{line}\n")
@@ -341,7 +348,12 @@ def test_clean_repo_passes(repo: Path, words: Path) -> None:
 
 def install(repo: Path, *extra: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["sh", str(HOOKS), *extra], cwd=cwd or repo, capture_output=True, text=True
+        ["sh", str(HOOKS), *extra],
+        cwd=cwd or repo,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        env={**os.environ, **SAFE_ENV},
     )
 
 
@@ -389,6 +401,8 @@ def test_hook_skips_when_the_script_is_absent(repo: Path) -> None:
         input="refs/heads/main abc refs/heads/main def\n",
         capture_output=True,
         text=True,
+        timeout=TIMEOUT,
+        env={**os.environ, **SAFE_ENV},
     )
     assert result.returncode == 0
     assert "skipping" in result.stderr
