@@ -3,7 +3,10 @@ connects to EMQX's WebSocket listener (``ws://<host>:<8083 mapped>/mqtt``), and 
 through the live forwarder to the API like any other (``tests/emqx.py``)."""
 
 import asyncio
+import shutil
+import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -86,3 +89,18 @@ async def test_e2e_simulator_uplink_over_websockets_is_stored(
         "air.humidity",
         "door.open",
     }
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("curl") is None, reason="no curl")
+def test_e2e_verify_script_handshake_is_accepted_by_the_real_listener(broker: Broker) -> None:
+    # The post-deploy checker's MQTT check must see a real EMQX answer its upgrade with a 101.
+    script = Path(__file__).resolve().parent.parent / "scripts" / "verify_public.sh"
+    base = broker.ws_url.removeprefix("ws://").removesuffix("/mqtt")
+    out = subprocess.run(
+        ["bash", str(script), f"http://{base}", f"http://{base}"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert "ok    mqtt host /mqtt accepts the WebSocket upgrade" in out.stdout, out.stdout

@@ -1,10 +1,12 @@
 """scripts/leak_check.py: forbidden words and secret shapes in files, commits and bundles."""
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -401,6 +403,47 @@ def test_wide_text_added_in_a_range_is_scanned(repo: Path, words: Path) -> None:
     (repo / "wide.txt").write_bytes("zorblat\n".encode("utf-16"))
     commit(repo)
     assert run(repo, "--range", f"{first}..HEAD", words=words).returncode == 1
+
+
+def test_wide_text_added_then_removed_in_a_range_is_scanned(repo: Path, words: Path) -> None:
+    # git's diff calls a UTF-16 file binary, so the added-lines scan sees nothing of it.
+    (repo / "a.txt").write_text("one\n")
+    first = commit(repo)
+    (repo / "wide.txt").write_bytes("zorblat\n".encode("utf-16"))
+    commit(repo)
+    (repo / "wide.txt").unlink()
+    commit(repo)
+    result = run(repo, "--range", f"{first}..HEAD", words=words)
+    assert result.returncode == 1
+    assert "wide.txt" in result.stdout and "orblat" not in result.stdout + result.stderr
+
+
+def test_a_term_in_a_ref_name_never_reaches_the_output(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    commit(repo)
+    for spec in ("zorblat-gone..HEAD", "HEAD..zorblat-gone"):
+        result = run(repo, "--range", spec, words=words)
+        assert result.returncode == 2
+        assert "orblat" not in (result.stdout + result.stderr).lower()
+
+
+def _load_module() -> Any:
+    spec = importlib.util.spec_from_file_location("leak_check_under_test", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "output", [b"abc missing\n", b"abc blob 10\nshort", b"abc blob", b"", b"abc blob x\nzz\n"]
+)
+def test_a_cut_short_cat_file_answer_cannot_check(output: bytes) -> None:
+    module = _load_module()
+    done = subprocess.CompletedProcess([], 0, stdout=output, stderr=b"")
+    module.git = lambda *args, **kwargs: done
+    with pytest.raises(module.CannotCheck):
+        module.read_blobs(["abc"], ["a.txt"])
 
 
 def test_missing_blob_cannot_check_in_range_mode(repo: Path, words: Path) -> None:

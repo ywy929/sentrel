@@ -19,7 +19,9 @@ caught. A zero or empty A means every commit not on any remote, or the whole his
 --bundle DIR scans a built directory. --history is a one-off for before the repository goes
 public: it scans every blob and every commit ever recorded, in all refs. It is slow and is not
 used by CI or the hook. Files are read as UTF-8, except that a UTF-16 or UTF-32 byte-order mark
-selects that decoding (checked before the binary probe, since wide text is full of NULs). A
+selects that decoding (checked before the binary probe, since wide text is full of NULs); in
+--range mode a BOM-marked wide file that a commit adds or changes is scanned as a whole blob,
+because git's diff calls it binary and lists no added lines for it. A
 UTF-16 or UTF-32 file with no BOM cannot be told from binary: it stays "binary" and is
 skipped. A file whose first 8000 bytes hold a NUL is binary and skipped; files over 5 MB are
 skipped with a warning.
@@ -154,8 +156,15 @@ def git(*args: str, data: bytes | None = None) -> subprocess.CompletedProcess[by
 def git_ok(*args: str) -> bytes:
     result = git(*args)
     if result.returncode != 0:
-        first = (result.stderr.decode("utf-8", errors="replace").splitlines() or ["git failed"])[0]
-        raise CannotCheck(f"leak check: git {args[0]} failed: {first}")
+        # git's own message can quote a ref or path, and a ref name can hold a forbidden word.
+        raise CannotCheck(f"leak check: git {args[0]} failed (exit {result.returncode})")
+    return result.stdout
+
+
+def git_ok_input(*args: str, data: str) -> bytes:
+    result = git(*args, data=data.encode())
+    if result.returncode != 0:
+        raise CannotCheck(f"leak check: git {args[0]} failed")
     return result.stdout
 
 
@@ -179,7 +188,7 @@ def commits_in(range_spec: str, ci: bool) -> list[str]:
         if not ci:
             if git("cat-file", "-e", f"{before}^{{commit}}").returncode != 0:
                 raise CannotCheck(
-                    f"leak check: {before[:12]} is not in this clone (someone else pushed?); "
+                    "leak check: the range base is not in this clone (someone else pushed?); "
                     "run git fetch, then push again"
                 )
             git_ok("rev-list", f"{before}..{after}")
@@ -204,18 +213,86 @@ def scan_tree(scanner: Scanner, rev: str) -> None:
             print(f"leak check: skipping {path}: over 5 MB", file=sys.stderr)
             continue
         wanted.append((sha, path))
-    out = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha, _ in wanted).encode())
+    blobs = read_blobs([sha for sha, _ in wanted], [path for _, path in wanted])
+    for (_, path), blob in zip(wanted, blobs, strict=True):
+        scanner.data(path, blob)
+
+
+def read_blobs(shas: list[str], labels: list[str]) -> list[bytes]:
+    """The content of each blob, from one ``git cat-file --batch``; anything short of a full
+    answer (a missing blob, truncated output) is "cannot check", never a clean result."""
+    out = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha in shas).encode())
     if out.returncode != 0:
         raise CannotCheck("leak check: git cat-file failed")
     data, at = out.stdout, 0
-    for _, path in wanted:
-        header_end = data.index(b"\n", at)
-        header = data[at:header_end].split()
+    blobs: list[bytes] = []
+    for label in labels:
+        header_end = data.find(b"\n", at)
+        header = data[at:header_end].split() if header_end >= 0 else []
         if len(header) != 3 or not header[2].isdigit():
-            raise CannotCheck(f"leak check: cannot read {path}: git cat-file gave no content")
+            raise CannotCheck(f"leak check: cannot read {label}: git cat-file gave no content")
         size = int(header[2])
-        scanner.data(path, data[header_end + 1 : header_end + 1 + size])
+        if header_end + 1 + size > len(data):
+            raise CannotCheck(f"leak check: cannot read {label}: git cat-file output is cut short")
+        blobs.append(data[header_end + 1 : header_end + 1 + size])
         at = header_end + 1 + size + 1
+    return blobs
+
+
+def scan_added_wide_blobs(scanner: Scanner, shas: list[str]) -> None:
+    """Blobs each commit adds or changes that start with a UTF-16 or UTF-32 byte-order mark.
+
+    ``git log -p`` calls such a file binary and prints no lines, so a word added and removed
+    again inside the range would go unseen. The whole blob is scanned instead."""
+    if not shas:
+        return
+    out = git(
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "--stdin",
+        "--no-walk=unsorted",
+        "--raw",
+        "--numstat",
+        "--no-abbrev",
+        "--no-color",
+        "--no-ext-diff",
+        "--diff-filter=AM",
+        "--diff-merges=first-parent",
+        "--format=commit %H",
+        data="".join(f"{sha}\n" for sha in shas).encode(),
+    )
+    if out.returncode != 0:
+        raise CannotCheck("leak check: git log failed")
+    sha = ""
+    raw: list[tuple[str, str, str]] = []
+    binary: set[tuple[str, str]] = set()
+    for line in out.stdout.decode("utf-8", errors="replace").split("\n"):
+        if line.startswith("commit "):
+            sha = line.split()[1]
+        elif line.startswith(":"):
+            meta, _, path = line.partition("\t")
+            fields = meta.split()
+            if fields[1] != "160000" and set(fields[3]) != {"0"}:
+                raw.append((sha, fields[3], path))
+        elif line.startswith("-\t-\t"):  # numstat: git calls this file binary
+            binary.add((sha, line[4:]))
+    found = {blob: (c, path) for c, blob, path in raw if (c, path) in binary}
+    if not found:
+        return
+    shas = list(found)
+    probe = git_ok_input(
+        "cat-file", "--batch-check=%(objectsize)", data="".join(f"{b}\n" for b in shas)
+    )
+    sizes = probe.decode().split()
+    if len(sizes) != len(shas) or not all(size.isdigit() for size in sizes):
+        raise CannotCheck("leak check: cannot read an added file: its blob is missing")
+    shas = [b for b, size in zip(shas, sizes, strict=True) if int(size) <= MAX_BYTES]
+    blobs = read_blobs(shas, [found[b][1] for b in shas])
+    for blob_sha, blob in zip(shas, blobs, strict=True):
+        if any(blob.startswith(bom) for bom, _ in WIDE_BOMS):
+            commit_sha, path = found[blob_sha]
+            scanner.data(f"commit {commit_sha[:7]} {path}", blob)
 
 
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -342,6 +419,7 @@ def run(args: argparse.Namespace) -> int:
         for sha in commits:
             scanner.text(f"commit {sha[:7]}", commit_text(sha), lines=False)
         scan_added_lines(scanner, commits)
+        scan_added_wide_blobs(scanner, commits)
     if args.history:
         scan_history(scanner)
 

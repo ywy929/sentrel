@@ -4,6 +4,7 @@ the API, whose own 404 (the backstop) would otherwise make the check pass."""
 
 import re
 import shutil
+import socket
 import subprocess
 import threading
 from collections.abc import Callable, Iterator
@@ -37,7 +38,14 @@ def _api(path: str) -> Answer:
 
 
 def _broker(path: str) -> Answer:
-    return 404, {}, b""  # EMQX's WebSocket listener: nothing but the upgrade on /mqtt
+    """EMQX's WebSocket listener: the upgrade on /mqtt, nothing else."""
+    if path == "/mqtt":
+        return (
+            101,
+            {"upgrade": "websocket", "sec-websocket-accept": "x3JJHMbDL1EzLkh9GBhXDw=="},
+            b"",
+        )
+    return 404, {}, b""
 
 
 def _dashboard(path: str) -> Answer:
@@ -90,15 +98,26 @@ def _serve(answer: Callable[[str], Answer]) -> tuple[ThreadingHTTPServer, str]:
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
+def _closed_port_url() -> str:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
+
+
 @pytest.fixture
-def edges() -> Iterator[Callable[[Callable[[str], Answer], Callable[[str], Answer]], str]]:
+def edges() -> Iterator[Callable[..., str]]:
     """Starts a UI edge and an MQTT edge; returns the script's output and exit code."""
     servers: list[ThreadingHTTPServer] = []
 
-    def run(ui: Callable[[str], Answer], mqtt: Callable[[str], Answer]) -> str:
+    def run(ui: Callable[[str], Answer], mqtt: Callable[[str], Answer] | None) -> str:
+        """``mqtt`` None: a port with nothing listening."""
         ui_server, ui_url = _serve(ui)
-        mqtt_server, mqtt_url = _serve(mqtt)
-        servers.extend([ui_server, mqtt_server])
+        servers.append(ui_server)
+        if mqtt is None:
+            mqtt_url = _closed_port_url()
+        else:
+            mqtt_server, mqtt_url = _serve(mqtt)
+            servers.append(mqtt_server)
         out = subprocess.run(
             ["bash", str(SCRIPT), ui_url, mqtt_url],
             capture_output=True,
@@ -165,18 +184,28 @@ def test_the_api_answering_on_the_mqtt_host_fails(edges: Callable[..., str]) -> 
     assert "mqtt host" in out and "FAIL" in out
 
 
-def test_an_argument_starting_with_a_dash_is_a_url_not_an_option(
-    edges: Callable[..., str],
-) -> None:
-    # `curl -h/healthz` would print curl's help and exit 0; after `--` it is just a bad URL.
-    del edges
+def test_an_unrouted_mqtt_host_gets_the_edge_404_and_fails(edges: Callable[..., str]) -> None:
+    # No ingress rule for the hostname: Cloudflare's catch-all 404 has no request id and no
+    # dashboard, so only the missing upgrade shows it.
+    out = edges(_edge(UI_HOST), lambda path: (404, {}, b""))
+    assert out.startswith("exit=1"), out
+    assert "WebSocket upgrade" in out
+
+
+def test_an_unreachable_mqtt_host_fails(edges: Callable[..., str]) -> None:
+    out = edges(_edge(UI_HOST), None)
+    assert out.startswith("exit=1"), out
+    assert "did not accept a WebSocket upgrade" in out
+
+
+@pytest.mark.parametrize("args", [["-h", "-h"], ["https://ok.example", "-o"], ["ftp://x", "y"]])
+def test_arguments_must_be_http_urls(args: list[str]) -> None:
     out = subprocess.run(
-        ["bash", str(SCRIPT), "-h", "-h"], capture_output=True, text=True, timeout=120, check=False
+        ["bash", str(SCRIPT), *args], capture_output=True, text=True, timeout=20, check=False
     )
-    text = out.stdout + out.stderr
-    assert out.returncode == 1, text
-    assert "Usage: curl" not in text
-    assert "status 000" in text
+    assert out.returncode == 2
+    assert "usage" in out.stderr.lower()
+    assert "Usage: curl" not in out.stdout + out.stderr
 
 
 def test_usage_without_arguments() -> None:
