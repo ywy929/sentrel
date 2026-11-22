@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-REQUIRED_JOBS = {"python", "ui", "audit"}
+REQUIRED_JOBS = {"python", "ui", "audit", "leak"}
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s|$)")
 
 

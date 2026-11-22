@@ -1,0 +1,3 @@
+# Exact strings the leak check ignores (placeholders, not secrets). One per line.
+runtime@sentrel-test.iam.gserviceaccount.com
+signer@sentrel-test.iam.gserviceaccount.com
