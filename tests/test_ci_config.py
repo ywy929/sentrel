@@ -35,7 +35,8 @@ def test_every_job_is_bounded(workflow: dict[str, Any]) -> None:
 
 def test_superseded_runs_are_cancelled(workflow: dict[str, Any]) -> None:
     concurrency = workflow["concurrency"]
-    assert concurrency["cancel-in-progress"] is True
+    # Cancel superseded runs on branches, never a run on main.
+    assert concurrency["cancel-in-progress"] == "${{ github.ref != 'refs/heads/main' }}"
     assert "github.ref" in concurrency["group"]
 
 
@@ -72,12 +73,20 @@ def test_ui_job_checks_the_ui(workflow: dict[str, Any]) -> None:
     assert "npm --prefix ui ci" in runs and "npm --prefix ui run check" in runs
 
 
+def test_checkouts_do_not_persist_credentials(workflow: dict[str, Any]) -> None:
+    for name, job in workflow["jobs"].items():
+        for step in _steps(job):
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
+
+
 def test_audit_job_fails_on_runtime_advisories_only(workflow: dict[str, Any]) -> None:
     steps = _steps(workflow["jobs"]["audit"])
     blocking = " ".join(
         str(s["run"]) for s in steps if "run" in s and not s.get("continue-on-error")
     )
-    assert "pip-audit" in blocking and "--no-dev" in blocking
+    assert re.search(r"pip-audit@\d+\.\d+\.\d+", blocking), "pip-audit must be pinned"
+    assert "npm --prefix ui ci" not in blocking and "--no-dev" in blocking
     assert "--omit=dev --audit-level=high" in blocking
     advisory = [s for s in steps if s.get("continue-on-error") is True]
     assert advisory and all("npm" in str(s["run"]) for s in advisory)
@@ -86,7 +95,7 @@ def test_audit_job_fails_on_runtime_advisories_only(workflow: dict[str, Any]) ->
 def test_dependabot_covers_every_ecosystem() -> None:
     config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
     updates = {u["package-ecosystem"]: u for u in config["updates"]}
-    assert set(updates) == {"uv", "npm", "docker", "github-actions"}
+    assert set(updates) == {"uv", "npm", "docker", "docker-compose", "github-actions"}
     assert updates["npm"]["directory"] == "/ui"
     for update in updates.values():
         assert update["schedule"]["interval"] == "weekly"

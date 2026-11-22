@@ -470,9 +470,10 @@ def test_models_match_migrations(alembic_cfg_fresh_db: tuple[Config, str]) -> No
 
 def test_every_migration_states_deploy_order() -> None:
     directory = Path(ScriptDirectory.from_config(alembic_config("postgresql://unused")).dir)
-    lines = {"Deploy: expand (migrate before code).", "Deploy: contract (code before migrate)."}
+    allowed = {"Deploy: expand (migrate before code).", "Deploy: contract (code before migrate)."}
     files = sorted((directory / "versions").glob("*.py"))
     assert files
     for path in files:
         docstring = ast.get_docstring(ast.parse(path.read_text())) or ""
-        assert lines & set(docstring.splitlines()), f"{path.name} states no deploy order"
+        stated = [line for line in docstring.splitlines() if line.startswith("Deploy:")]
+        assert len(stated) == 1 and stated[0] in allowed, f"{path.name}: {stated}"
