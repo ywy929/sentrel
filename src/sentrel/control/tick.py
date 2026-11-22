@@ -27,9 +27,11 @@ commands changed after the profile was saved (``ValidationFailed``), the site wa
 since the lock check or the device's vendor takes no commands (``Conflict``), or the device
 went away (``NotFound``). A schedule or tenant that fails outright is logged; the tick goes on.
 
-**Budget.** No schedule is started once ``TICK_BUDGET_S`` has passed since the tick began; each
-one left is counted ``skipped`` and stays unclaimed, so the next tick fires it. A schedule
-already started sends all its commands. Tenants not reached are left for the next tick.
+**Budget.** Steps 1 and 2 run for every tenant first. The schedules of all tenants are then
+worked through as one list, starting at a place that moves each minute (``rotation``), and
+none is started once ``TICK_BUDGET_S`` has passed since the tick began. Each one left, in any
+tenant, is counted ``skipped`` and stays unclaimed, so the next tick fires it, and one warning
+gives the count. A schedule already started sends all its commands.
 """
 
 import logging
@@ -52,6 +54,7 @@ from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound, ValidationFailed
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.rotation import rotated
 from sentrel.tenancy.models import Tenant
 
 logger = logging.getLogger("sentrel.control.tick")
@@ -242,9 +245,8 @@ async def run_tick(
             )
         ).all()
     counts = TickCounts()
+    work: list[tuple[UUID, _Due]] = []
     for tenant_id in tenant_ids:
-        if clock() - start >= budget_s:
-            break
         counts.tenants += 1
         try:
             counts.abandoned += await _abandon(tenant_id, now)
@@ -253,12 +255,19 @@ async def run_tick(
             logger.exception("control tick: tenant %s failed", tenant_id)
             continue
         counts.schedules += len(schedules)
-        for due in schedules:
-            if clock() - start >= budget_s:
-                counts.skipped += 1
-                continue
-            try:
-                await _apply(tenant_id, due, now, senders, counts)
-            except Exception:
-                logger.exception("control tick: schedule %s failed", due.schedule_id)
+        work.extend((tenant_id, due) for due in schedules)
+    for tenant_id, due in rotated(work, now):
+        if clock() - start >= budget_s:
+            counts.skipped += 1
+            continue
+        try:
+            await _apply(tenant_id, due, now, senders, counts)
+        except Exception:
+            logger.exception("control tick: schedule %s failed", due.schedule_id)
+    if counts.skipped:
+        logger.warning(
+            "control tick: %.0f s budget spent, %d schedules skipped until the next tick",
+            budget_s,
+            counts.skipped,
+        )
     return counts

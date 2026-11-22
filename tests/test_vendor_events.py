@@ -4,6 +4,7 @@ The worlds are the telemetry pull's (``tests/test_vendor_pull.py``): the fake cl
 in-process through ``httpx.ASGITransport`` and its clock follows the test's ``NOW``.
 """
 
+import logging
 import math
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sentrel.db.session import system_session
 from sentrel.devices.models import Gateway
 from sentrel.fakevendors.data import HISTORY_SECONDS, SLOT_SECONDS, FakeDevice, readings_at
+from sentrel.rotation import rotated
 from sentrel.vendors import base, events
 from sentrel.vendors.base import VendorEvent
 from sentrel.vendors.chillnet import ChillnetAdapter
@@ -272,21 +274,42 @@ async def test_events_route_requires_scheduler_secret(client: httpx.AsyncClient)
     }
 
 
-async def test_event_pull_budget(secret: None, owner_conn: AsyncConnection) -> None:
-    """A gateway not started within the budget is counted ``unstarted``; nothing of it is
-    read. The next run reads it (the window re-reads the last six hours anyway)."""
+async def _two_gateways(tenant_slug: str = "acme") -> tuple[World, Gateway]:
+    """A chillnet world whose integration has a second gateway with device room-2."""
     w = await _world(
-        vendor="chillnet", vendor_devices=("room-1", "room-2"), our_devices=("room-1",)
+        vendor="chillnet",
+        vendor_devices=("room-1", "room-2"),
+        our_devices=("room-1",),
+        slug=tenant_slug,
     )
     site = await make_site(w.tenant, "depot-south")
     second = await make_gateway(site, "Gateway 2", kind="vendor_cloud", integration=w.integration)
     device_type = await make_device_type(w.tenant, "Room sensor 2")
     await make_device(await make_zone(site), device_type, "room-2", "Room 2", gateway=second)
+    return w, second
+
+
+def _fetched_devices(w: World) -> list[str]:
+    seen: list[str] = []
+
+    def record(request: httpx.Request) -> bool:
+        seen.extend(d for d in ("room-1", "room-2") if f"/{d}/" in request.url.path)
+        return False
+
+    w.faults.fail = record
+    return seen
+
+
+async def test_event_pull_budget(secret: None, owner_conn: AsyncConnection) -> None:
+    """A gateway not started within the budget is counted ``unstarted``; nothing of it is
+    read. The next run reads it (the window re-reads the last six hours anyway)."""
+    w, second = await _two_gateways()
     elapsed = [0.0]
     w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)  # each fetch: 200 s
+    ordered = sorted([(w.gateway.id, "room-1"), (second.id, "room-2")])
+    [(_, started), _] = rotated(ordered, NOW)
 
     counts = await events.pull_events_due(NOW, http=w.http, clock=lambda: elapsed[0])
-    started = "room-1" if w.gateway.id < second.id else "room-2"
     assert counts == events.EventPullCounts(
         tenants=1,
         integrations=1,
@@ -301,3 +324,48 @@ async def test_event_pull_budget(secret: None, owner_conn: AsyncConnection) -> N
     assert len(await _stored(owner_conn)) == len(_expected_door_events("room-1", NOW)) + len(
         _expected_door_events("room-2", NOW)
     )
+
+
+async def test_event_pull_budget_breach_between_tenants_counts_and_warns(
+    secret: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The budget runs out after the first tenant's gateway: the other tenant's gateway is
+    still listed and counted ``unstarted``, and one warning gives the count."""
+    first = await _world(vendor="chillnet", slug="acme")
+    other = await _world(vendor="chillnet", slug="zeta")
+    # One fake cloud answers both (the same base URL); both tenants' devices are room-1.
+    elapsed = [0.0]
+    first.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)
+    with caplog.at_level(logging.WARNING, logger="sentrel.vendors.events"):
+        counts = await events.pull_events_due(NOW, http=first.http, clock=lambda: elapsed[0])
+    assert counts == events.EventPullCounts(
+        tenants=2,
+        integrations=2,
+        gateways=2,
+        inserted=len(_expected_door_events("room-1", NOW)),
+        unstarted=1,
+    )
+    [warning] = [r for r in caplog.records if r.name == "sentrel.vendors.events"]
+    assert warning.levelno == logging.WARNING
+    assert "1 gateways unstarted" in warning.getMessage()
+    for named in (first.tenant.id, other.tenant.id, first.gateway.id, other.gateway.id):
+        assert str(named) not in warning.getMessage()
+
+
+async def test_event_pull_rotates_so_slow_early_gateways_cannot_starve_later_ones(
+    secret: None,
+) -> None:
+    """With a budget that fits one gateway, two runs a minute apart reach different ones."""
+    w, _ = await _two_gateways()
+    elapsed = [0.0]
+    w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)
+    reached = []
+    for at in (NOW, NOW + timedelta(minutes=1)):
+        seen = _fetched_devices(w)
+        elapsed[0] = 0.0
+        w.clock.at = at
+        counts = await events.pull_events_due(at, http=w.http, clock=lambda: elapsed[0])
+        assert counts.unstarted == 1
+        reached.append(seen)
+    assert len(reached[0]) == len(reached[1]) == 1
+    assert reached[0] != reached[1]

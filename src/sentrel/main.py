@@ -71,9 +71,15 @@ error_logger = logging.getLogger("sentrel.error")
 refusal_logger = logging.getLogger("sentrel.internal")
 
 
+def _escaped(text: str) -> str:
+    """``text`` with control characters escaped (``repr`` style), so it stays on one line."""
+    return repr(text)[1:-1]
+
+
 def _loggable_path(path: str) -> str:
-    """The request path for the access log; a local blob URL's path is its bearer token."""
-    return "/blobs/<token>" if path.startswith("/blobs/") else path
+    """The request path for the access log, escaped; a local blob URL's path is its bearer
+    token."""
+    return "/blobs/<token>" if path.startswith("/blobs/") else _escaped(path)
 
 
 _HTTP_CODES = {
@@ -122,6 +128,9 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     return _envelope(exc.status_code, code, message, None, headers)
 
 
+MAX_LOGGED_PATH = 200
+
+
 class InternalRefusalMiddleware:
     """Refuse ``/internal/*`` to anything that came through the Cloudflare tunnel.
 
@@ -140,9 +149,11 @@ class InternalRefusalMiddleware:
             and scope["path"].startswith("/internal/")
             and any(name == b"cf-connecting-ip" for name, _ in scope["headers"])
         ):
-            # The header's value (a client address) is not logged.
+            # The header's value (a client address) is not logged; the path is the caller's.
             refusal_logger.warning(
-                "refused %s %s: arrived through the tunnel", scope["method"], scope["path"]
+                "refused %s %s: arrived through the tunnel",
+                scope["method"],
+                _escaped(scope["path"])[:MAX_LOGGED_PATH],
             )
             await _envelope(404, "not_found", "Not Found")(scope, receive, send)
             return

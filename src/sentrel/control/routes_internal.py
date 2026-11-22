@@ -2,7 +2,7 @@
 
 Runs ``tick.run_tick`` with the app's command senders (``app.state.senders``, built once in
 the lifespan); it builds none of its own. The tick stops starting schedules after
-``tick.TICK_BUDGET_S`` and reports those it left as ``skipped``.
+``tick.TICK_BUDGET_S`` and reports those it left, in every tenant, as ``skipped``.
 """
 
 from datetime import UTC, datetime

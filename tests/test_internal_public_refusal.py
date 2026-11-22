@@ -77,6 +77,22 @@ async def test_internal_with_cf_header_404_for_every_internal_route(
     assert len(access) == 1 and "-> 404" in access[0].getMessage()
 
 
+async def test_refusal_logs_the_path_escaped_and_clipped(
+    client: httpx.AsyncClient, records: list[logging.LogRecord]
+) -> None:
+    path = "/internal/x%0Afake%20line%1B[31m" + "y" * 400
+    r = await client.post(path, headers=TUNNEL)
+    assert r.status_code == 404
+    [refusal] = [rec for rec in records if rec.levelno == logging.WARNING]
+    message = refusal.getMessage()
+    assert "\n" not in message and "\x1b" not in message
+    assert "\\n" in message and "\\x1b" in message  # escaped, still readable
+    logged = message.split(" ", 2)[2]
+    assert len(logged) <= 200 + len(": arrived through the tunnel")
+    [access] = [rec for rec in records if rec.name == "sentrel.access"]
+    assert "\n" not in access.getMessage() and "\x1b" not in access.getMessage()
+
+
 async def test_cf_header_case_and_empty_value_still_refused(client: httpx.AsyncClient) -> None:
     for headers in ({"CF-CONNECTING-IP": "203.0.113.77"}, {"cf-connecting-ip": ""}):
         r = await client.post("/internal/broker/authenticate", headers=headers, json={})

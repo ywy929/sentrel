@@ -6,6 +6,7 @@ in-process fake chillnet cloud, with a counting transport in front of it.
 
 import asyncio
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,7 @@ from sentrel.devices.models import Device
 from sentrel.fakevendors import chillnet as fake_chillnet
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.rotation import rotated
 from sentrel.tenancy.models import Tenant
 from tests.conftest import TEST_SCHEDULER_SECRET
 from tests.factories import (
@@ -490,6 +492,19 @@ async def test_tick_route_requires_scheduler_secret(
     assert len(w.broker.targets) == 1
 
 
+class SlowBroker(FakeBroker):
+    """Each send moves the injected clock on by ``seconds``."""
+
+    def __init__(self, elapsed: list[float], seconds: float) -> None:
+        super().__init__()
+        self.elapsed = elapsed
+        self.seconds = seconds
+
+    async def send(self, target: SendTarget) -> str | None:
+        self.elapsed[0] += self.seconds
+        return await super().send(target)
+
+
 async def test_tick_budget_stops_new_work_and_counts_skipped() -> None:
     """A schedule not started within the budget is left unclaimed, counted ``skipped``, and
     fires on the next tick. A schedule already started finishes its sends."""
@@ -497,16 +512,9 @@ async def test_tick_budget_stops_new_work_and_counts_skipped() -> None:
     other_zone = await make_zone(w.site, "Freezer 2")
     await make_device(other_zone, w.device_type, "fridge-other", "Fridge other")
     other = await _schedule(other_zone, w.device_type, STEPS)
-    first, second = sorted([w.schedule, other], key=lambda s: s.id)
+    first, second = rotated(sorted([w.schedule, other], key=lambda s: s.id), at(6, 30))
     elapsed = [0.0]
-
-    class SlowBroker(FakeBroker):
-        async def send(self, target: SendTarget) -> str | None:
-            elapsed[0] += 200  # each send: 200 s
-            return await super().send(target)
-
-    slow = SlowBroker()
-    senders = Senders(broker=slow, vendor=FakeBroker())
+    senders = Senders(broker=SlowBroker(elapsed, 200), vendor=FakeBroker())
     counts = await run_tick(at(6, 30), senders=senders, clock=lambda: elapsed[0])
     sends_of_first = 2 if first is w.schedule else 1
     # The first schedule started at 0 s and sent every command, even past the budget; the
@@ -527,31 +535,56 @@ async def test_tick_budget_stops_new_work_and_counts_skipped() -> None:
     assert await _last_boundary(second) == at(6, 0)
 
 
-async def test_tick_budget_leaves_unreached_tenants_alone() -> None:
+async def test_tick_budget_breach_between_tenants_counts_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The budget runs out after the first tenant's schedule: the other tenant's schedule is
+    still listed, counted ``skipped`` and left unclaimed, and one warning gives the count."""
     w = await _world(devices=1)
-    elapsed = [0.0]
-
-    class SlowBroker(FakeBroker):
-        async def send(self, target: SendTarget) -> str | None:
-            elapsed[0] += 500
-            return await super().send(target)
-
-    late = await make_tenant("zeta")  # listed after acme only if its id sorts later
+    late = await make_tenant("zeta")
     late_site = await make_site(late, timezone="UTC")
     await _set_lock(late_site, False)
     late_type = await _typed(late)
     late_zone = await make_zone(late_site)
     await make_device(late_zone, late_type, "fridge-z", "Fridge Z")
     late_schedule = await _schedule(late_zone, late_type, STEPS)
-    first_tenant = min(w.tenant.id, late.id)
+    by_tenant = sorted([(w.tenant.id, w.schedule), (late.id, late_schedule)], key=lambda p: p[0])
+    (_, reached), (_, unreached) = rotated(by_tenant, at(6, 30))
 
-    senders = Senders(broker=SlowBroker(), vendor=FakeBroker())
-    counts = await run_tick(at(6, 30), senders=senders, clock=lambda: elapsed[0])
-    assert counts.tenants == 1 and counts.fired == 1
-    reached = w.schedule if first_tenant == w.tenant.id else late_schedule
-    unreached = late_schedule if reached is w.schedule else w.schedule
+    elapsed = [0.0]
+    senders = Senders(broker=SlowBroker(elapsed, 500), vendor=FakeBroker())
+    with caplog.at_level(logging.WARNING, logger="sentrel.control.tick"):
+        counts = await run_tick(at(6, 30), senders=senders, clock=lambda: elapsed[0])
+    assert counts == TickCounts(
+        tenants=2, schedules=2, fired=1, commands=1, dispatched=1, skipped=1
+    )
     assert await _last_boundary(reached) == at(6, 0)
     assert await _last_boundary(unreached) is None
+    [warning] = [r for r in caplog.records if r.name == "sentrel.control.tick"]
+    assert warning.levelno == logging.WARNING
+    assert "1 schedules skipped" in warning.getMessage()
+    for named in (w.tenant.id, late.id, w.schedule.id, late_schedule.id):
+        assert str(named) not in warning.getMessage()
+
+
+async def test_tick_rotates_its_start_so_a_cut_list_is_not_always_the_same() -> None:
+    """With a budget that fits one schedule, two runs a minute apart start different ones."""
+    w = await _world(devices=1)
+    other_zone = await make_zone(w.site, "Freezer 2")
+    await make_device(other_zone, w.device_type, "fridge-other", "Fridge other")
+    other = await _schedule(other_zone, w.device_type, STEPS)
+    started = []
+    elapsed = [0.0]
+    for minute in (30, 31):
+        async with system_session() as s:
+            await s.execute(update(ZoneSchedule).values(last_boundary_at=None))
+        elapsed[0] = 0.0
+        senders = Senders(broker=SlowBroker(elapsed, 200), vendor=FakeBroker())
+        counts = await run_tick(at(6, minute), senders=senders, clock=lambda: elapsed[0])
+        assert (counts.fired, counts.skipped) == (1, 1)
+        claimed = [s for s in (w.schedule, other) if await _last_boundary(s) is not None]
+        started.append(claimed[0].id)
+    assert started[0] != started[1]
 
 
 def test_tick_budget_is_under_the_scheduler_timeout() -> None:

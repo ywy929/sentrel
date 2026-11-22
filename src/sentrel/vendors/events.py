@@ -14,9 +14,11 @@ with ``source="vendor"`` and ``strict=False`` (an invalid event is dropped, not 
 vendor error fails the gateway, and nothing from it is ingested. An event for a vendor device
 that is not a live device of the gateway is ``skipped``.
 
-No gateway is started once ``EVENT_PULL_BUDGET_S`` has passed since the run began; each one
-left is counted ``unstarted``, and the next run's window covers it. Tenants not reached are
-left for the next run.
+Every tenant's gateways are listed first, then worked through as one list, starting at a place
+that moves each minute (``rotation``), so slow gateways early in the list cannot shut out the
+same later ones every run. None is started once ``EVENT_PULL_BUDGET_S`` has passed since the
+run began; each one left, in any tenant, is counted ``unstarted`` (the next run's window covers
+it), and one warning gives the count.
 """
 
 import logging
@@ -33,6 +35,7 @@ from sentrel.db.session import system_session, tenant_session
 from sentrel.devices.models import Device, Gateway
 from sentrel.events.ingest import EventIn, ingest_events
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.rotation import rotated
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors import credentials
 from sentrel.vendors.base import REGISTRY, VendorEvent
@@ -205,9 +208,8 @@ async def pull_events_due(
             )
         ).all()
     counts = EventPullCounts()
+    work: list[tuple[UUID, UUID, _Target]] = []
     for tenant_id in tenant_ids:
-        if clock() - start >= budget_s:
-            break
         counts.tenants += 1
         try:
             integrations, targets = await _targets(tenant_id)
@@ -217,20 +219,27 @@ async def pull_events_due(
             continue
         counts.integrations += integrations
         counts.gateways += len(targets)
-        for gateway_id, target in targets.items():
-            if clock() - start >= budget_s:
-                counts.unstarted += 1
-                continue
-            # Counts of a failed gateway's events stay at zero: ingesting starts only after
-            # the whole fetch succeeded. A later database error keeps what was written.
-            try:
-                await _pull_gateway(tenant_id, gateway_id, target, now, http, counts)
-            except SQLAlchemyError:
-                logger.warning("vendor events of gateway %s: storing failed", gateway_id)
-                counts.failed += 1
-            except Exception as exc:
-                logger.warning(
-                    "vendor events of gateway %s failed (%s)", gateway_id, type(exc).__name__
-                )
-                counts.failed += 1
+        work.extend((tenant_id, gateway_id, target) for gateway_id, target in targets.items())
+    for tenant_id, gateway_id, target in rotated(work, now):
+        if clock() - start >= budget_s:
+            counts.unstarted += 1
+            continue
+        # Counts of a failed gateway's events stay at zero: ingesting starts only after the
+        # whole fetch succeeded. A later database error keeps what was written.
+        try:
+            await _pull_gateway(tenant_id, gateway_id, target, now, http, counts)
+        except SQLAlchemyError:
+            logger.warning("vendor events of gateway %s: storing failed", gateway_id)
+            counts.failed += 1
+        except Exception as exc:
+            logger.warning(
+                "vendor events of gateway %s failed (%s)", gateway_id, type(exc).__name__
+            )
+            counts.failed += 1
+    if counts.unstarted:
+        logger.warning(
+            "vendor events: %.0f s budget spent, %d gateways unstarted until the next run",
+            budget_s,
+            counts.unstarted,
+        )
     return counts

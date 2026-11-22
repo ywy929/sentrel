@@ -4,17 +4,26 @@ request, the caller in the access line, and every long-running process configure
 import json
 import logging
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi import Depends, FastAPI
+from starlette.types import ASGIApp
 from typer.testing import CliRunner as TyperRunner
 
 from sentrel import cli, simulator
 from sentrel import scheduler as scheduler_process
-from sentrel.logging_json import HANDLER_NAME, JsonFormatter, configure_logging, request_context
+from sentrel.logging_json import (
+    HANDLER_NAME,
+    JsonFormatter,
+    configure_logging,
+    note_principal,
+    request_context,
+)
 from sentrel.settings import Settings
 from tests.conftest import auth_headers
 from tests.factories import make_service_key, make_tenant, make_user
@@ -97,6 +106,34 @@ def test_colliding_extra_renamed() -> None:
         assert line[f"extra_{key}"] == f"x-{key}"
 
 
+def test_renamed_extra_never_overwrites_a_real_one() -> None:
+    record = _record(
+        extra={"timestamp": "a", "extra_timestamp": "b", "extra_timestamp_2": "c", "x": 1}
+    )
+    line = _line(record)
+    assert line["extra_timestamp"] == "b"
+    assert line["extra_timestamp_2"] == "c"
+    assert line["extra_timestamp_3"] == "a"
+    assert line["x"] == 1
+
+
+def test_non_finite_numbers_stay_valid_json() -> None:
+    out = JsonFormatter().format(
+        _record(extra={"nan": float("nan"), "inf": float("inf"), "deep": [{"v": -float("inf")}]})
+    )
+    line = json.loads(out, parse_constant=lambda c: pytest.fail(f"invalid JSON constant {c}"))
+    assert (line["nan"], line["inf"], line["deep"]) == (None, None, [{"v": None}])
+    assert line["message"] == "hello world"
+
+
+def test_stack_info_field() -> None:
+    record = _record()
+    record.stack_info = "Stack (most recent call last):\n  File x"
+    line = _line(record)
+    assert line["stack_info"].startswith("Stack (most recent call last):")
+    assert "stack_info" not in _line(_record())
+
+
 def test_unserialisable_extra_stringified() -> None:
     class Thing:
         def __str__(self) -> str:
@@ -153,7 +190,6 @@ def test_text_format_in_local(
     configure_logging(test_settings)  # env test; idempotent: still one handler
     sentrel = logging.getLogger("sentrel")
     assert [h.get_name() for h in sentrel.handlers].count(HANDLER_NAME) == 1
-    assert sentrel.propagate is False
     log.warning("plain %s", "text")
     err = capsys.readouterr().err
     assert "WARNING sentrel.sample plain text" in err
@@ -213,6 +249,43 @@ def test_cli_processes_use_configure_logging(
         assert result.exit_code == 0, (name, result.output)
         assert len(calls) == 1, name
         assert isinstance(calls[0], Settings), name
+
+
+def test_configure_logging_on_a_fresh_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in a new process: no handler yet and propagating (conftest's guard undone)."""
+    tree = logging.getLogger("sentrel")
+    monkeypatch.setattr(tree, "handlers", [])
+    monkeypatch.setattr(tree, "propagate", True)
+    configure_logging(Settings(_env_file=None))
+    configure_logging(Settings(_env_file=None))
+    assert tree.propagate is False
+    assert len(tree.handlers) == 1
+    assert tree.handlers[0].get_name() == HANDLER_NAME
+
+
+async def test_principal_noted_in_a_thread_run_dependency_reaches_the_access_line(
+    app: ASGIApp, client: httpx.AsyncClient, lines: _Lines
+) -> None:
+    """A sync dependency runs in a worker thread on a copy of the context; the access line
+    still names the principal it noted."""
+    inner = app.app  # type: ignore[attr-defined]
+    assert isinstance(inner, FastAPI)
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+
+    def sync_caller() -> None:
+        threads.append(threading.get_ident())
+        note_principal("service", "made-up-id")
+
+    @inner.get("/_test/sync-principal")
+    def _sync_route(_: None = Depends(sync_caller)) -> dict[str, bool]:
+        return {"ok": True}
+
+    r = await client.get("/_test/sync-principal")
+    assert r.status_code == 200
+    assert threads and threads[0] != loop_thread
+    [access] = [line for line in lines.lines if line["logger"] == "sentrel.access"]
+    assert access["principal"] == "service:made-up-id"
 
 
 async def test_500_carries_request_id_and_access_line(

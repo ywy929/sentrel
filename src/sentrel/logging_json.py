@@ -8,6 +8,7 @@ API's outermost middleware and the auth dependencies, so every line of a request
 
 import json
 import logging
+import math
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,7 +21,15 @@ from sentrel.settings import Settings
 
 TEXT_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 HANDLER_NAME = "sentrel.stderr"
-_ENVELOPE = ("timestamp", "severity", "logger", "message", "request_id", "exception")
+_ENVELOPE = (
+    "timestamp",
+    "severity",
+    "logger",
+    "message",
+    "request_id",
+    "exception",
+    "stack_info",
+)
 # Attributes every LogRecord has; anything else on a record came from ``extra``.
 _STANDARD = frozenset(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
     "message",
@@ -66,6 +75,25 @@ def _safe_str(value: object) -> str:
         return f"<unprintable {type(value).__name__}>"
 
 
+def _finite(value: Any) -> Any:
+    """``value`` with every NaN and infinity, however deep in lists and dicts, made null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _free_name(key: str, taken: set[str]) -> str:
+    """``extra_<key>``, or ``extra_<key>_2``, ``_3``... when that is taken too."""
+    name, n = f"extra_{key}", 2
+    while name in taken:
+        name, n = f"extra_{key}_{n}", n + 1
+    return name
+
+
 def _message(record: logging.LogRecord) -> str:
     try:
         return record.getMessage()
@@ -75,10 +103,12 @@ def _message(record: logging.LogRecord) -> str:
 
 class JsonFormatter(logging.Formatter):
     """One JSON object per record: ``timestamp``, ``severity``, ``logger``, ``message``, the
-    ``request_id`` when a request is being served, every extra field, and ``exception``.
+    ``request_id`` when a request is being served, every extra field, ``exception`` and
+    ``stack_info``.
 
-    An extra that would overwrite one of those keys is written as ``extra_<key>``; a value JSON
-    cannot hold is written as its ``str()``. ``format`` never raises.
+    An extra that would overwrite one of those keys is written as ``extra_<key>`` (``_2``,
+    ``_3``... if that is taken); a value JSON cannot hold is written as its ``str()``, and NaN
+    or infinity as null, so every line is valid JSON. ``format`` never raises.
     """
 
     def format(self, record: logging.LogRecord) -> str:
@@ -100,14 +130,20 @@ class JsonFormatter(logging.Formatter):
         context = _request.get()
         if context is not None:
             line["request_id"] = context.request_id
-        for key, value in vars(record).items():
-            if key == "message" and value != message:  # set by hand, not by a formatter
-                line["extra_message"] = value
-            elif key not in _STANDARD:
-                line[f"extra_{key}" if key in _ENVELOPE else key] = value
         if record.exc_info:
             line["exception"] = self.formatException(record.exc_info)
-        return json.dumps(line, default=_safe_str, ensure_ascii=False)
+        if record.stack_info:
+            line["stack_info"] = self.formatStack(record.stack_info)
+        extras = {k: v for k, v in vars(record).items() if k not in _STANDARD}
+        if "message" in vars(record) and record.message != message:  # set by hand
+            extras = {"message": record.message, **extras}
+        taken = set(line) | set(extras)
+        for key, value in extras.items():
+            if key in _ENVELOPE:
+                key = _free_name(key, taken)
+                taken.add(key)
+            line[key] = _finite(value)
+        return json.dumps(line, default=_safe_str, ensure_ascii=False, allow_nan=False)
 
     def _fallback(self, record: logging.LogRecord, exc: Exception) -> str:
         """The envelope alone, every value a plain string; as a last resort, a text line."""

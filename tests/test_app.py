@@ -141,15 +141,18 @@ async def test_readyz_503_when_database_unreachable(test_settings: Settings) -> 
     assert r.json()["error"]["code"] == "not_ready"
 
 
-def test_create_asgi_app_configures_the_sentrel_logger_once() -> None:
+def test_create_asgi_app_configures_the_sentrel_logger_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import logging
 
-    from sentrel.logging_json import HANDLER_NAME
-
-    create_asgi_app()
-    create_asgi_app()
     tree = logging.getLogger("sentrel")
-    assert [h.get_name() for h in tree.handlers].count(HANDLER_NAME) == 1
+    # A fresh tree, as in a new process: no handler, propagating (undoing conftest's guard).
+    monkeypatch.setattr(tree, "handlers", [])
+    monkeypatch.setattr(tree, "propagate", True)
+    create_asgi_app()
+    create_asgi_app()
+    assert len(tree.handlers) == 1
     assert tree.propagate is False
     for name in ("sentrel.access", "sentrel.error", "sentrel.mcp", "sentrel.assistant"):
         log = logging.getLogger(name)
