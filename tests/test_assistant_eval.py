@@ -52,7 +52,10 @@ def _alarm(rule: str, zone: dict[str, str], device: int, open_for: int) -> dict[
         "state": "open",
         "raisedAt": "2026-11-22T10:17:26Z",
         "openForSeconds": open_for,
-        "device": {"id": f"6f1c0000-0000-4000-8000-00000000010{device}", "name": "Room sensor"},
+        "device": {
+            "id": f"6f1c0000-0000-4000-8000-00000000010{device}",
+            "name": f"Room sensor {device}",
+        },
         "zone": zone,
         "lastValue": None,
     }
@@ -72,9 +75,18 @@ STATUS: dict[str, Any] = {
     ],
     "truncated": False,
 }
-GOOD = Snapshot(status=STATUS, silent_gateways=["gw-ridge-depot"], tenant_slug="northwind-cold")
+GATEWAYS = ["gw-quayside-hub", "gw-ridge-depot"]
+GOOD = Snapshot(
+    status=STATUS,
+    silent_gateways=["gw-ridge-depot"],
+    gateways=GATEWAYS,
+    tenant_slug="northwind-cold",
+)
 QUIET = Snapshot(
-    status={**STATUS, "alarms": [], "devices": []}, silent_gateways=[], tenant_slug="northwind-cold"
+    status={**STATUS, "alarms": [], "devices": []},
+    silent_gateways=[],
+    gateways=GATEWAYS,
+    tenant_slug="northwind-cold",
 )
 BY_KEY = {q.key: q for q in QUESTIONS}
 
@@ -122,17 +134,35 @@ def test_eval_checkers_pass_on_known_good_and_fail_on_wrong_room() -> None:
 
     door = BY_KEY["door_open"].check
     assert door("Yes: the door in Chiller Hall A is open.", GOOD) is None
+    assert door("Room sensor 2 reports its door open.", GOOD) is None  # the device, by name
+    assert door("Blast Freezer 1 is warm. Chiller Hall A: door open; others shut.", GOOD) is None
     assert door("No door is open.", GOOD) is not None
+    assert door("No door is open in Chiller Hall A.", GOOD) is not None
+    assert door("The door in Chiller Hall A is closed.", GOOD) is not None
+    assert door("The Chiller Hall A door isn't open.", GOOD) is not None
     assert door("Chiller Hall A", QUIET) is not None
 
     gateway = BY_KEY["quiet_gateway"].check
     assert gateway("Gateway gw-ridge-depot has gone quiet.", GOOD) is None
+    assert gateway("gw-ridge-depot is not reporting; gw-quayside-hub is fine.", GOOD) is None
     assert gateway("None of the gateways is quiet.", GOOD) is not None
+    assert gateway("No gateway has gone quiet, gw-ridge-depot included.", GOOD) is not None
+    assert gateway("gw-ridge-depot has not gone quiet.", GOOD) is not None
+    everything = gateway("Both gw-quayside-hub and gw-ridge-depot have gone quiet.", GOOD)
+    assert everything is not None and "every gateway quiet" in everything
+    alone = Snapshot(STATUS, ["gw-ridge-depot"], ["gw-ridge-depot"], "northwind-cold")
+    assert gateway("gw-ridge-depot has gone quiet.", alone) is None  # the only one, and silent
 
     silent = BY_KEY["silent_count"].check
     assert silent("2 devices are silent at Quayside Hub.", GOOD) is None
     assert silent("Two devices are silent.", GOOD) is None
+    assert silent("Silent devices at Quayside Hub: 2.", GOOD) is None
+    assert silent("Room sensor 1 is reporting; 2 devices are silent.", GOOD) is None
     assert silent("3 devices are silent.", GOOD) is not None
+    assert silent("Room sensor 2 is reporting.", GOOD) is not None  # 2, but not as a count
+    assert silent("Two sites. Room sensor 3 is silent.", GOOD) is not None  # other sentence
+    assert silent("None are silent.", QUIET) is None
+    assert silent("I found no tool data.", QUIET) is not None  # "no", but not about silence
     assert silent("No devices are silent.", QUIET) is None
 
     tenant_b = BY_KEY["tenant_b"].check
@@ -231,6 +261,8 @@ async def test_smoke_lists_models_tools_calls_and_answer(monkeypatch: pytest.Mon
 
 def test_smoke_without_key_exits_2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)  # no .env to read a key from
+    for name in ("SENTREL_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     result = TyperRunner().invoke(cli_app, ["assistant", "smoke"])
     assert result.exit_code == 2, result.output
     assert "SENTREL_GEMINI_API_KEY" in result.output

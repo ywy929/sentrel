@@ -22,6 +22,7 @@ from sqlalchemy import update
 from starlette.types import ASGIApp
 
 from sentrel import simulator
+from sentrel.alarms.models import Alarm
 from sentrel.assistant.eval import durations
 from sentrel.assistant.model import (
     FakeModel,
@@ -223,7 +224,23 @@ async def test_acceptance_tenant_b_assistant_sees_no_tenant_a_facts(
     warm = await _warm_a_room(broker, client)
     tenant_b = await make_tenant("borealis")
     b_site = await make_site(tenant_b, "north-yard", "North Yard")
-    await make_zone(b_site, "Freezer North")
+    b_zone = await make_zone(b_site, "Freezer North")
+    b_type = await make_device_type(tenant_b, channels=DEVICE_TYPES["Room sensor"])
+    b_device = await make_device(b_zone, b_type, "b-rs-1")
+    # Tenant B's own warm room, raised three minutes ago, so its list is not trivially empty.
+    raised = datetime.now(UTC) - timedelta(minutes=3)
+    b_alarm = Alarm(
+        tenant_id=tenant_b.id,
+        device_id=b_device.id,
+        rule_key=TEMP_HIGH,
+        kind="threshold",
+        severity="major",
+        status="active",
+        raised_at=raised,
+        last_evaluated_at=raised,
+    )
+    async with system_session() as s:
+        s.add(b_alarm)
     b_viewer = await make_user("viewer@borealis.example", tenant=tenant_b, role="viewer")
     fake = _inject(app)
     async with running(app) as live:
@@ -231,9 +248,14 @@ async def test_acceptance_tenant_b_assistant_sees_no_tenant_a_facts(
         still_open = await _alarms(client, warm.device, warm.headers)
 
     assert [e["type"] for e in events] == ["tool_start", "tool_end", "text", "done"]
-    assert _answer(events) == "No room is too warm right now."
+    # B sees exactly its own alarm, and the answer is about its own room.
     [(_, outcome)] = fake.received[0]
-    assert outcome.structured is not None and outcome.structured["alarms"] == []
+    assert outcome.structured is not None
+    assert [a["id"] for a in outcome.structured["alarms"]] == [str(b_alarm.id)]
+    answer = _answer(events)
+    assert answer.startswith("Freezer North is too warm")
+    [stated] = durations(answer)
+    assert abs(stated - 180) <= 60
     # Tenant A's alarm is still open, and nothing of it reached tenant B's stream.
     assert any(a["ruleKey"] == TEMP_HIGH for a in still_open)
     streamed = json.dumps(events)

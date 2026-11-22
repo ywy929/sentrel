@@ -1242,6 +1242,19 @@ running. The site asked about is `--site`, else the one with a warm room, else t
 questions assume the demo seed. When the model is busy and asks to wait a minute or less, the
 question is asked once more.
 
+With the default schedule, run `eval` between about :07 and :15 past the hour (UTC), while all
+three scenarios' alarms are open; the scheduler must be running for `gateway_silence`. Or start
+the three on demand, and wait about six minutes:
+
+```bash
+uv run sentrel scenario start room-warming --target <Blast Freezer 1 zone id> --minutes 20
+uv run sentrel scenario start door-left-open --target quayside-hub-1-rs --minutes 20
+uv run sentrel scenario start gateway-silent --target <gw-ridge-depot gateway id> --minutes 20
+uv run sentrel assistant eval --email viewer@northwind-cold.example --site quayside-hub
+```
+
+Gateway ids are in `GET /sites/{id}/gateways`.
+
 ### The UI
 
 ```bash
@@ -1299,14 +1312,21 @@ another simulator). On-demand runs live in the simulator's memory: restarting it
 ended runs drop out of `scenario list`.
 
 The schedule is the config's `scenarios` list. `seed --simulator-config` writes a default one on
-the first demo tenant's first zone (Blast Freezer 1 at Quayside Hub), its room sensor and that
-site's physical gateway, in minutes since midnight UTC:
+the first demo tenant's first zone (Blast Freezer 1 at Quayside Hub) and its room sensor, and on
+the physical gateway of that tenant's second site (Ridge Depot), so the silence never hides the
+warming room or the open door. Times are UTC:
 
-| Scenario | Starts | Lasts |
-| --- | --- | --- |
-| `room-warming` | every 60 minutes, on the hour | 15 minutes |
-| `door-left-open` | every 45 minutes, from 00:20 | 10 minutes |
-| `gateway-silent` | every 90 minutes, from 00:40 | 20 minutes |
+| Scenario | Target | Starts | Lasts |
+| --- | --- | --- | --- |
+| `room-warming` | Blast Freezer 1 | every hour, at :00 | 20 minutes |
+| `door-left-open` | `quayside-hub-1-rs` | every hour, at :05 | 15 minutes |
+| `gateway-silent` | `gw-ridge-depot` | every hour, at :00 | 20 minutes |
+
+All three run together from :05 to :20, and their alarms are all open from about :06
+(`temp_high` about five minutes into the warming, `gateway_silence` once the three-minute
+silence threshold has passed and the sweep has run). If the second site's gateway is missing,
+`seed` picks another physical gateway of the tenant that serves neither target, or leaves
+`gateway-silent` out of the schedule and logs a warning.
 
 A scheduled run starts only on a tick inside its starting minute, so keep the simulator's
 `--interval` at 60 s or less.

@@ -15,8 +15,9 @@ controller ``<site-slug>-<n>-rc`` that reports for itself (its own self_reportin
 
 ``simulator_config`` rotates the broker credentials of every broker gateway of the demo tenants
 and returns them, with each gateway's devices (and each device's zone), in the simulator's
-config shape, plus a default scenario schedule on the first tenant's first zone, its room
-sensor (the door device) and that site's physical gateway.
+config shape, plus a default scenario schedule on the first tenant's first zone and its room
+sensor (the door device), and a physical gateway at another site (the second site's, else any
+other of the tenant's that serves neither; with none, the schedule has no gateway silence).
 
 Control: the "Refrigeration controller" type declares ``set_setpoint`` and ``start_defrost``
 (only when it declares no commands yet). Sites are write-locked by default; the first site of the
@@ -37,8 +38,11 @@ Vendor lane: per tenant, one integration per fake vendor cloud (``VENDOR_DEMO``)
 per zone of that site in turn. Their external ids are the vendor ids ``fakevendor_configs`` lists.
 """
 
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import TypeAdapter
 from sqlalchemy import func, select
@@ -59,6 +63,8 @@ from sentrel.identity.passwords import hash_password, normalize_email
 from sentrel.identity.service_keys import generate_key
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors.models import VendorIntegration
+
+logger = logging.getLogger("sentrel.seed")
 
 PLATFORM_ADMIN_EMAIL = "platform@sentrel.example"
 
@@ -128,12 +134,15 @@ MCP_KEY_SCOPES = ["mcp:use", "hierarchy:read", "telemetry:read", "alarms:read"]
 SNAPSHOT_EVERY: dict[str, int] = {CAMERA_TYPE: 3}
 
 # The simulator's default scenario schedule: (name, target kind, every, for, offset) in minutes.
-# The targets are the first tenant's first zone, its room sensor and the site's physical gateway.
-# Twenty minutes of gateway silence outlasts the room sensors' silence threshold (3 x 60 s).
+# The targets are the first tenant's first zone, its room sensor and a physical gateway at the
+# tenant's second site, so the silence never hides the warming room or the open door. All three
+# run every hour and overlap from :05 to :20; their alarms are all open from about :06 (temp_high
+# about five minutes into the warming, gateway_silence after the three-minute silence threshold
+# and a sweep). Twenty minutes of gateway silence outlasts that threshold (3 x 60 s).
 SCENARIO_SCHEDULE: tuple[tuple[str, str, int, int, int], ...] = (
-    ("room-warming", "zone", 60, 15, 0),
-    ("door-left-open", "door", 45, 10, 20),
-    ("gateway-silent", "gateway", 90, 20, 40),
+    ("room-warming", "zone", 60, 20, 0),
+    ("door-left-open", "door", 60, 15, 5),
+    ("gateway-silent", "gateway", 60, 20, 0),
 )
 
 # device type name -> decoder; types not listed use passthrough
@@ -677,6 +686,28 @@ async def seed_demo(session: AsyncSession, password: str) -> SeedSummary:
     return summary
 
 
+def _quiet_gateway(
+    gateways: Sequence[Gateway],
+    rows: Sequence[Any],
+    zone_id: object,
+    door_gateway_id: object,
+    first_sites: list[tuple[str, str, str, list[str]]],
+) -> object | None:
+    """The gateway-silent target: the first tenant's second site's physical gateway, else
+    another physical gateway of that tenant serving neither the warming zone nor the door."""
+    door_gateway = next(g for g in gateways if g.id == door_gateway_id)
+    serving = {row.gateway_id for row in rows if row.zone_id == zone_id} | {door_gateway_id}
+    candidates = [
+        g
+        for g in gateways
+        if g.kind == "physical" and g.tenant_id == door_gateway.tenant_id and g.id not in serving
+    ]
+    second = f"gw-{first_sites[1][0]}" if len(first_sites) > 1 else None
+    preferred = [g for g in candidates if g.hardware_id == second]
+    chosen = preferred or candidates
+    return chosen[0].id if chosen else None
+
+
 async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, object]:
     """Issue a new broker secret to every live broker gateway of the demo tenants (the old one
     stops working) and return the simulator config: ``{brokerUrl, gateways: [...]}``.
@@ -750,9 +781,19 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
     await session.flush()
     schedule: list[dict[str, object]] = []
     if door_device is not None:  # unless an operator removed it
-        zone_id, gateway_id = door_device
-        targets = {"zone": str(zone_id), "door": door_external_id, "gateway": str(gateway_id)}
+        zone_id, door_gateway_id = door_device
+        targets = {"zone": str(zone_id), "door": door_external_id}
+        quiet = _quiet_gateway(gateways, rows, zone_id, door_gateway_id, first_sites)
+        if quiet is not None:
+            targets["gateway"] = str(quiet)
+        else:
+            logger.warning(
+                "no physical gateway away from the warming zone; the default schedule leaves "
+                "gateway-silent out"
+            )
         for name, kind, every, duration, offset in SCENARIO_SCHEDULE:
+            if kind not in targets:
+                continue
             schedule.append(
                 {
                     "name": name,

@@ -20,6 +20,7 @@ from typer.testing import CliRunner as TyperRunner
 
 from sentrel import simulator
 from sentrel.cli import app as cli_app
+from sentrel.db.session import system_session
 from sentrel.scenarios import (
     NAMES,
     ControlEndpoint,
@@ -33,6 +34,7 @@ from sentrel.scenarios import (
     control_server,
     effects,
 )
+from sentrel.seed import simulator_config
 from sentrel.simulator import SimChannel, SimDevice, SimGateway, SimulatorConfig, _tick
 from sentrel.telemetry.decoders import DECODERS
 from tests.conftest import CliRunner
@@ -517,31 +519,35 @@ async def test_seed_writes_zone_ids_and_default_schedule(
             )
         )
     ).scalar_one()
+    # The silent gateway is at the tenant's second site, so the warming room and the open door
+    # keep reporting while it is quiet.
     gateway = (
         await owner_conn.execute(
-            text("select id from gateways where hardware_id = 'gw-quayside-hub'")
+            text("select id from gateways where hardware_id = 'gw-ridge-depot'")
         )
     ).scalar_one()
     assert config.scenarios == [
         ScheduledScenario(
-            name="room-warming", target=str(first_zone), every_minutes=60, duration_minutes=15
+            name="room-warming", target=str(first_zone), every_minutes=60, duration_minutes=20
         ),
         ScheduledScenario(
             name="door-left-open",
             target="quayside-hub-1-rs",
-            every_minutes=45,
-            duration_minutes=10,
-            offset_minutes=20,
+            every_minutes=60,
+            duration_minutes=15,
+            offset_minutes=5,
         ),
         ScheduledScenario(
-            name="gateway-silent",
-            target=str(gateway),
-            every_minutes=90,
-            duration_minutes=20,
-            offset_minutes=40,
+            name="gateway-silent", target=str(gateway), every_minutes=60, duration_minutes=20
         ),
     ]
-    ScenarioBook(config)  # every target is one the config has
+    # All three are active together each hour, from :05 to :20.
+    at = datetime(2026, 11, 22, 10, 0, tzinfo=UTC)
+    book = ScenarioBook(config)
+    for minute in range(13):  # a tick a minute, as the simulator ticks
+        book.start_due(at + timedelta(minutes=minute))
+    assert {run.name for run in book.active(at + timedelta(minutes=12))} == set(NAMES)
+    # every target is one the config has (ScenarioBook above would have refused one it lacks)
     # Twenty minutes of gateway silence outlasts the room sensors' silence threshold.
     interval = (
         await owner_conn.execute(
@@ -549,3 +555,24 @@ async def test_seed_writes_zone_ids_and_default_schedule(
         )
     ).scalar()
     assert interval is not None and 3 * interval < 20 * 60
+
+
+async def test_seed_leaves_gateway_silent_out_without_another_gateway(
+    cli_runner: CliRunner,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", "seed-password-for-tests")
+    result = await cli_runner.invoke(["seed"])
+    assert result.exit_code == 0, result.output
+    # Only the warming site's own gateways are left in the first tenant.
+    await owner_conn.execute(
+        text("update gateways set deleted_at = now() where hardware_id = 'gw-ridge-depot'")
+    )
+    async with system_session() as session:
+        config = await simulator_config(session, "mqtt://localhost:1883")
+    names = [entry["name"] for entry in config["scenarios"]]  # type: ignore[union-attr]
+    assert names == ["room-warming", "door-left-open"]
+    assert any("gateway-silent" in r.getMessage() for r in caplog.records)

@@ -93,6 +93,7 @@ class Snapshot:
 
     status: dict[str, Any]  # GET /api/v1/sites/{id}/status
     silent_gateways: list[str]  # names of gateways with an open gateway_silence alarm
+    gateways: list[str]  # names of every gateway at the tenant's sites
     tenant_slug: str  # the asker's tenant
 
 
@@ -101,6 +102,32 @@ Checker = Callable[[str, Snapshot], str | None]  # None: passed; else why it fai
 
 def _says(answer: str, name: str) -> bool:
     return name.casefold() in answer.casefold()
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|\n+")
+_DOOR_NEGATION = re.compile(
+    r"\bno\s+doors?\b|\bnone\b|\bnot\s+open\b|n't\s+open\b|\bclosed\b", re.IGNORECASE
+)
+_GATEWAY_NEGATION = re.compile(
+    r"\bno\s+gateways?\b|\bnone\b|\bnot\s+(?:gone\s+)?(?:quiet|silent)\b"
+    r"|n't\s+(?:gone\s+)?(?:quiet|silent)\b",
+    re.IGNORECASE,
+)
+
+_QUIET = re.compile(r"\b(?:quiet|silent|not reporting|stopped|offline)\b", re.IGNORECASE)
+
+
+def _sentences(answer: str) -> list[str]:
+    """The answer's sentences, clauses split at semicolons and list items at line breaks."""
+    return [part for part in _SENTENCE_END.split(answer) if part.strip()]
+
+
+def _affirms(answer: str, names: list[str], negation: re.Pattern[str]) -> bool:
+    """Some sentence names one of ``names`` and does not deny it."""
+    return any(
+        any(_says(sentence, name) for name in names) and not negation.search(sentence)
+        for sentence in _sentences(answer)
+    )
 
 
 def _open_alarms(snapshot: Snapshot, rule_key: str) -> list[dict[str, Any]]:
@@ -132,11 +159,11 @@ def _check_door(answer: str, snapshot: Snapshot) -> str | None:
     alarms = [a for a in _open_alarms(snapshot, DOOR_OPEN) if a["zone"] is not None]
     if not alarms:
         return f"no door_open alarm is open at {_site(snapshot)}; is door-left-open running?"
-    if any(_says(answer, a["zone"]["name"]) for a in alarms):
+    names = [a["zone"]["name"] for a in alarms]
+    names += [a["device"]["name"] for a in alarms if a["device"] is not None]
+    if _affirms(answer, names, _DOOR_NEGATION):
         return None
-    return "names none of the rooms with an open door (" + (
-        ", ".join(a["zone"]["name"] for a in alarms) + ")"
-    )
+    return f"says of none of {', '.join(names)} that its door is open"
 
 
 def _check_gateway(answer: str, snapshot: Snapshot) -> str | None:
@@ -145,9 +172,23 @@ def _check_gateway(answer: str, snapshot: Snapshot) -> str | None:
             "no gateway_silence alarm is open; is gateway-silent running, and the scheduler "
             "sweeping?"
         )
-    if any(_says(answer, name) for name in snapshot.silent_gateways):
+    others = [g for g in snapshot.gateways if g not in snapshot.silent_gateways]
+    called_quiet = [
+        name
+        for name in snapshot.gateways
+        if any(
+            _says(sentence, name)
+            and _QUIET.search(sentence)
+            and not _GATEWAY_NEGATION.search(sentence)
+            for sentence in _sentences(answer)
+        )
+    ]
+    if others and len(called_quiet) == len(snapshot.gateways):
+        return "calls every gateway quiet, not only the silent ones"
+    if _affirms(answer, snapshot.silent_gateways, _GATEWAY_NEGATION):
         return None
-    return f"names none of the silent gateways ({', '.join(snapshot.silent_gateways)})"
+    silent = ", ".join(snapshot.silent_gateways)
+    return f"says of none of the silent gateways ({silent}) that it is quiet"
 
 
 _NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
@@ -160,9 +201,15 @@ def _check_silent_count(answer: str, snapshot: Snapshot) -> str | None:
         words.append(_NUMBER_WORDS[silent])
     if silent == 0:
         words += ["no", "none"]
-    if any(re.search(rf"\b{w}\b", answer, re.IGNORECASE) for w in words):
+    number = "|".join(words)
+    near = re.compile(
+        rf"\b(?:{number})\b.{{0,40}}\b(?:silent|quiet|not reporting)\b"
+        rf"|\b(?:silent|quiet|not reporting)\b.{{0,40}}\b(?:{number})\b",
+        re.IGNORECASE,
+    )
+    if any(near.search(sentence) for sentence in _sentences(answer)):
         return None
-    return f"does not state {silent}, the silent devices the table shows"
+    return f"does not state {silent}, the silent devices the table shows, as the silent count"
 
 
 def _other_tenants(tenant_slug: str) -> list[tuple[str, list[str]]]:
@@ -213,10 +260,11 @@ _EXPECTS: dict[ScenarioName, str] = {
     "room-warming": "on a zone of {site}, long enough for temp_high to open (about five minutes)",
     "door-left-open": "on a room sensor of {site}",
     "gateway-silent": (
-        "on a physical gateway, past its devices' silence threshold, with the scheduler "
-        "running (at another site, so the warming room still reports)"
+        "on a physical gateway at another site (so the warming room and the door still "
+        "report), past its devices' silence threshold, with the scheduler running"
     ),
 }
+# The seed's default schedule has all three open together from about :06 to :20 each hour.
 
 
 # --- the run ---------------------------------------------------------------------------------
@@ -293,12 +341,27 @@ async def _ask(
 
 
 async def _snapshot(
-    client: httpx.AsyncClient, headers: dict[str, str], site_id: str, tenant_slug: str
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    site_id: str,
+    gateways: list[str],
+    tenant_slug: str,
 ) -> Snapshot:
     status = await _get(client, f"/api/v1/sites/{site_id}/status", headers)
     gateway_alarms = await _get(client, "/api/v1/alarms", headers, kind="gateway_silence")
     names = sorted({str(a["target"]["name"]) for a in gateway_alarms["items"]})
-    return Snapshot(status=status, silent_gateways=names, tenant_slug=tenant_slug)
+    return Snapshot(status, silent_gateways=names, gateways=gateways, tenant_slug=tenant_slug)
+
+
+async def _gateway_names(client: httpx.AsyncClient, headers: dict[str, str]) -> list[str]:
+    sites = (await _get(client, "/api/v1/sites", headers))["items"]
+    return sorted(
+        {
+            str(g["name"])
+            for site in sites
+            for g in (await _get(client, f"/api/v1/sites/{site['id']}/gateways", headers))["items"]
+        }
+    )
 
 
 async def _pick_site(
@@ -345,6 +408,7 @@ async def run_eval(
     tenant_slug = str(signed_in["tenant"]["slug"])
     headers = {"Authorization": f"Bearer {signed_in['accessToken']}"}
     site = await _pick_site(client, headers, site_slug)
+    gateways = await _gateway_names(client, headers)
     echo(f"Asking as {email} in {tenant_slug}, about {site['name']}.")
     echo("Expects these scenarios running in the simulator:")
     for name, where in _EXPECTS.items():
@@ -370,7 +434,7 @@ async def run_eval(
             if last["type"] == "done":
                 report.input_tokens += last["inputTokens"]
                 report.output_tokens += last["outputTokens"]
-                snapshot = await _snapshot(client, headers, site["id"], tenant_slug)
+                snapshot = await _snapshot(client, headers, site["id"], gateways, tenant_slug)
                 reason = question.check(answer, snapshot)
             else:
                 reason = f"error {last.get('kind')}: {last.get('message')}"
