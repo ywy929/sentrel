@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     mcp_allowed_origins: list[str] = []
     # The assistant: off with no key. With no MCP URL it calls the app's own /mcp in process.
     gemini_api_key: str | None = None
+    ui_dist_dir: str = "ui/dist"
     assistant_enabled: bool = True
     assistant_model: str = "gemini-2.5-flash"
     assistant_mcp_url: str | None = None

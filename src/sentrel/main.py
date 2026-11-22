@@ -5,6 +5,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -12,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
@@ -230,6 +232,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mcp_server = mcp_server
     door = McpDoor(mcp_server.streamable_http_app(), settings)
     app.router.routes.append(Route("/mcp", door))
+
+    # The built UI lives under /app only, so REST 404s outside it stay the API's own.
+    ui_dist = Path(settings.ui_dist_dir)
+    if (ui_dist / "index.html").is_file():
+        app.mount("/app", StaticFiles(directory=ui_dist, html=True), name="ui")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

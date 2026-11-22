@@ -9,3 +9,5 @@ dist/
 *.egg-info/
 .superpowers/
 var/
+ui/node_modules
+ui/dist
