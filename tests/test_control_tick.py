@@ -592,6 +592,7 @@ def test_tick_budget_is_under_the_scheduler_timeout() -> None:
     from sentrel.control import tick
     from sentrel.vendors import events
 
+    assert scheduler.DEFAULT_TICK_INTERVAL_S == scheduler.TICK_CADENCE_MINUTES * 60 == 60
     assert tick.TICK_BUDGET_S == 120
     assert events.EVENT_PULL_BUDGET_S == 120
     assert tick.TICK_BUDGET_S < scheduler.TICK_TIMEOUT_S

@@ -15,10 +15,10 @@ vendor error fails the gateway, and nothing from it is ingested. An event for a 
 that is not a live device of the gateway is ``skipped``.
 
 Every tenant's gateways are listed first, then worked through as one list, starting at a place
-that moves each minute (``rotation``), so slow gateways early in the list cannot shut out the
-same later ones every run. None is started once ``EVENT_PULL_BUDGET_S`` has passed since the
-run began; each one left, in any tenant, is counted ``unstarted`` (the next run's window covers
-it), and one warning gives the count.
+that moves on every run (``rotation``, counted in the scheduler's 5-minute cadence), so slow
+gateways early in the list cannot shut out the same later ones every run. None is started
+once ``EVENT_PULL_BUDGET_S`` has passed since the run began; each one left, in any tenant, is
+counted ``unstarted`` (the next run's window covers it), and one warning gives the count.
 """
 
 import logging
@@ -36,6 +36,7 @@ from sentrel.devices.models import Device, Gateway
 from sentrel.events.ingest import EventIn, ingest_events
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.rotation import rotated
+from sentrel.scheduler import EVENTS_CADENCE_MINUTES
 from sentrel.tenancy.models import Tenant
 from sentrel.vendors import credentials
 from sentrel.vendors.base import REGISTRY, VendorEvent
@@ -220,7 +221,7 @@ async def pull_events_due(
         counts.integrations += integrations
         counts.gateways += len(targets)
         work.extend((tenant_id, gateway_id, target) for gateway_id, target in targets.items())
-    for tenant_id, gateway_id, target in rotated(work, now):
+    for tenant_id, gateway_id, target in rotated(work, now, EVENTS_CADENCE_MINUTES):
         if clock() - start >= budget_s:
             counts.unstarted += 1
             continue

@@ -25,8 +25,11 @@ logger = logging.getLogger("sentrel.scheduler")
 DEFAULT_MAINTENANCE_INTERVAL_S = 21600.0  # six hours
 DEFAULT_SWEEP_INTERVAL_S = 60.0
 DEFAULT_PULL_INTERVAL_S = 60.0
-DEFAULT_TICK_INTERVAL_S = 60.0
-DEFAULT_EVENTS_INTERVAL_S = 300.0
+# The tick's and the event pull's cadences are also what their runs rotate by (``rotation``).
+TICK_CADENCE_MINUTES = 1
+EVENTS_CADENCE_MINUTES = 5
+DEFAULT_TICK_INTERVAL_S = TICK_CADENCE_MINUTES * 60.0
+DEFAULT_EVENTS_INTERVAL_S = EVENTS_CADENCE_MINUTES * 60.0
 REQUEST_TIMEOUT_S = 60.0
 # The pull route works through due gateways for up to 120 s, and a gateway started near the
 # end of that budget may take a few vendor timeouts more.

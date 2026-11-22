@@ -55,6 +55,7 @@ from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound, ValidationFailed
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.rotation import rotated
+from sentrel.scheduler import TICK_CADENCE_MINUTES
 from sentrel.tenancy.models import Tenant
 
 logger = logging.getLogger("sentrel.control.tick")
@@ -256,7 +257,7 @@ async def run_tick(
             continue
         counts.schedules += len(schedules)
         work.extend((tenant_id, due) for due in schedules)
-    for tenant_id, due in rotated(work, now):
+    for tenant_id, due in rotated(work, now, TICK_CADENCE_MINUTES):
         if clock() - start >= budget_s:
             counts.skipped += 1
             continue

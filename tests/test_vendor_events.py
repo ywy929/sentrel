@@ -19,6 +19,7 @@ from sentrel.db.session import system_session
 from sentrel.devices.models import Gateway
 from sentrel.fakevendors.data import HISTORY_SECONDS, SLOT_SECONDS, FakeDevice, readings_at
 from sentrel.rotation import rotated
+from sentrel.scheduler import DEFAULT_EVENTS_INTERVAL_S, EVENTS_CADENCE_MINUTES
 from sentrel.vendors import base, events
 from sentrel.vendors.base import VendorEvent
 from sentrel.vendors.chillnet import ChillnetAdapter
@@ -307,7 +308,7 @@ async def test_event_pull_budget(secret: None, owner_conn: AsyncConnection) -> N
     elapsed = [0.0]
     w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)  # each fetch: 200 s
     ordered = sorted([(w.gateway.id, "room-1"), (second.id, "room-2")])
-    [(_, started), _] = rotated(ordered, NOW)
+    [(_, started), _] = rotated(ordered, NOW, EVENTS_CADENCE_MINUTES)
 
     counts = await events.pull_events_due(NOW, http=w.http, clock=lambda: elapsed[0])
     assert counts == events.EventPullCounts(
@@ -355,12 +356,13 @@ async def test_event_pull_budget_breach_between_tenants_counts_and_warns(
 async def test_event_pull_rotates_so_slow_early_gateways_cannot_starve_later_ones(
     secret: None,
 ) -> None:
-    """With a budget that fits one gateway, two runs a minute apart reach different ones."""
+    """With a budget that fits one gateway, two runs one cadence (5 min) apart reach different
+    ones."""
     w, _ = await _two_gateways()
     elapsed = [0.0]
     w.faults.on_request = lambda: elapsed.__setitem__(0, elapsed[0] + 200)
     reached = []
-    for at in (NOW, NOW + timedelta(minutes=1)):
+    for at in (NOW, NOW + timedelta(minutes=EVENTS_CADENCE_MINUTES)):
         seen = _fetched_devices(w)
         elapsed[0] = 0.0
         w.clock.at = at
@@ -369,3 +371,20 @@ async def test_event_pull_rotates_so_slow_early_gateways_cannot_starve_later_one
         reached.append(seen)
     assert len(reached[0]) == len(reached[1]) == 1
     assert reached[0] != reached[1]
+
+
+@pytest.mark.parametrize("n", [5, 10])
+def test_rotation_moves_on_every_event_run_when_n_is_a_multiple_of_five(n: int) -> None:
+    """Runs come every 5 minutes; with ``minute mod N`` and N a multiple of 5 every run would
+    start at the same gateway. Counting in cadences, consecutive runs start at different ones,
+    and N consecutive runs start at every one."""
+    assert DEFAULT_EVENTS_INTERVAL_S == EVENTS_CADENCE_MINUTES * 60  # one cadence, not two
+    gateways = list(range(n))
+    starts = [
+        rotated(
+            gateways, NOW + timedelta(minutes=EVENTS_CADENCE_MINUTES * k), EVENTS_CADENCE_MINUTES
+        )[0]
+        for k in range(n)
+    ]
+    assert all(a != b for a, b in zip(starts, starts[1:], strict=False))
+    assert sorted(starts) == gateways
