@@ -105,13 +105,14 @@ The **tick** (`POST /internal/control/tick`, the scheduler's fourth job, every 6
 - **Latest crossed boundary.** In the site's time zone, the most recent step time not after now,
   looking back across midnight: at 02:00 a profile of 06:00 and 22:00 is in its 22:00 state.
 - **Edge-triggered.** The tick compares that instant with the one it stored. Only a later one
-  fires (an older one, from a slow or overlapping tick, never does), claimed with a conditional update, so each boundary fires once however many ticks run. Each
-  fire sends one ordinary command per device, issued by the schedule, so the lock, the checks and
-  the records are exactly those of a hand-issued command.
+  fires; an older one, from a slow or overlapping tick, never does. The claim is a conditional
+  update, so each boundary fires once however many ticks run. Each fire sends one ordinary
+  command per device, issued by the schedule, so the lock, the checks and the records are
+  exactly those of a hand-issued command.
 - **Downtime.** After the tick was down, only the latest boundary fires, not each missed one.
-- **Edits.** Changing a step's time to a later instant can make it the latest and so fire at
-  once; changing it to an earlier instant, or changing only its parameters, fires nothing until
-  the next later boundary.
+- **Edits.** After an edit, a step fires at once only if the new latest crossed boundary is
+  later than the stored one. Moving a step to an earlier instant, or changing only its
+  parameters, fires nothing until the next later boundary.
 - **DST.** A step time in a spring-forward gap fires at the matching instant after the gap; a
   time repeated by a fall-back fires once, at the first occurrence.
 - **New and re-enabled schedules.** A schedule created, re-pointed or re-enabled has a NULL or
