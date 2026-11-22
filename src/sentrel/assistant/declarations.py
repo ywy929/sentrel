@@ -3,7 +3,10 @@
 ``$ref`` is inlined, ``anyOf [X, null]`` becomes ``X`` with ``nullable: true``, and only
 ``type``, ``properties``, ``required``, ``items``, ``enum``, ``description``, ``nullable``,
 ``minimum``, ``maximum``, ``minItems``, ``maxItems`` and a ``date-time`` ``format`` are
-kept. Anything else that would change what a value may be raises ``UnsupportedSchema``.
+kept. Other keys, constraints such as ``maxLength`` or ``pattern`` among them, are dropped
+(the tool still validates its arguments). Constructs that change a value's shape (``oneOf``,
+``allOf``, ``not``, ``const``, an ``anyOf`` that is not ``[X, null]``) raise
+``UnsupportedSchema``.
 """
 
 from typing import Any

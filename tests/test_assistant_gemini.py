@@ -304,10 +304,13 @@ RETRY_INFO = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay":
         (errors.ServerError(500, {"error": {"code": 500, "status": "INTERNAL"}}), None),
         (errors.ServerError(504, {"error": {"code": 504, "status": "DEADLINE_EXCEEDED"}}), None),
         (errors.ClientError(400, {"error": {"code": 400, "status": "RESOURCE_EXHAUSTED"}}), None),
+        (httpx.ReadTimeout("slow"), None),
+        (httpx.ConnectTimeout("slow to connect"), None),
+        (httpx.ConnectError("refused"), None),
     ],
 )
 async def test_gemini_429_and_503_become_model_busy_with_retry_after(
-    error: errors.APIError, retry_after: int | None
+    error: Exception, retry_after: int | None
 ) -> None:
     for models in (
         FakeModels([error]),
@@ -325,6 +328,7 @@ async def test_gemini_429_and_503_become_model_busy_with_retry_after(
         errors.ClientError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT"}}),
         errors.ClientError(403, {"error": {"code": 403, "status": "PERMISSION_DENIED"}}),
         ValueError("bad"),
+        httpx.RemoteProtocolError("garbled"),
     ],
 )
 async def test_gemini_other_error_reraised(error: Exception) -> None:
@@ -333,10 +337,10 @@ async def test_gemini_other_error_reraised(error: Exception) -> None:
     assert raised.value is error
 
 
-def test_gemini_factory_needs_a_key_and_creates_no_client_at_import() -> None:
+def test_gemini_factory_needs_a_key_and_makes_the_client_on_first_use() -> None:
     import sentrel.assistant.gemini as gemini
 
-    assert gemini._client.cache_info().currsize == 0  # nothing at import
+    gemini._client.cache_clear()  # another test may have made one already
     with pytest.raises(ValueError):
         gemini_factory(Settings(gemini_api_key=None))
     factory = gemini_factory(Settings(gemini_api_key="k", assistant_model="m"))
@@ -373,6 +377,11 @@ def test_system_instruction_names_missing_scopes() -> None:
     assert all('"you lack access' in line for line in extra)
     assert "readings" in extra[0] and "alarms" in extra[1]
     assert "sites" not in " ".join(extra)
+
+
+def test_system_instruction_needs_an_aware_time() -> None:
+    with pytest.raises(ValueError):
+        system_instruction([], NOW.replace(tzinfo=None))
 
 
 # --- the real model ------------------------------------------------------------------------

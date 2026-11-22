@@ -41,6 +41,8 @@ _MISSING = {
 
 
 def system_instruction(missing_scopes: list[str], server_now: datetime) -> str:
+    if server_now.tzinfo is None or server_now.utcoffset() is None:
+        raise ValueError("server_now must be timezone-aware")
     now = server_now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [_RULES.format(now=now)]
     for scope in missing_scopes:

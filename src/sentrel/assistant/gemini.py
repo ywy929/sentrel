@@ -11,6 +11,7 @@ import math
 from collections.abc import AsyncIterator
 from typing import Any, Protocol
 
+import httpx
 from google import genai
 from google.genai import errors, types
 from mcp.types import Tool
@@ -36,6 +37,8 @@ STRUCTURED_LIMIT = 20000
 _BUSY_CODES = {429, 500, 503}
 _BUSY_STATUSES = {"RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED"}
 _RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"
+# Transport failures reaching the model: the ones the SDK itself treats as transient.
+_UNREACHABLE = (httpx.TimeoutException, httpx.ConnectError)
 
 
 class StreamingModels(Protocol):
@@ -145,6 +148,8 @@ class GeminiSession:
             if _busy(error):
                 raise ModelBusy(_retry_after(error)) from error
             raise
+        except _UNREACHABLE as error:
+            raise ModelBusy(None) from error
         if parts:
             self._history.append(types.Content(role="model", parts=parts))
         calls = []
