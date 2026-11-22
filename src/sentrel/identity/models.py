@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 from uuid import UUID
 
 from sqlalchemy import (
@@ -15,10 +15,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
+from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin, sql_in
 
 Role = Literal["admin", "operator", "viewer"]
-ROLES = get_args(Role)
+ROLES: Final[tuple[Role, ...]] = get_args(Role)
 
 
 class User(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
@@ -46,7 +46,7 @@ class Membership(IdMixin, Base):
     __tablename__ = "memberships"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id"),
-        CheckConstraint(f"role IN ({', '.join(repr(r) for r in ROLES)})", name="role_valid"),
+        CheckConstraint(f"role IN ({sql_in(ROLES)})", name="role_valid"),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"))

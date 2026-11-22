@@ -37,6 +37,7 @@ from tests.conftest import (
     auth_headers,
 )
 from tests.factories import make_gateway, make_site, make_tenant, make_user
+from tests.tooling import outside_local
 
 AUTH = "/internal/broker/authenticate"
 BROKER_HEADERS = {"Authorization": f"Bearer {TEST_BROKER_AUTH_SECRET}"}
@@ -184,19 +185,7 @@ async def test_internal_routes_not_in_openapi(client: httpx.AsyncClient) -> None
 
 
 def _settings(**overrides: str) -> Settings:
-    values: dict[str, str] = {
-        "env": "production",
-        "jwt_secret": TEST_JWT_SECRET,
-        "forwarder_secret": "f" * 40,
-        "broker_auth_secret": "b" * 40,
-        "scheduler_secret": "s" * 40,
-        "commander_secret": "c" * 40,
-        "blob_signing_secret": "l" * 40,
-        "blob_store": "s3",
-        "blob_bucket": "bkt",
-    }
-    values.update(overrides)
-    return Settings(_env_file=None, **values)  # type: ignore[arg-type]
+    return outside_local("production", jwt_secret=TEST_JWT_SECRET, **overrides)
 
 
 INTERNAL_SECRETS = (

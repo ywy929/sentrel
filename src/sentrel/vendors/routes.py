@@ -67,9 +67,6 @@ def _valid_base_url(value: str) -> str:
     return value
 
 
-IntegrationName = Name
-
-
 class _Capabilities(CamelModel):
     filters_by_time: bool
     pull_margin_seconds: int
@@ -112,7 +109,7 @@ async def list_vendors(principal: ReadHierarchy) -> list[VendorOut]:
 
 class IntegrationCreate(CamelModel):
     vendor: Annotated[str, StringConstraints(min_length=1, max_length=64)]
-    name: IntegrationName
+    name: Name
     base_url: StorableText
     credential_ref: CredentialRef | None = None
     pull_interval_seconds: PullInterval = 300
@@ -127,7 +124,7 @@ class IntegrationCreate(CamelModel):
 class IntegrationUpdate(CamelPatchModel):
     """``vendor`` is not a field: the model forbids extras, so changing it is a 422."""
 
-    name: IntegrationName | None = None
+    name: Name | None = None
     base_url: StorableText | None = None
     credential_ref: CredentialRef | None = None
     pull_interval_seconds: PullInterval | None = None

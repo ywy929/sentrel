@@ -191,9 +191,7 @@ def require(scope: str) -> ScopedDependency:
 
 async def tenant_db(principal: CurrentPrincipal) -> AsyncIterator[AsyncSession]:
     """One transaction in the caller's tenant: commits after the handler, rolls back on error."""
-    if principal.tenant_id is None:
-        raise _tenant_required()
-    async with tenant_session(principal.tenant_id) as session:
+    async with tenant_session(tenant_id_of(principal)) as session:
         yield session
 
 

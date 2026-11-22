@@ -26,7 +26,7 @@ from sentrel.settings import (
     DEV_SEED_PASSWORD,
     Settings,
 )
-from tests.tooling import skip_unless_tool
+from tests.tooling import outside_local, skip_unless_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 OVERLAY = ROOT / "compose.public.yaml"
@@ -418,20 +418,13 @@ def test_the_real_file_is_ignored_by_git() -> None:
 
 def _public(**overrides: object) -> Settings:
     values: dict[str, object] = {
-        "env": "public",
-        "jwt_secret": "j" * 40,
-        "forwarder_secret": "f" * 40,
-        "broker_auth_secret": "b" * 40,
-        "scheduler_secret": "s" * 40,
-        "commander_secret": "c" * 40,
-        "blob_signing_secret": "l" * 40,
         "seed_password": "quibble-seed-password",
         "seed_viewer_password": "quibble-viewer-password",
         "mcp_allowed_origins": [f"https://{UI_HOST}"],
         "vendor_allowed_hosts": VENDOR_HOSTS,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)  # type: ignore[arg-type]
+    return outside_local(str(values.pop("env", "public")), s3=False, **values)
 
 
 def test_public_settings_accept_real_values() -> None:

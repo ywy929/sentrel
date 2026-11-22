@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from sentrel.alarms import reads
 from sentrel.alarms.models import UNCLEARED_STATUSES, Severity
+from sentrel.alarms.reads import DisplayState
 from sentrel.catalogue.models import DeviceType
 from sentrel.clock import server_now
 from sentrel.devices.liveness import device_liveness
@@ -54,7 +55,7 @@ class AlarmStatus(CamelModel):
     id: UUID
     rule_key: str
     severity: Severity
-    state: Literal["open", "shelved", "cleared"]
+    state: DisplayState
     raised_at: datetime
     open_for_seconds: int
     device: Ref | None

@@ -53,7 +53,10 @@ def open_for_seconds(alarm: Alarm, now: datetime) -> int:
     return max(0, int((end - alarm.raised_at).total_seconds()))
 
 
-def display_state(status: Status) -> Literal["open", "shelved", "cleared"]:
+DisplayState = Literal["open", "shelved", "cleared"]
+
+
+def display_state(status: Status) -> DisplayState:
     """The word callers see for a stored status: active and acknowledged are both open."""
     match status:
         case "active" | "acknowledged":

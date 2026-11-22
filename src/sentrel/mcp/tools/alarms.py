@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms import reads
 from sentrel.alarms.models import OPEN_STATUSES, UNCLEARED_STATUSES, Kind, Severity, Status
+from sentrel.alarms.reads import DisplayState
 from sentrel.clock import server_now
 from sentrel.identity.principal import Principal
 from sentrel.mcp import cursors
@@ -52,7 +53,7 @@ class AlarmItem(CamelModel):
     kind: Kind
     rule_key: str
     severity: Severity
-    state: Literal["open", "shelved", "cleared"]
+    state: DisplayState
     raised_at: datetime
     acknowledged_at: datetime | None
     cleared_at: datetime | None

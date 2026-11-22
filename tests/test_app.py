@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from sentrel.main import create_asgi_app
 from sentrel.settings import DEV_JWT_SECRET, Settings
+from tests.tooling import OUTSIDE_LOCAL, outside_local
 
 
 async def test_healthz(client: httpx.AsyncClient) -> None:
@@ -101,37 +102,19 @@ def test_importing_app_needs_no_environment() -> None:
     assert result.returncode == 0, result.stderr
 
 
-# Valid outside local except for what a test overrides, so only the field under test is weak.
-_OUTSIDE_LOCAL: dict[str, object] = {
-    "env": "prod",
-    "jwt_secret": "j" * 40,
-    "forwarder_secret": "f" * 40,
-    "broker_auth_secret": "b" * 40,
-    "scheduler_secret": "s" * 40,
-    "commander_secret": "c" * 40,
-    "blob_signing_secret": "l" * 40,
-    "blob_store": "s3",
-    "blob_bucket": "bkt",
-}
-
-
-def _outside_local(**overrides: object) -> Settings:
-    return Settings(_env_file=None, **(_OUTSIDE_LOCAL | overrides))  # type: ignore[arg-type]
-
-
 def test_outside_local_baseline_is_accepted() -> None:
-    assert _outside_local().env == "prod"
+    assert outside_local().env == "prod"
 
 
 @pytest.mark.parametrize("secret", ["", "short", " " * 40, DEV_JWT_SECRET])
-def test_settings_refuse_weak_secret_outside_local(secret: str) -> None:
+def test_settings_refuse_weak_secretoutside_local(secret: str) -> None:
     with pytest.raises(ValidationError, match="jwt_secret"):
-        _outside_local(jwt_secret=secret)
+        outside_local(jwt_secret=secret)
     assert Settings(_env_file=None, env="local", jwt_secret=secret).env == "local"
 
 
-def test_settings_refuse_default_secret_outside_local() -> None:
-    values = {k: v for k, v in _OUTSIDE_LOCAL.items() if k != "jwt_secret"}
+def test_settings_refuse_default_secretoutside_local() -> None:
+    values = {k: v for k, v in OUTSIDE_LOCAL.items() if k != "jwt_secret"}
     with pytest.raises(ValidationError, match="jwt_secret"):
         Settings(_env_file=None, **values)  # type: ignore[arg-type]
 
