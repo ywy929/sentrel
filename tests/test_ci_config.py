@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-REQUIRED_JOBS = {"python", "ui", "image", "audit", "leak", "demo-smoke"}
+REQUIRED_JOBS = {"python", "e2e", "ui", "image", "audit", "leak", "demo-smoke"}
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s|$)")
 
 
@@ -59,13 +59,21 @@ def test_every_action_is_pinned_to_a_sha(workflow: dict[str, Any]) -> None:
             assert "#" in line, f"version comment missing: {line.strip()}"
 
 
-def test_python_job_runs_both_test_passes_strictly(workflow: dict[str, Any]) -> None:
-    runs = [str(s["run"]) for s in _steps(workflow["jobs"]["python"]) if "run" in s]
-    pytests = [r for r in runs if "pytest" in r]
-    assert any("-m e2e" in r for r in pytests)
-    assert any('-m "not e2e"' in r for r in pytests)
-    assert len(pytests) == 2
-    assert all("-W error" in r for r in pytests)
+def _pytests(job: dict[str, Any]) -> list[str]:
+    return [str(s["run"]) for s in _steps(job) if "pytest" in str(s.get("run", ""))]
+
+
+def test_the_two_test_passes_run_strictly_in_their_own_jobs(workflow: dict[str, Any]) -> None:
+    jobs = workflow["jobs"]
+    # The not-e2e pass alone takes about 13 minutes on a fast desktop; GitHub's runners are slower.
+    [python] = _pytests(jobs["python"])
+    assert '-m "not e2e"' in python and "-W error" in python
+    [e2e] = _pytests(jobs["e2e"])
+    assert "-m e2e" in e2e and "-W error" in e2e
+    for name in ("python", "e2e"):
+        assert jobs[name]["timeout-minutes"] == 45, name
+    lint = " ".join(str(s.get("run", "")) for s in _steps(jobs["python"]))
+    assert "ruff check" in lint and "mypy src" in lint
 
 
 def test_ui_job_checks_the_ui(workflow: dict[str, Any]) -> None:

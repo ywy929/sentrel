@@ -15,9 +15,11 @@ concurrency:
 # Jobs run in parallel. To add one: give it a timeout-minutes, pin every action to a full SHA
 # with its version in a comment (tests/test_ci_config.py enforces both).
 jobs:
+  # The not-e2e pass takes about 13 minutes on a fast desktop; GitHub's runners are slower, so
+  # both test jobs get 45. Tighten once the first green runs show their real times.
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,7 +33,20 @@ jobs:
       - run: uv run mypy src
       # Tests start their own Postgres through testcontainers; Docker is preinstalled on the runner.
       - run: uv run pytest -W error -q -p no:cacheprovider -m "not e2e"
-      # The broker end-to-end tests start EMQX; they run in their own process to bound memory.
+
+  # The broker end-to-end tests start EMQX (and one builds the image); their own job runs them
+  # alongside the rest, in their own process to bound memory.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
       - run: uv run pytest -W error -q -p no:cacheprovider -m e2e
 
   ui:
@@ -129,8 +144,9 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           printf '%s' "$SENTREL_LEAK_WORDS" > "$RUNNER_TEMP/leak-words.txt"
-          # A pull request scans base..head; a push scans before..sha. The script falls back to
-          # the whole history when the base is all zeros (a new branch) or empty.
+          # A pull request scans base..head; a push scans before..sha: the files at the tip and
+          # every line each commit in the range adds. The script falls back to the whole history
+          # when the base is all zeros (a new branch) or empty.
           base="${PR_BASE:-$EVENT_BEFORE}"
           python3 scripts/leak_check.py --ci --words "$RUNNER_TEMP/leak-words.txt" \
             --range "${base}..${GITHUB_SHA}" --bundle ui/dist

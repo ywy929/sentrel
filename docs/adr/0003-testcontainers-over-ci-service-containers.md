@@ -24,9 +24,9 @@ Tests start their own containers with testcontainers:
   `docker/emqx/emqx.conf` and `acl.conf`, the files compose mounts;
 - MinIO for the S3 blob store test.
 
-CI's `python` job runs the same `uv run pytest` commands as a developer, on a runner with
-Docker installed; the workflow declares no `services:`. Tests that start EMQX carry the `e2e`
-marker and run in their own pytest process, to bound memory, and
+CI's `python` and `e2e` jobs run the same `uv run pytest` commands as a developer, on runners
+with Docker installed; the workflow declares no `services:`. Tests that start EMQX carry the
+`e2e` marker and run in their own pytest process (the `e2e` job), to bound memory, and
 `tests/test_e2e_marker_guard.py` fails the run if a test uses the broker fixture without it.
 
 ## Alternatives

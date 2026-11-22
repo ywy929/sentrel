@@ -37,7 +37,11 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
 `docker compose --profile demo down` stops it; add `-v` to drop the data.
 
 - The demo password is `demo-password`, for every seeded user; set `SENTREL_SEED_PASSWORD`
-  before `up` to choose another. Never use the default anywhere reachable from outside.
+  before `up` to choose another (on a fresh volume; existing users keep theirs). Never use the
+  default anywhere reachable from outside.
+- Its ports (8000, 1883, 5432, 9101, 9102) listen on `127.0.0.1` only. To reach the demo from
+  another machine, start it with `SENTREL_BIND_ADDRESS=0.0.0.0`, and only on a network you
+  trust: its other secrets are the development values in this repository.
 - A second `up` without `down` re-runs the seed, which rotates the simulator's broker
   passwords. The running simulator keeps its open sessions until it next reconnects, then
   restarts with the new ones.
@@ -85,7 +89,7 @@ uv run pytest -W error -q -p no:cacheprovider -m e2e         # Postgres and EMQX
 npm --prefix ui ci && npm --prefix ui run check              # UI types, tests and build
 ```
 
-CI (`.github/workflows/ci.yml`) runs these as the `python` and `ui` jobs, beside `image` (build
+CI (`.github/workflows/ci.yml`) runs these as the `python`, `e2e` and `ui` jobs, beside `image` (build
 and boot), `audit` (runtime advisories fail), `leak` and `demo-smoke` (the quick start above,
 then a reporting device). `scripts/install-hooks.sh` installs a pre-push hook that runs
 `scripts/leak_check.py`; its word list lives outside the repository, and CI reads it from a

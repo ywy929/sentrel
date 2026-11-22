@@ -68,8 +68,8 @@ order it was built.
 
 ### Hardening
 
-- CI with parallel jobs: `python`, `ui`, `image`, `audit`, `leak` and `demo-smoke`, plus a
-  migration drift check; Dependabot for Python, npm, Docker and actions.
+- CI with parallel jobs: `python`, `e2e`, `ui`, `image`, `audit`, `leak` and `demo-smoke`,
+  plus a migration drift check; Dependabot for Python, npm, Docker and actions.
 - A leak check (word list outside the repository, secret shapes always) as a pre-push hook and
   a CI job.
 - JSON logs outside local and test; internal routes refuse requests that came through the tunnel.
