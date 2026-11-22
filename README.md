@@ -4,6 +4,21 @@ A multi-tenant API for monitoring cold-chain facilities: each tenant owns sites,
 holds zones such as freezers and chiller rooms. Tenant isolation is enforced by Postgres
 row-level security, not just by application filters.
 
+## Quick start
+
+One command, with nothing but Docker installed:
+
+```bash
+docker compose --profile demo up --build
+```
+
+It builds the image, migrates and seeds the database, and starts the API, broker, forwarder,
+scheduler, simulator and the two fake vendor clouds. Then open <http://localhost:8000/app> and
+sign in as `viewer@northwind-cold.example` with `demo-password`; readings arrive within a minute.
+The password is a demo default: set `SENTREL_SEED_PASSWORD` to choose another. `docker compose
+--profile demo down` stops it (add `-v` to drop the data). The sections below run the processes
+on the host instead, for development.
+
 ## Prerequisites
 
 Docker, [uv](https://docs.astral.sh/uv/) and Python 3.12. The phase 2 walkthrough also uses
@@ -227,6 +242,7 @@ Each process below runs in its own terminal, from the repository root. The broke
 API to authenticate every client, so start the API before connecting anything.
 
 ```bash
+export SENTREL_BROKER_AUTH_URL=http://host.docker.internal:8000/internal/broker/authenticate
 docker compose up -d db broker
 uv run sentrel db upgrade
 uv run uvicorn sentrel.main:create_asgi_app --factory --port 8000 --no-access-log   # the API
@@ -253,8 +269,10 @@ or `SENTREL_SIMULATOR_SERVICE_KEY`), it mints an upload every N ticks, uploads a
 announces it as a `snapshot` event; without a key, or on a `coldroom_v1` device (binary frames
 cannot carry events), the snapshots are skipped.
 
-The API runs on the host, so the broker reaches it as `host.docker.internal`. Compose takes
-`SENTREL_BROKER_AUTH_URL` (default `http://host.docker.internal:8000/internal/broker/authenticate`)
+The API runs on the host, so the broker must reach it as `host.docker.internal`: start the broker
+with `SENTREL_BROKER_AUTH_URL=http://host.docker.internal:8000/internal/broker/authenticate`
+exported (its default, `http://api:8000/...`, is the demo profile's API container; without the
+override the broker refuses every client). Compose takes `SENTREL_BROKER_AUTH_URL`
 and `SENTREL_BROKER_AUTH_SECRET` (default: the development value, as in `.env.example`) and hands
 them to EMQX. With Docker Desktop that reaches an API bound to `127.0.0.1`; on Linux, run uvicorn
 with `--host 0.0.0.0` so the bridge can reach it. When the API was down, EMQX notices it is back
@@ -410,7 +428,8 @@ run keeps the secrets already in the files, so it does not invalidate what you e
 
 ```bash
 SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --fakevendor-config var/fakevendors
-docker compose up -d fakevendor-polarbase fakevendor-chillnet   # ports 9101 and 9102
+uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json --port 9101 &
+uv run sentrel fakevendor chillnet --config var/fakevendors/chillnet.json --port 9102 &
 # Paste the two export lines `seed` printed (these), then (re)start the API from that shell:
 export SENTREL_VENDOR_SECRET_POLARBASE_DEMO=$(jq -r .secret var/fakevendors/polarbase.json)
 export SENTREL_VENDOR_SECRET_CHILLNET_DEMO=$(jq -r .secret var/fakevendors/chillnet.json)
@@ -427,13 +446,10 @@ are chilled (about 3 C), so the seeded `temp_high` rule (`air.temperature > 8`) 
 device's `room_temp_c` in the config above 8 and restart the fake to see it raise (the next
 `seed --fakevendor-config` rewrites the file, keeping only the secret).
 
-Compose has no sentrel image, so the two services run the repo's own CLI under
-[uv](https://docs.astral.sh/uv/): the `ghcr.io/astral-sh/uv` image with the source mounted
-read-only and `var/fakevendors` mounted for the configs (run the seed first: Compose refuses to
-start them while that directory does not exist). The first start installs the dependencies
-inside the container, so it takes a little while; the uv cache is kept in a named volume. Run it without compose with
-`uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json --port 9101`
-(`--host` defaults to `127.0.0.1`).
+`--host` defaults to `127.0.0.1`. The demo profile (see [Quick start](#quick-start)) runs the two
+fakes as containers too, reading the configs its seed wrote; the API container there has no
+vendor secrets and the seeded `baseUrl` points at its own `localhost`, so the demo's vendor pulls
+fail and only the broker lane shows live data.
 
 ### Integrations and credential references
 

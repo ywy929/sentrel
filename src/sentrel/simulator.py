@@ -31,8 +31,9 @@ import contextlib
 import json
 import logging
 import random
+import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,6 +87,11 @@ TINY_PNG = base64.b64decode(
 )
 PNG_TYPE = "image/png"
 HTTP_TIMEOUT_S = 10
+# The first broker connection is retried after each delay in turn (the last one repeats) until
+# the next wait would pass the budget: the broker may still be starting, or not yet able to reach
+# the API that authenticates its clients. A link lost after that is not retried.
+CONNECT_DELAYS_S = (1, 2, 4, 8, 10)
+CONNECT_BUDGET_S = 120
 
 SETPOINT_KEY = "control.setpoint"
 DEFROST_KEY = "defrost.active"
@@ -372,6 +378,10 @@ async def run(
     service_key: str | None = None,
     book: ScenarioBook | None = None,
     control: ControlEndpoint | None = None,
+    retry: bool = True,
+    client_factory: Callable[..., aiomqtt.Client] = aiomqtt.Client,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Connect every gateway, then publish a tick every ``interval_s`` (one tick with ``once``).
 
@@ -383,7 +393,10 @@ async def run(
     the scheduled runs that are due. With ``control``, the control endpoint is served on its
     socket for as long as the simulator runs.
 
-    A refused connection or a lost link raises ``aiomqtt.MqttError``.
+    A refused first connection is retried (``CONNECT_DELAYS_S``, within ``CONNECT_BUDGET_S``),
+    logging each retry, unless ``retry`` is false; then, or once the budget is spent, it raises
+    ``aiomqtt.MqttError``, as a lost link does. ``client_factory``, ``sleep`` and ``clock`` are
+    for tests.
     """
     broker = urlparse(config.broker_url)
     rng = random.Random(seed)
@@ -425,10 +438,11 @@ async def run(
                     httpx.AsyncClient(base_url=api_url, timeout=HTTP_TIMEOUT_S)
                 )
         clients: dict[UUID, aiomqtt.Client] = {}
+        first_try, retries = clock(), 0
         for gateway in config.gateways:
             username = str(gateway.gateway_id)
-            clients[gateway.gateway_id] = await stack.enter_async_context(
-                aiomqtt.Client(
+            while gateway.gateway_id not in clients:
+                client = client_factory(
                     hostname=broker.hostname or "localhost",
                     port=broker.port or 1883,
                     identifier=username,  # the broker requires client id == username
@@ -436,7 +450,17 @@ async def run(
                     password=gateway.password,
                     protocol=aiomqtt.ProtocolVersion.V5,
                 )
-            )
+                try:
+                    clients[gateway.gateway_id] = await stack.enter_async_context(client)
+                except aiomqtt.MqttError as exc:
+                    delay = CONNECT_DELAYS_S[min(retries, len(CONNECT_DELAYS_S) - 1)]
+                    if not retry or clock() - first_try + delay > CONNECT_BUDGET_S:
+                        raise
+                    retries += 1
+                    logger.warning(
+                        "broker connection failed (%s); retry %d in %g s", exc, retries, delay
+                    )
+                    await sleep(delay)
         listeners: list[asyncio.Task[None]] = []
         for gateway in config.gateways:
             client = clients[gateway.gateway_id]

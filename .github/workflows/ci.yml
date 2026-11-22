@@ -134,3 +134,37 @@ jobs:
           base="${PR_BASE:-$EVENT_BEFORE}"
           python3 scripts/leak_check.py --ci --words "$RUNNER_TEMP/leak-words.txt" \
             --range "${base}..${GITHUB_SHA}" --bundle ui/dist
+
+  # The one-command start from a clean checkout: no .env, nothing but Docker on the runner.
+  demo-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose --profile demo up -d --build
+      - name: Wait for live data
+        run: |
+          api=http://127.0.0.1:8000
+          for _ in $(seq 1 90); do
+            curl -fsS "$api/healthz" >/dev/null 2>&1 && ok=1 && break
+            sleep 1
+          done
+          [ -n "${ok:-}" ] || { echo "no /healthz within 90 s"; exit 1; }
+          token=$(curl -fsS "$api/api/v1/auth/login" -H 'content-type: application/json' \
+            -d '{"email":"viewer@northwind-cold.example","password":"demo-password"}' | jq -r .accessToken)
+          site=$(curl -fsS "$api/api/v1/sites" -H "authorization: Bearer $token" | jq -r '.items[0].id')
+          for _ in $(seq 1 60); do
+            reporting=$(curl -fsS "$api/api/v1/sites/$site/status" -H "authorization: Bearer $token" \
+              | jq '[.devices[] | select(.liveness == "reporting")] | length') || reporting=0
+            if [ "${reporting:-0}" -gt 0 ]; then echo "$reporting devices reporting"; exit 0; fi
+            sleep 1
+          done
+          echo "no device reporting within 60 s"; exit 1
+      - name: Compose logs
+        if: failure()
+        run: docker compose --profile demo logs --no-color
+      - name: Stop the demo
+        if: always()
+        run: docker compose --profile demo down -v

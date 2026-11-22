@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-REQUIRED_JOBS = {"python", "ui", "image", "audit", "leak"}
+REQUIRED_JOBS = {"python", "ui", "image", "audit", "leak", "demo-smoke"}
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s|$)")
 
 
@@ -114,3 +114,19 @@ def test_image_job_builds_without_pushing_and_boots(workflow: dict[str, Any]) ->
     assert build["with"]["push"] is False and build["with"]["load"] is True
     assert build["with"]["cache-from"] == "type=gha"
     assert any("/healthz" in str(s.get("run", "")) for s in steps)
+
+
+def test_demo_smoke_starts_the_demo_and_waits_for_live_data(workflow: dict[str, Any]) -> None:
+    job = workflow["jobs"]["demo-smoke"]
+    assert job["timeout-minutes"] <= 20
+    steps = _steps(job)
+    runs = " ".join(str(s.get("run", "")) for s in steps)
+    assert "docker compose --profile demo up -d --build" in runs
+    assert "/healthz" in runs and "/api/v1/auth/login" in runs and "/status" in runs
+    assert "reporting" in runs
+    logs = [
+        s for s in steps if "docker compose" in str(s.get("run", "")) and "logs" in str(s["run"])
+    ]
+    assert logs and all(s.get("if") == "failure()" for s in logs)
+    down = [s for s in steps if "down -v" in str(s.get("run", ""))]
+    assert down and all(s.get("if") == "always()" for s in down)

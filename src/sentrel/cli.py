@@ -372,9 +372,16 @@ def simulate(
             help="Bearer token the control endpoint requires; required off loopback.",
         ),
     ] = None,
+    retry: Annotated[
+        bool,
+        typer.Option(
+            help="Retry a refused first broker connection for up to 2 minutes (backoff 1-10 s)."
+        ),
+    ] = True,
 ) -> None:
     """Publish one uplink per simulated device per tick, one MQTT client per gateway, and serve
-    the scenario control endpoint (see `sentrel scenario`)."""
+    the scenario control endpoint (see `sentrel scenario`). A refused first connection is retried
+    (unless --no-retry); a link lost after that exits."""
     configure_logging(Settings())
     if not once and not control_token and not scenarios.is_loopback(control_host):
         raise _fail("--control-token is required when --control-host is not a loopback address")
@@ -414,6 +421,7 @@ def simulate(
                 service_key=service_key,
                 book=book,
                 control=control,
+                retry=retry,
             ),
             loop_factory=_selector_loop(),
         )

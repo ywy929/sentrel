@@ -19,9 +19,11 @@ services:
   broker:
     image: emqx/emqx:5.8.9
     environment:
-      # The API's authentication route and the secret EMQX presents to it. The API runs on the
-      # host (not in compose), so the broker reaches it as host.docker.internal.
-      EMQX_AUTHENTICATION__1__URL: "${SENTREL_BROKER_AUTH_URL:-http://host.docker.internal:8000/internal/broker/authenticate}"
+      # The API's authentication route and the secret EMQX presents to it. The default is the
+      # demo profile's `api` service; when the API runs on the host instead (the broker lane in
+      # the README), start the broker with
+      # SENTREL_BROKER_AUTH_URL=http://host.docker.internal:8000/internal/broker/authenticate.
+      EMQX_AUTHENTICATION__1__URL: "${SENTREL_BROKER_AUTH_URL:-http://api:8000/internal/broker/authenticate}"
       EMQX_AUTHENTICATION__1__HEADERS: >-
         {"content-type" = "application/json",
         "authorization" = "Bearer ${SENTREL_BROKER_AUTH_SECRET:-local-development-broker-auth-secret-0123456789}"}
@@ -32,42 +34,140 @@ services:
     volumes:
       - ./docker/emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
       - ./docker/emqx/acl.conf:/opt/emqx/etc/acl.conf:ro
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
 
-  # The two fake vendor clouds run the repo's own CLI under uv (there is no sentrel image): the
-  # source is mounted read-only, the environment lives in the container, and the configs come
-  # from var/fakevendors, written by `sentrel seed --fakevendor-config var/fakevendors`. Compose
-  # refuses to start them until that directory exists, rather than mounting an empty one. The uv
-  # cache is a named volume, so recreating a container does not download everything again.
+  # --- profile "demo": every sentrel process, from the one image ------------------------------
+  # `docker compose --profile demo up --build` migrates, seeds and starts the API (port 8000),
+  # forwarder, scheduler, simulator and the two fake vendor clouds. Order: db healthy -> migrate
+  # -> seed -> api healthy -> forwarder, scheduler, simulator (broker healthy too). The seed runs
+  # on every `up` (it is idempotent) and rotates the simulator's broker passwords, which it writes
+  # with the fake vendor configs to the sentrel-var volume; only their readers mount it.
+  migrate:
+    <<: &sentrel
+      build: .
+      image: sentrel:local
+      profiles: ["demo"]
+      environment: &sentrel-env
+        SENTREL_ENV: local
+        SENTREL_DATABASE_URL: postgresql+asyncpg://sentrel_app:sentrel_app@db:5432/sentrel
+        SENTREL_MIGRATION_DATABASE_URL: postgresql+asyncpg://sentrel_owner:sentrel_owner@db:5432/sentrel
+        SENTREL_API_URL: http://api:8000
+        SENTREL_BROKER_URL: mqtt://broker:1883
+        SENTREL_BROKER_AUTH_SECRET: "${SENTREL_BROKER_AUTH_SECRET:-local-development-broker-auth-secret-0123456789}"
+    command: ["sentrel", "db", "upgrade"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  seed:
+    <<: *sentrel
+    environment:
+      <<: *sentrel-env
+      # DEMO ONLY: every seeded user signs in with this password unless you set your own. Never
+      # use the default anywhere reachable from outside this machine.
+      SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:-demo-password}"
+    command:
+      - sentrel
+      - seed
+      - --simulator-config
+      - /app/var/simulator.json
+      - --fakevendor-config
+      - /app/var/fakevendors
+    volumes:
+      - sentrel-var:/app/var
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *sentrel
+    ports:
+      - "8000:8000"
+    healthcheck:
+      # The slim image has no curl.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      broker:
+        condition: service_started
+
+  forwarder:
+    <<: *sentrel
+    command: ["sentrel", "forwarder"]
+    depends_on: &after-api
+      api:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+
+  scheduler:
+    <<: *sentrel
+    command: ["sentrel", "scheduler"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Retries its first broker connection for up to 2 minutes: EMQX refuses every client until it
+  # notices the API is up. Snapshots are skipped (no service key in the demo).
+  simulator:
+    <<: *sentrel
+    command: ["sentrel", "simulate", "--config", "/app/var/simulator.json", "--api-url", "http://api:8000"]
+    volumes:
+      - sentrel-var:/app/var:ro
+    depends_on: *after-api
+
+  # The two fake vendor clouds read the configs the seed wrote. Without the demo profile, run
+  # them on the host: `uv run sentrel fakevendor polarbase --config var/fakevendors/polarbase.json
+  # --port 9101` (see the README's vendor lane).
   fakevendor-polarbase:
-    <<: &fakevendor
-      image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-      working_dir: /app
-      environment:
-        UV_PROJECT_ENVIRONMENT: /venv
-        UV_LINK_MODE: copy
-        UV_CACHE_DIR: /uv-cache
-      volumes:
-        - .:/app:ro
-        - type: bind
-          source: ./var/fakevendors
-          target: /fakevendors
-          read_only: true
-          bind:
-            create_host_path: false
-        - uvcache:/uv-cache
-    command: >-
-      uv run --frozen --no-dev sentrel fakevendor polarbase
-      --config /fakevendors/polarbase.json --host 0.0.0.0 --port 9101
+    <<: *sentrel
+    command:
+      - sentrel
+      - fakevendor
+      - polarbase
+      - --config
+      - /app/var/fakevendors/polarbase.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9101"
     ports:
       - "127.0.0.1:9101:9101"
+    volumes:
+      - sentrel-var:/app/var:ro
+    depends_on: &after-seed
+      seed:
+        condition: service_completed_successfully
 
   fakevendor-chillnet:
-    <<: *fakevendor
-    command: >-
-      uv run --frozen --no-dev sentrel fakevendor chillnet
-      --config /fakevendors/chillnet.json --host 0.0.0.0 --port 9102
+    <<: *sentrel
+    command:
+      - sentrel
+      - fakevendor
+      - chillnet
+      - --config
+      - /app/var/fakevendors/chillnet.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9102"
     ports:
       - "127.0.0.1:9102:9102"
+    volumes:
+      - sentrel-var:/app/var:ro
+    depends_on: *after-seed
 
   # Optional local S3 for the blob store: `docker compose --profile s3 up -d minio`. Same image
   # (pinned by digest) as the MinIO test; see the README's "Blobs and events" for the bucket.
@@ -87,4 +187,4 @@ services:
 volumes:
   pgdata:
   miniodata:
-  uvcache:
+  sentrel-var:
