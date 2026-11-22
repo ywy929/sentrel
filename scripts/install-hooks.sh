@@ -34,11 +34,14 @@ if [ ! -f scripts/leak_check.py ]; then
     exit 0
 fi
 zero=0000000000000000000000000000000000000000
+# Each pushed ref is scanned by its own range: the files of the commit being pushed and every
+# line each new commit adds, whatever is checked out.
 while read -r local_ref local_sha remote_ref remote_sha; do
     [ "\$local_sha" = "\$zero" ] && continue
     python3 scripts/leak_check.py --range "\$remote_sha..\$local_sha"
 done
 if [ -d ui/dist ]; then
+    echo "leak check: also scanning ui/dist as last built; if it is stale, rebuild it (npm --prefix ui run build) or remove it" >&2
     python3 scripts/leak_check.py --bundle ui/dist
 fi
 HOOK

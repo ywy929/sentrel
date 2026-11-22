@@ -24,11 +24,13 @@ are safe to publish.
   addresses, Cloud Run service URLs, AWS access-key ids, Cloudflare tunnel tokens and GitHub
   tokens. `scripts/leak_allow.txt` lists exact placeholders that the shapes ignore (never words).
 
-It scans the tracked files, a commit range's messages and identities (`--range`), a built
-directory (`--bundle ui/dist`), or, once before going public, every blob ever recorded
-(`--history`). It runs:
+It scans the tracked files; with `--range A..B`, the files of `B` (what is pushed, not what is
+checked out) and each commit's message, identities and added lines, so a word added and
+removed inside the range is still caught; a built directory (`--bundle ui/dist`); or, once
+before going public, every blob ever recorded (`--history`). It runs:
 
-- before every push, from the hook `scripts/install-hooks.sh` installs;
+- before every push, from the hook `scripts/install-hooks.sh` installs, once per pushed ref
+  with that ref's range;
 - in CI's `leak` job, which reads the list from the repository secret `SENTREL_LEAK_WORDS`.
 
 Without a list, a local run exits 2 (it cannot check). In CI (`--ci`) it warns instead and

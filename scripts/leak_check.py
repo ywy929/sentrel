@@ -11,13 +11,15 @@ Hits print as `path:line: matched <first letter>…(<length>)`, so logs never co
 Secret-shape patterns always run, with or without a word list. scripts/leak_allow.txt lists
 exact placeholder strings that the shape patterns ignore (never word terms).
 
-Modes: the tracked files are always scanned; --range A..B also scans the author, committer and
-message of those commits (a zero or empty A means every commit not on any remote, or the whole
-history with --ci); --bundle DIR scans a built directory. --history is a one-off for before the
-repository goes public: it scans every blob and every commit ever recorded, in all refs. It is
-slow and is not used by CI or the hook. Files are read as UTF-8 (UTF-16 is not decoded); a file
-whose first 8000 bytes hold a NUL is binary and skipped; files over 5 MB are skipped with a
-warning.
+Modes: the tracked files are scanned from the working tree; with --range A..B they are read
+from B's tree instead (what is being pushed, whatever is checked out), and each commit in the
+range is scanned too: its author, committer, message and every line it adds, labelled
+`commit <short sha> path:line`, so a word added and removed again inside the range is still
+caught. A zero or empty A means every commit not on any remote, or the whole history with --ci.
+--bundle DIR scans a built directory. --history is a one-off for before the repository goes
+public: it scans every blob and every commit ever recorded, in all refs. It is slow and is not
+used by CI or the hook. Files are read as UTF-8 (UTF-16 is not decoded); a file whose first
+8000 bytes hold a NUL is binary and skipped; files over 5 MB are skipped with a warning.
 
 Exit codes: 0 clean, 1 hits, 2 cannot check (no word list, bad pattern, not a git repo, git
 failure, missing bundle directory). Standard library only.
@@ -91,7 +93,10 @@ class Scanner:
         self.allow = allow
         self.hits = 0
 
-    def text(self, label: str, text: str, *, lines: bool = True) -> None:
+    def text(
+        self, label: str, text: str, *, lines: bool = True, numbers: list[int] | None = None
+    ) -> None:
+        """Scan ``text``; a hit is labelled with its line, or with ``numbers[line - 1]``."""
         found: list[tuple[int, str]] = []
         for number, pattern in self.terms:
             for match in pattern.finditer(text):
@@ -105,7 +110,10 @@ class Scanner:
                 if match.group(0) not in self.allow:
                     found.append((match.start(), redact(match.group(0))))
         for offset, redacted in sorted(found):
-            where = f"{label}:{text.count(chr(10), 0, offset) + 1}" if lines else label
+            line = text.count(chr(10), 0, offset) + 1
+            if numbers is not None:
+                line = numbers[line - 1]
+            where = f"{label}:{line}" if lines else label
             print(f"{where}: matched {redacted}")
             self.hits += 1
 
@@ -146,19 +154,106 @@ def commit_text(sha: str) -> str:
     )
 
 
+def range_tip(range_spec: str) -> str:
+    return range_spec.partition("..")[2] or "HEAD"
+
+
 def commits_in(range_spec: str, ci: bool) -> list[str]:
-    before, _, after = range_spec.partition("..")
-    after = after or "HEAD"
+    before = range_spec.partition("..")[0]
+    after = range_tip(range_spec)
     if before.strip(ZERO):
         result = git("rev-list", f"{before}..{after}")
         if result.returncode == 0:
             return result.stdout.decode().split()
         if not ci:
+            if git("cat-file", "-e", f"{before}^{{commit}}").returncode != 0:
+                raise CannotCheck(
+                    f"leak check: {before[:12]} is not in this clone (someone else pushed?); "
+                    "run git fetch, then push again"
+                )
             git_ok("rev-list", f"{before}..{after}")
     # No usable base (a new branch, or, in CI, a base this clone lacks).
     if ci:
         return git_ok("rev-list", after).decode().split()
     return git_ok("rev-list", after, "--not", "--remotes").decode().split()
+
+
+def scan_tree(scanner: Scanner, rev: str) -> None:
+    """Every file in ``rev``'s tree, read from git rather than the working tree."""
+    listing = git_ok("ls-tree", "-r", "-l", "-z", rev).decode("utf-8", errors="replace")
+    wanted: list[tuple[str, str]] = []
+    for entry in filter(None, listing.split("\0")):
+        meta, _, path = entry.partition("\t")
+        _, kind, sha, size = meta.split()
+        if kind != "blob":
+            continue
+        if int(size) > MAX_BYTES:
+            print(f"leak check: skipping {path}: over 5 MB", file=sys.stderr)
+            continue
+        wanted.append((sha, path))
+    out = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha, _ in wanted).encode())
+    if out.returncode != 0:
+        raise CannotCheck("leak check: git cat-file failed")
+    data, at = out.stdout, 0
+    for _, path in wanted:
+        header_end = data.index(b"\n", at)
+        size = int(data[at:header_end].split()[2])
+        scanner.data(path, data[header_end + 1 : header_end + 1 + size])
+        at = header_end + 1 + size + 1
+
+
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def scan_added_lines(scanner: Scanner, shas: list[str]) -> None:
+    """The lines each commit adds (a merge: against its first parent), one file at a time."""
+    if not shas:
+        return
+    out = git(
+        "log",
+        "--stdin",
+        "--no-walk=unsorted",
+        "-p",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--diff-merges=first-parent",
+        "--format=commit %H",
+        data="".join(f"{sha}\n" for sha in shas).encode(),
+    )
+    if out.returncode != 0:
+        raise CannotCheck("leak check: git log failed")
+    sha = path = ""
+    old = new = number = 0
+    added: list[str] = []
+    numbers: list[int] = []
+
+    def flush() -> None:
+        if added:
+            scanner.text(f"commit {sha[:7]} {path}", "\n".join(added), numbers=list(numbers))
+        added.clear()
+        numbers.clear()
+
+    for line in out.stdout.decode("utf-8", errors="replace").split("\n"):
+        if old or new:  # inside a hunk: exactly its counted lines
+            if line.startswith("+"):
+                added.append(line[1:])
+                numbers.append(number)
+                number, new = number + 1, new - 1
+            elif line.startswith("-"):
+                old -= 1
+            continue
+        if line.startswith("commit "):
+            flush()
+            sha = line.split()[1]
+        elif line.startswith("+++ "):
+            flush()
+            path = line[4:].removeprefix("b/")
+        elif hunk := HUNK.match(line):
+            old = 1 if hunk.group(1) is None else int(hunk.group(1))
+            number = int(hunk.group(2))
+            new = 1 if hunk.group(3) is None else int(hunk.group(3))
+    flush()
 
 
 def scan_history(scanner: Scanner) -> None:
@@ -215,17 +310,22 @@ def run(args: argparse.Namespace) -> int:
         }
 
     scanner = Scanner(terms, allow)
-    names = git_ok("ls-files", "-z").decode("utf-8", errors="replace").split("\0")
-    for name in names:
-        if name:
-            scanner.file(root, Path(name))
+    if args.range_spec:
+        commits = commits_in(args.range_spec, args.ci)
+        scan_tree(scanner, range_tip(args.range_spec))
+    else:
+        names = git_ok("ls-files", "-z").decode("utf-8", errors="replace").split("\0")
+        for name in names:
+            if name:
+                scanner.file(root, Path(name))
     for bundle in args.bundle:
         directory = Path(bundle)
         for path in sorted(p for p in directory.rglob("*") if p.is_file()):
             scanner.file(directory, path.relative_to(directory))
     if args.range_spec:
-        for sha in commits_in(args.range_spec, args.ci):
+        for sha in commits:
             scanner.text(f"commit {sha[:7]}", commit_text(sha), lines=False)
+        scan_added_lines(scanner, commits)
     if args.history:
         scan_history(scanner)
 

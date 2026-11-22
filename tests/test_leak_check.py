@@ -1,6 +1,7 @@
 """scripts/leak_check.py: forbidden words and secret shapes in files, commits and bundles."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -103,6 +104,36 @@ def test_zero_base_scans_every_commit_not_on_a_remote(repo: Path, words: Path) -
     assert run(repo, "--range", zero, words=words).returncode == 1
     assert run(repo, "--range", zero, "--ci", words=words).returncode == 1
     assert run(repo, "--range", "..HEAD", "--ci", words=words).returncode == 1
+
+
+def test_range_scans_lines_added_then_removed(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    base = commit(repo, "base")
+    (repo / "a.txt").write_text("one\nnow a zorblat\n")
+    added = commit(repo, "add a line")
+    (repo / "a.txt").write_text("one\n")
+    commit(repo, "take it out")
+    assert run(repo, words=words).returncode == 0  # the tip is clean
+    result = run(repo, "--range", f"{base}..HEAD", words=words)
+    assert result.returncode == 1
+    assert f"commit {added[:7]} a.txt:2: matched z…(7)" in result.stdout
+    assert "zorblat" not in (result.stdout + result.stderr).lower()
+    # The whole-history fallback (a new branch in CI) reads the same lines.
+    assert run(repo, "--range", f"{'0' * 40}..HEAD", "--ci", words=words).returncode == 1
+
+
+def test_range_scans_the_pushed_ref_not_the_working_tree(repo: Path, words: Path) -> None:
+    (repo / "a.txt").write_text("one\n")
+    base = commit(repo, "base")
+    git(repo, "checkout", "-q", "-b", "other")
+    (repo / "b.txt").write_text("quuxly\n")
+    commit(repo, "on another branch")
+    git(repo, "checkout", "-q", "main")
+    # main's checkout is clean; the ref being pushed is not.
+    assert run(repo, "--range", f"{base}..other", words=words).returncode == 1
+    # An uncommitted edit is not part of a push.
+    (repo / "a.txt").write_text("zorblat\n")
+    assert run(repo, "--range", f"{base}..{base}", words=words).returncode == 0
 
 
 def test_commits_on_a_remote_are_not_rescanned_locally(repo: Path, words: Path) -> None:
@@ -268,6 +299,9 @@ def test_unknown_base_fails_closed_locally(repo: Path, words: Path) -> None:
     result = run(repo, "--range", f"{'1' * 40}..HEAD", words=words)
     assert result.returncode == 2
     assert "zorblat" not in result.stderr.lower()
+    # Someone else pushed: say what to do, not git's own error.
+    assert "git fetch" in result.stderr
+    assert "rev-list" not in result.stderr
 
 
 def test_missing_bundle_exits_2(repo: Path, words: Path, tmp_path: Path) -> None:
@@ -406,3 +440,65 @@ def test_hook_skips_when_the_script_is_absent(repo: Path) -> None:
     )
     assert result.returncode == 0
     assert "skipping" in result.stderr
+
+
+def _push(repo: Path, words: Path, refs: str) -> subprocess.CompletedProcess[str]:
+    """Run the installed hook as `git push` would, with `refs` on its standard input."""
+    return subprocess.run(
+        [str(repo / ".git" / "hooks" / "pre-push"), "origin", "https://example.invalid/r.git"],
+        cwd=repo,
+        input=refs,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        env={**os.environ, **SAFE_ENV, "SENTREL_LEAK_WORDS_FILE": str(words)},
+    )
+
+
+@pytest.fixture
+def hook_words(tmp_path: Path) -> Path:
+    # Not "zorblat": the copied script's own docstring uses that one as its example.
+    path = tmp_path / "hook-words.txt"
+    path.write_text("glorpish\n")
+    return path
+
+
+@pytest.fixture
+def hooked(repo: Path) -> Path:
+    (repo / "scripts").mkdir()
+    shutil.copy(SCRIPT, repo / "scripts" / "leak_check.py")
+    (repo / "a.txt").write_text("one\n")
+    commit(repo, "base")
+    assert install(repo).returncode == 0
+    return repo
+
+
+def test_hook_scans_a_pushed_branch_that_is_not_checked_out(hooked: Path, hook_words: Path) -> None:
+    base = git(hooked, "rev-parse", "HEAD")
+    git(hooked, "checkout", "-q", "-b", "other")
+    (hooked / "a.txt").write_text("one\nglorpish\n")
+    commit(hooked, "add")
+    (hooked / "a.txt").write_text("one\n")
+    tip = commit(hooked, "remove")
+    git(hooked, "checkout", "-q", "main")
+    result = _push(hooked, hook_words, f"refs/heads/other {tip} refs/heads/other {base}\n")
+    assert result.returncode == 1
+    assert "glorpish" not in (result.stdout + result.stderr).lower()
+    clean = _push(hooked, hook_words, f"refs/heads/main {base} refs/heads/main {base}\n")
+    assert clean.returncode == 0, clean.stderr
+
+
+def test_hook_says_to_fetch_when_the_remote_tip_is_unknown(hooked: Path, hook_words: Path) -> None:
+    tip = git(hooked, "rev-parse", "HEAD")
+    result = _push(hooked, hook_words, f"refs/heads/main {tip} refs/heads/main {'1' * 40}\n")
+    assert result.returncode == 2
+    assert "git fetch" in result.stderr
+
+
+def test_hook_says_the_bundle_is_scanned_as_last_built(hooked: Path, hook_words: Path) -> None:
+    (hooked / "ui" / "dist").mkdir(parents=True)
+    (hooked / "ui" / "dist" / "index.html").write_text("<p>fine</p>\n")
+    tip = git(hooked, "rev-parse", "HEAD")
+    result = _push(hooked, hook_words, f"refs/heads/main {tip} refs/heads/main {'0' * 40}\n")
+    assert result.returncode == 0, result.stderr
+    assert "ui/dist as last built" in result.stderr
