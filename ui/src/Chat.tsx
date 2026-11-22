@@ -75,7 +75,7 @@ export function Chat() {
             {turn.status === "stopped" && <p className="note">Stopped.</p>}
             {turn.status === "error" && turn.error && (
               <p role="alert">
-                {errorCopy(turn.error.kind, turn.error.retryAfter)}{" "}
+                {errorCopy(turn.error.kind, turn.error.retryAfter, turn.error.message)}{" "}
                 {i === turns.length - 1 && (
                   <button type="button" onClick={() => retry(turn)}>
                     Retry

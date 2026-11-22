@@ -1,0 +1,40 @@
+{
+  "events": {
+    "tool_start": [
+      "arguments",
+      "id",
+      "name",
+      "type"
+    ],
+    "tool_end": [
+      "id",
+      "isError",
+      "ms",
+      "text",
+      "type"
+    ],
+    "text": [
+      "delta",
+      "type"
+    ],
+    "done": [
+      "inputTokens",
+      "outputTokens",
+      "toolCalls",
+      "type"
+    ],
+    "error": [
+      "kind",
+      "message",
+      "retryAfter",
+      "type"
+    ]
+  },
+  "errorKinds": [
+    "model_busy",
+    "timeout",
+    "too_many_steps",
+    "no_answer",
+    "failed"
+  ]
+}

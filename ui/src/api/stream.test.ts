@@ -58,7 +58,7 @@ test("stream_closed_without_terminal_is_cut_off", async () => {
   expect(events[1]).toMatchObject({ kind: "cut_off" });
 });
 
-test("stream_maps_envelope_codes_off_busy_signed_out", async () => {
+test("stream_maps_envelope_codes_to_client_kinds", async () => {
   const reply = (status: number, code: string, headers: Record<string, string> = {}) =>
     vi.stubGlobal(
       "fetch",
@@ -69,9 +69,15 @@ test("stream_maps_envelope_codes_off_busy_signed_out", async () => {
   expect(await collect()).toEqual([expect.objectContaining({ kind: "off" })]);
 
   reply(429, "assistant_rate_limited", { "Retry-After": "42" });
-  expect(await collect()).toEqual([expect.objectContaining({ kind: "busy", retryAfter: 42 })]);
+  expect(await collect()).toEqual([expect.objectContaining({ kind: "rate_limited", retryAfter: 42 })]);
 
   reply(403, "forbidden");
+  expect(await collect()).toEqual([expect.objectContaining({ kind: "no_access" })]);
+
+  reply(400, "tenant_required");
+  expect(await collect()).toEqual([expect.objectContaining({ kind: "no_tenant" })]);
+
+  reply(500, "internal_error");
   expect(await collect()).toEqual([expect.objectContaining({ kind: "failed" })]);
 
   sessionStorage.setItem("sentrel.token", "tok");

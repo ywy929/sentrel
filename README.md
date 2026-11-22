@@ -1143,7 +1143,7 @@ is unaffected. The key stays on the server; the browser never sees it.
 | `SENTREL_ASSISTANT_ENABLED` | `true` | `false` turns the assistant off even with a key. |
 | `SENTREL_ASSISTANT_MODEL` | `gemini-2.5-flash` | The model id; `sentrel assistant smoke` lists the ones the key can use. |
 | `SENTREL_ASSISTANT_MCP_URL` | none | None: the MCP session runs in process, over the app's own `/mcp` route. A URL (`http://localhost:8000/mcp`) goes over the network instead. |
-| `SENTREL_ASSISTANT_GRANT_SECONDS` | `120` | How long a grant is valid. |
+| `SENTREL_ASSISTANT_GRANT_SECONDS` | `120` | How long a grant is valid; at least 120, so a grant outlives the 90 s question and its session setup. |
 | `SENTREL_UI_DIST_DIR` | `ui/dist` | The built UI served at `/app` (see [The UI](#the-ui)). |
 
 **Free tier and your data.** On Gemini's free tier, Google may use the prompts and responses to
@@ -1193,8 +1193,11 @@ each event is one `data: <json>` line and a blank line.
 Every stream ends with exactly one `done` or one `error`. The error kinds are `model_busy` (rate
 limited or unavailable; `retryAfter` in seconds when the model says), `timeout` (90 s),
 `too_many_steps` (the model kept calling tools past the cap), `no_answer` (the model gave no
-text) and `failed`. When the client goes away mid-answer, the question is cancelled and its MCP
-session closed.
+text) and `failed` (its `message` says whether the assistant lost access to its tools or
+something else went wrong). When the client goes away mid-answer, the question is cancelled and
+its MCP session closed. The UI's copy of these shapes is checked against
+`ui/src/api/stream-contract.json`, which `tests/test_stream_contract.py` writes from the event
+models (regenerate with `UPDATE_STREAM_CONTRACT=1 uv run pytest tests/test_stream_contract.py`).
 
 **A reverse proxy in front of the API must not buffer this route**, or the events arrive all
 at once at the end. nginx honours `X-Accel-Buffering: no`; for other proxies turn response
@@ -1242,8 +1245,10 @@ running. The site asked about is `--site`, else the one with a warm room, else t
 questions assume the demo seed. When the model is busy and asks to wait a minute or less, the
 question is asked once more.
 
-With the default schedule, run `eval` between about :07 and :15 past the hour (UTC), while all
-three scenarios' alarms are open; the scheduler must be running for `gateway_silence`. Or start
+With the default schedule, start `eval` between about :07 and :15 past the hour (UTC). All three
+scenarios' alarms are open from about :06 to :20, and the five questions can take a few minutes,
+so starting by :15 leaves room to finish before they clear. The scheduler must be running for
+`gateway_silence`. Or start
 the three on demand, and wait about six minutes:
 
 ```bash
@@ -1280,7 +1285,9 @@ long they have been open, from `GET /sites/{id}/status`, the same reads the MCP 
 table and the assistant agree. It refreshes every 15 s, and not while the tab is hidden. The
 chat shows each answer as Markdown (raw HTML dropped, images never loaded) with the tool calls
 beside it: name, arguments, result text and duration, folded by default. A busy model reads
-"try again in N s", with a retry on the newest question. A link opens the API reference
+"try again in N s"; the user's own hourly limit reads "try again in about N minutes"; a lost MCP
+session and other failures show the server's own sentence; a user without the read scopes, or
+without a tenant, is told so. The newest question has a retry. A link opens the API reference
 (`/api/v1/docs`). The token lives in the tab's session storage; a `401` returns to sign-in.
 
 ### Scenario mode
@@ -1305,8 +1312,11 @@ uv run sentrel scenario list
 ```
 
 A run lasts 1 to 240 minutes; starting one that is already active on the same target is refused.
-Zone ids are in `GET /sites/{id}/zones` (and the status table's devices). To serve the endpoint
-off loopback, a bearer token is required: pass `--control-token` or set
+Zone ids are in `GET /sites/{id}/zones`, and in the JSON of `GET /sites/{id}/status` (each
+device's `zone.id`; the UI's table shows names only). Without a token the endpoint serves only
+requests whose `Host` is a loopback name or address (`127.0.0.1`, `localhost`, `[::1]`), and
+refuses others with `403 host_not_allowed`, so a DNS-rebinding page cannot drive it. To serve the
+endpoint off loopback, a bearer token is required: pass `--control-token` or set
 `SENTREL_SIMULATOR_CONTROL_TOKEN`, which the `scenario` commands send too (`--url` points them at
 another simulator). On-demand runs live in the simulator's memory: restarting it drops them, and
 ended runs drop out of `scenario list`.

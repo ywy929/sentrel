@@ -54,17 +54,62 @@ test("chat_retry_only_on_newest", async () => {
   expect(screen.getAllByText("second")).toHaveLength(1);
 });
 
-test("chat_busy_message_names_seconds", async () => {
+test("chat_hourly_limit_names_minutes_not_the_model", async () => {
   const user = userEvent.setup();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(JSON.stringify(envelope("assistant_rate_limited", "m")), { status: 429, headers: { "Retry-After": "30" } })),
+    vi.fn(async () => new Response(JSON.stringify(envelope("assistant_rate_limited", "m")), { status: 429, headers: { "Retry-After": "3412" } })),
   );
   render(<Chat />);
   await send(user, "q");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("You've reached the hourly question limit; try again in about 57 minutes.");
+  expect(alert.textContent).not.toMatch(/model/);
+});
+
+test("chat_model_busy_names_seconds", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  streams(s);
+  render(<Chat />);
+  await send(user, "q");
+  s.push(sse({ type: "error", kind: "model_busy", message: "m", retryAfter: 30 }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The assistant's model is busy or unavailable; try again in 30 s.",
   );
+});
+
+test("chat_failed_shows_the_server_sentence", async () => {
+  const user = userEvent.setup();
+  const a = controlledStream();
+  const b = controlledStream();
+  streams(a, b);
+  render(<Chat />);
+  await send(user, "one");
+  a.push(sse({ type: "error", kind: "failed", message: "The assistant lost access to its tools; try again.", retryAfter: null }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The assistant lost access to its tools; try again."));
+  await send(user, "two");
+  b.push(sse({ type: "error", kind: "failed", message: "Something went wrong while answering; try again.", retryAfter: null }));
+  await waitFor(() => expect(screen.getAllByRole("alert")[1]).toHaveTextContent("Something went wrong while answering; try again."));
+});
+
+test("chat_refusals_before_the_stream_name_their_cause", async () => {
+  const user = userEvent.setup();
+  const replies = [
+    new Response(JSON.stringify(envelope("forbidden", "Missing permission: one of x")), { status: 403 }),
+    new Response(JSON.stringify(envelope("tenant_required", "m")), { status: 400 }),
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => replies.shift()!));
+  render(<Chat />);
+  await send(user, "one");
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("You don't have access to the data the assistant reads here."),
+  );
+  await send(user, "two");
+  await waitFor(() =>
+    expect(screen.getAllByRole("alert")[1]).toHaveTextContent("Choose a tenant before asking the assistant."),
+  );
+  expect(screen.queryByText(/Missing permission/)).toBeNull();
 });
 
 test("chat_model_busy_without_retry_after_has_no_number", async () => {

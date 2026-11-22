@@ -1,4 +1,4 @@
-import { historyFor, reducer } from "./thread";
+import { errorCopy, historyFor, reducer } from "./thread";
 import type { Turn } from "./thread";
 
 const turn = (over: Partial<Turn> & { id: number }): Turn => ({
@@ -34,4 +34,23 @@ test("history_caps_20_trims_4000_drops_leading_assistant_and_failed_turns", () =
 
 test("history_for_a_first_question_is_just_that_question", () => {
   expect(historyFor([], "hi")).toEqual([{ role: "user", text: "hi" }]);
+});
+
+test("hourly_limit_rounds_the_wait_up_to_minutes", () => {
+  const copy = (s: number | null) => errorCopy("rate_limited", s, "m");
+  expect(copy(3412)).toBe("You've reached the hourly question limit; try again in about 57 minutes.");
+  expect(copy(3600)).toBe("You've reached the hourly question limit; try again in about 60 minutes.");
+  expect(copy(61)).toBe("You've reached the hourly question limit; try again in about 2 minutes.");
+  expect(copy(5)).toBe("You've reached the hourly question limit; try again in about 1 minute.");
+  expect(copy(0)).toBe("You've reached the hourly question limit; try again in about 1 minute.");
+  expect(copy(null)).toBe("You've reached the hourly question limit; try again later.");
+});
+
+test("failed_uses_the_message_and_other_kinds_ignore_it", () => {
+  expect(errorCopy("failed", null, "The assistant lost access to its tools; try again.")).toBe(
+    "The assistant lost access to its tools; try again.",
+  );
+  expect(errorCopy("failed", null, " ")).toBe("The assistant could not answer this question.");
+  expect(errorCopy("timeout", null, "server words")).toBe("The question took too long and was stopped.");
+  expect(errorCopy("signed_out", null, "Authentication required.")).toBe("The assistant could not answer this question.");
 });

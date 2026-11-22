@@ -1,9 +1,17 @@
 import { getToken, handleUnauthorized } from "./auth";
 
-// Written by hand to mirror src/sentrel/assistant/events.py (the stream is not in the OpenAPI schema).
+// Written by hand to mirror src/sentrel/assistant/events.py (the stream is not in the OpenAPI schema);
+// stream-contract.test.ts checks it against stream-contract.json, which the server's tests write.
 export type ServerErrorKind = "model_busy" | "timeout" | "too_many_steps" | "no_answer" | "failed";
 /** Failures that never come from the server's stream: refused before it opened, or broken in transit. */
-export type ClientErrorKind = "off" | "busy" | "signed_out" | "unreadable" | "cut_off";
+export type ClientErrorKind =
+  | "off"
+  | "rate_limited"
+  | "no_access"
+  | "no_tenant"
+  | "signed_out"
+  | "unreadable"
+  | "cut_off";
 export type ErrorKind = ServerErrorKind | ClientErrorKind;
 
 export type AssistantEvent =
@@ -68,11 +76,15 @@ async function refusal(response: Response, token: string | null): Promise<Assist
     case "assistant_off":
       return failure("off", "The assistant is turned off.");
     case "assistant_rate_limited":
-      return failure("busy", "Too many questions.", retryAfterSeconds(response));
+      return failure("rate_limited", "Too many questions this hour.", retryAfterSeconds(response));
+    case "forbidden":
+      return failure("no_access", "Missing permission.");
+    case "tenant_required":
+      return failure("no_tenant", "No tenant chosen.");
     case "unauthenticated":
       return failure("signed_out", "Authentication required.");
     default:
-      return failure("failed", `Request failed (${response.status}).`);
+      return failure("failed", `The assistant could not answer this question (HTTP ${response.status}).`);
   }
 }
 

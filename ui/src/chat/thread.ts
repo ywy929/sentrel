@@ -18,7 +18,7 @@ export type Turn = {
   tools: ToolCall[];
   answer: string;
   status: "streaming" | "done" | "error" | "stopped";
-  error?: { kind: ErrorKind; retryAfter: number | null };
+  error?: { kind: ErrorKind; message: string; retryAfter: number | null };
 };
 
 export type Action =
@@ -59,7 +59,7 @@ function applyToTurn(turn: Turn, action: Action): Turn {
     case "done":
       return { ...turn, status: "done", tools: abandon(turn) };
     case "error":
-      return { ...turn, status: "error", tools: abandon(turn), error: { kind: e.kind, retryAfter: e.retryAfter } };
+      return { ...turn, status: "error", tools: abandon(turn), error: { kind: e.kind, message: e.message, retryAfter: e.retryAfter } };
   }
 }
 
@@ -80,11 +80,24 @@ export function historyFor(turns: Turn[], question: string): Message[] {
   return newest;
 }
 
-export function errorCopy(kind: ErrorKind, retryAfter: number | null): string {
+const GENERIC = "The assistant could not answer this question.";
+
+function inMinutes(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return `in about ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+/** What the user reads. A `failed` event's message is the server's own fixed sentence, so it is shown. */
+export function errorCopy(kind: ErrorKind, retryAfter: number | null, message: string): string {
   switch (kind) {
     case "model_busy":
-    case "busy":
       return `The assistant's model is busy or unavailable; try again${retryAfter === null ? " shortly" : ` in ${retryAfter} s`}.`;
+    case "rate_limited":
+      return `You've reached the hourly question limit; try again ${retryAfter === null ? "later" : inMinutes(retryAfter)}.`;
+    case "no_access":
+      return "You don't have access to the data the assistant reads here.";
+    case "no_tenant":
+      return "Choose a tenant before asking the assistant.";
     case "off":
       return "The assistant is turned off.";
     case "timeout":
@@ -98,7 +111,8 @@ export function errorCopy(kind: ErrorKind, retryAfter: number | null): string {
     case "unreadable":
       return "The assistant's reply could not be read.";
     case "failed":
+      return message.trim() || GENERIC;
     case "signed_out":
-      return "The assistant could not answer this question.";
+      return GENERIC;
   }
 }
