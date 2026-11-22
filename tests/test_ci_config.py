@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-REQUIRED_JOBS = {"python", "ui", "audit", "leak"}
+REQUIRED_JOBS = {"python", "ui", "image", "audit", "leak"}
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s|$)")
 
 
@@ -106,3 +106,11 @@ def test_leak_secret_is_step_level_env_only(workflow: dict[str, Any]) -> None:
     assert "SENTREL_LEAK_WORDS" not in str(job.get("env", {}))
     holders = [s for s in _steps(job) if "SENTREL_LEAK_WORDS" in str(s.get("env", {}))]
     assert [s.get("name") for s in holders] == ["Leak check"]
+
+
+def test_image_job_builds_without_pushing_and_boots(workflow: dict[str, Any]) -> None:
+    steps = _steps(workflow["jobs"]["image"])
+    build = next(s for s in steps if str(s.get("uses", "")).startswith("docker/build-push-action@"))
+    assert build["with"]["push"] is False and build["with"]["load"] is True
+    assert build["with"]["cache-from"] == "type=gha"
+    assert any("/healthz" in str(s.get("run", "")) for s in steps)

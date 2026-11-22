@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     migration_database_url: str = (
         "postgresql+asyncpg://sentrel_owner:sentrel_owner@localhost:5432/sentrel"
     )
+    # Pooled engine size: up to pool_size + max_overflow connections per process.
+    database_pool_size: int = Field(default=5, ge=1)
+    database_max_overflow: int = Field(default=5, ge=0)
     jwt_secret: str = DEV_JWT_SECRET
     access_token_minutes: int = 60
     env: str = "local"

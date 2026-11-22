@@ -16,16 +16,27 @@ from sentrel.settings import Settings
 _engines: dict[str, AsyncEngine] = {}
 _ddl_engines: dict[str, AsyncEngine] = {}
 _current_url: str | None = None
+_pool_size: int | None = None
+_max_overflow: int | None = None
 
 
-def configure(database_url: str, engine: AsyncEngine | None = None) -> None:
+def configure(
+    database_url: str,
+    engine: AsyncEngine | None = None,
+    *,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+) -> None:
     """Make ``database_url`` the URL that ``get_engine()`` serves.
 
     Pass ``engine`` to use a prebuilt engine for that URL (tests use a NullPool engine);
-    otherwise one is built on first use.
+    otherwise one is built on first use, sized by ``pool_size`` and ``max_overflow`` (the
+    ``Settings`` values when omitted).
     """
-    global _current_url
+    global _current_url, _pool_size, _max_overflow
     _current_url = database_url
+    _pool_size = pool_size
+    _max_overflow = max_overflow
     if engine is not None:
         _engines[database_url] = engine
 
@@ -44,7 +55,16 @@ def get_engine(database_url: str | None = None) -> AsyncEngine:
     database_url = _resolve(database_url)
     engine = _engines.get(database_url)
     if engine is None:
-        engine = create_async_engine(database_url, pool_pre_ping=True, hide_parameters=True)
+        settings = Settings()
+        engine = create_async_engine(
+            database_url,
+            pool_pre_ping=True,
+            hide_parameters=True,
+            pool_size=_pool_size if _pool_size is not None else settings.database_pool_size,
+            max_overflow=(
+                _max_overflow if _max_overflow is not None else settings.database_max_overflow
+            ),
+        )
         _engines[database_url] = engine
     return engine
 

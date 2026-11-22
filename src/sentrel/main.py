@@ -215,7 +215,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # The assistant's model; tests replace it. No key means none, and the assistant is off.
     app.state.model_factory = gemini_factory(settings) if settings.gemini_api_key else None
     # Records the URL only; the engine is built on first use.
-    db_engine.configure(settings.database_url)
+    db_engine.configure(
+        settings.database_url,
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
+    )
 
     app.add_exception_handler(AppError, _app_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
