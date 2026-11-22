@@ -1,0 +1,123 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+import { Chat } from "./Chat";
+import { DONE, controlledStream, envelope, sse } from "./testing";
+
+function streams(...list: ReturnType<typeof controlledStream>[]) {
+  const fn = vi.fn(async () => list.shift()!.response);
+  vi.stubGlobal("fetch", fn);
+  return fn;
+}
+const send = async (user: ReturnType<typeof userEvent.setup>, q: string) => {
+  await user.type(screen.getByLabelText("Question"), q);
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+};
+
+test("chat_stop_keeps_partial", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  streams(s);
+  render(<Chat />);
+  await send(user, "hello");
+  s.push(sse({ type: "text", delta: "half an ans" }));
+  expect(await screen.findByText("half an ans")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  s.push(sse({ type: "text", delta: "LATE" }));
+  expect(screen.getByText("half an ans")).toBeInTheDocument();
+  expect(screen.getByText("Stopped.")).toBeInTheDocument();
+  expect(screen.queryByText(/LATE/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Ask" })).toBeInTheDocument();
+});
+
+test("chat_retry_only_on_newest", async () => {
+  const user = userEvent.setup();
+  const a = controlledStream();
+  const b = controlledStream();
+  const c = controlledStream();
+  const fetchMock = streams(a, b, c);
+  render(<Chat />);
+  await send(user, "first");
+  a.push(sse({ type: "error", kind: "timeout", message: "m", retryAfter: null }));
+  await screen.findByRole("button", { name: "Retry" });
+  await send(user, "second");
+  b.push(sse({ type: "error", kind: "no_answer", message: "m", retryAfter: null }));
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  c.push(sse({ type: "text", delta: "ok" }) + sse(DONE));
+  expect(await screen.findByText("ok")).toBeInTheDocument();
+  // retried the newest question, replacing the failed turn; thread holds no failed turns so only it is sent
+  const body = JSON.parse((fetchMock.mock.calls[2] as unknown as [string, RequestInit])[1].body as string);
+  expect(body.messages).toEqual([{ role: "user", text: "second" }]);
+  expect(screen.getAllByText("second")).toHaveLength(1);
+});
+
+test("chat_busy_message_names_seconds", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify(envelope("assistant_rate_limited", "m")), { status: 429, headers: { "Retry-After": "30" } })),
+  );
+  render(<Chat />);
+  await send(user, "q");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The assistant's model is busy or unavailable; try again in 30 s.",
+  );
+});
+
+test("chat_model_busy_without_retry_after_has_no_number", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  streams(s);
+  render(<Chat />);
+  await send(user, "q");
+  s.push(sse({ type: "error", kind: "model_busy", message: "m", retryAfter: null }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("The assistant's model is busy or unavailable; try again shortly.");
+  expect(alert.textContent).not.toMatch(/\d/);
+});
+
+test("late_events_after_site_switch_dropped", async () => {
+  const user = userEvent.setup();
+  const old = controlledStream();
+  streams(old);
+  const { rerender } = render(<Chat key="s1" />);
+  await send(user, "about s1");
+  old.push(sse({ type: "text", delta: "partial" }));
+  expect(await screen.findByText("partial")).toBeInTheDocument();
+
+  rerender(<Chat key="s2" />);
+  old.push(sse({ type: "text", delta: "STALE" }) + sse(DONE));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.queryByText(/STALE|partial|about s1/)).toBeNull();
+});
+
+test("chat_aborts_in_flight_stream_on_unmount", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  const fetchMock = streams(s);
+  const { unmount } = render(<Chat />);
+  await send(user, "q");
+  const signal = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].signal!;
+  expect(signal.aborted).toBe(false);
+  unmount();
+  expect(signal.aborted).toBe(true);
+});
+
+test("late_events_from_a_stopped_stream_do_not_reach_the_next_turn", async () => {
+  const user = userEvent.setup();
+  const first = controlledStream();
+  const second = controlledStream();
+  streams(first, second);
+  render(<Chat />);
+  await send(user, "one");
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  await send(user, "two");
+  first.push(sse({ type: "text", delta: "STALE" }) + sse(DONE));
+  second.push(sse({ type: "text", delta: "fresh" }));
+  expect(await screen.findByText("fresh")).toBeInTheDocument();
+  expect(screen.queryByText(/STALE/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+});

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getToken, onSignedOut, signOut } from "./api/auth";
+import { Chat } from "./Chat";
 import { SignIn } from "./SignIn";
 import { SitePicker } from "./SitePicker";
 import { StatusTable } from "./StatusTable";
@@ -32,9 +33,9 @@ export function App() {
       <main>
         {siteId && (
           <div className="workspace">
-            {/* Keyed by site: switching sites remounts everything below (and will clear the chat). */}
+            {/* Keyed by site: switching sites remounts everything below, clearing the chat. */}
             <StatusTable key={siteId} siteId={siteId} />
-            {/* The assistant chat panel goes here, beside the table. */}
+            <Chat key={`chat-${siteId}`} />
           </div>
         )}
       </main>

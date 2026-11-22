@@ -32,3 +32,20 @@ export function deferred<T>() {
 
 export const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+const enc = new TextEncoder();
+
+/** A streaming response whose chunks you push by hand. */
+export function controlledStream(status = 200) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (c) => (controller = c) });
+  return {
+    response: new Response(body, { status, headers: { "Content-Type": "text/event-stream" } }),
+    push: (chunk: string | Uint8Array) =>
+      controller.enqueue(typeof chunk === "string" ? enc.encode(chunk) : chunk),
+    close: () => controller.close(),
+  };
+}
+
+export const sse = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
+export const DONE = { type: "done", inputTokens: 1, outputTokens: 1, toolCalls: 0 };
