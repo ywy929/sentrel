@@ -111,8 +111,9 @@ The **tick** (`POST /internal/control/tick`, the scheduler's fourth job, every 6
   exactly those of a hand-issued command.
 - **Downtime.** After the tick was down, only the latest boundary fires, not each missed one.
 - **Edits.** After an edit, a step fires at once only if the new latest crossed boundary is
-  later than the stored one. Moving a step to an earlier instant, or changing only its
-  parameters, fires nothing until the next later boundary.
+  later than the stored one. Moving a step to an earlier instant, changing only its
+  parameters, or changing the site's time zone (which can move the latest boundary to an
+  earlier instant) fires nothing until the next later boundary.
 - **DST.** A step time in a spring-forward gap fires at the matching instant after the gap; a
   time repeated by a fall-back fires once, at the first occurrence.
 - **New and re-enabled schedules.** A schedule created, re-pointed or re-enabled has a NULL or
@@ -156,6 +157,7 @@ the setpoint; for a vendor device (`cn-fridge-1`, behind the fake chillnet) the 
 - The tick has a 120 s budget: it starts no new schedule after that, and the next tick fires
   the ones left. Overlapping ticks are safe: a boundary is claimed only if it is later than the
   stored one, so a slow tick can never send an older step.
-- Editing a step's time to an earlier instant does not fire it at once; nothing fires until the
-  next later boundary.
+- Editing a step's time to an earlier instant, or changing the site's time zone so that the
+  latest boundary is earlier than the stored one, does not fire at once; nothing fires until
+  the next later boundary (for a time zone change, up to about a day).
 - Profile and schedule writes are admin only.

@@ -12,6 +12,9 @@ order it was built.
   table; another tenant's resource is a `404`.
 - Users with roles (`viewer`, `operator`, `admin`), sign-in with short-lived tokens, service
   keys with explicit scopes, platform administrators, member management, cursor pagination.
+- In env `public`, a seed password requires `SENTREL_SEED_VIEWER_PASSWORD`: the seeded viewers
+  get that password, not the admin one. It must be at least 10 characters and differ from the
+  seed password, and a refused start does not print any part of a secret.
 - The `sentrel` CLI: `db upgrade`, `admin create-user`, and an idempotent demo `seed`.
 
 ### Device catalogue and direct ingest
@@ -38,13 +41,17 @@ order it was built.
 
 - A vendor adapter contract, integrations with credential references, and a scheduled pull
   that holds no database transaction while it waits on a vendor.
+- `SENTREL_VENDOR_ALLOWED_HOSTS` (a JSON list of host names) limits an integration's base URL:
+  any other host is a `422`. Env `public` requires it; elsewhere an empty list allows any host.
 - Two invented fake vendor clouds, and feed-failure alarms that suppress their devices' silence.
 
 ### Control
 
 - A per-site write lock with its own scope and audit trail.
 - Device commands over both transports (an MQTT downlink, or the vendor's API), control
-  profiles, zone schedules and an edge-triggered tick.
+  profiles, zone schedules and an edge-triggered tick. The tick acts only on a boundary later
+  than the stored one, so moving a step to an earlier time (or changing a site's time zone)
+  no longer fires it at once.
 
 ### Blobs and events
 
@@ -56,7 +63,8 @@ order it was built.
 ### MCP server
 
 - Eight read-only tools over streamable HTTP (`/mcp`) and stdio, bound to one tenant, with
-  computed liveness and durations, caps and cursors, and errors as sentences.
+  computed liveness and durations, caps and cursors, and errors as sentences. The site overview
+  counts alarms the same way as every other surface.
 
 ### Assistant, UI and scenarios
 
@@ -77,5 +85,17 @@ order it was built.
   clean checkout to live data.
 - Deploy configuration and a runbook for one host behind a Cloudflare Tunnel, with MQTT over
   WebSockets for remote devices.
+- Text a database cannot store (a NUL or a lone surrogate) in a request body is a `422`, not a
+  `500`; error bodies always encode. Descriptions are bounded, and time zones must be
+  canonical names.
+- Alarm and command status fields are enums in the API reference, built from the same lists as
+  the database check constraints.
+- Migration 0024 adds an index for the events list; run `db upgrade` before starting this
+  version.
+- `scripts/verify_public.sh` requires the MQTT host to complete a WebSocket handshake.
+- The leak check reads UTF-16 and UTF-32 files that start with a BOM, and fails closed when it
+  cannot read what it must check.
+- Cloud Storage credentials are checked when the process starts, not at the first upload.
+- No `assert` statements in `src` (enforced by lint); invariants raise explicit errors.
 - Public documentation: this changelog, decision records, walkthroughs, a deploy runbook and an
   API reference; MIT licence.
