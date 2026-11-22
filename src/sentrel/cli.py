@@ -364,7 +364,7 @@ def simulate(
 ) -> None:
     """Publish one uplink per simulated device per tick, one MQTT client per gateway, and serve
     the scenario control endpoint (see `sentrel scenario`)."""
-    if not control_token and not scenarios.is_loopback(control_host):
+    if not once and not control_token and not scenarios.is_loopback(control_host):
         raise _fail("--control-token is required when --control-host is not a loopback address")
     try:
         loaded = simulator.SimulatorConfig.load(config)
@@ -386,7 +386,11 @@ def simulate(
             sock = scenarios.bind_control(control_host, control_port)
         except OSError as exc:
             raise _fail(f"Cannot listen on {control_host}:{control_port}: {exc.strerror}") from None
-        control = scenarios.ControlEndpoint(sock, control_token or None)
+        try:
+            control = scenarios.ControlEndpoint(sock, control_token or None)
+        except scenarios.ScenarioError as exc:  # the host resolved off loopback
+            sock.close()
+            raise _fail(f"{exc}: pass --control-token") from None
     try:
         asyncio.run(
             simulator.run(

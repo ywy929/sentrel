@@ -68,8 +68,10 @@ async def _poll(
 
 
 async def test_e2e_room_warming_raises_temp_high_in_that_zone(
-    broker: Broker, client: httpx.AsyncClient
+    broker: Broker, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Doors never flip on their own, so only the scenario can open one.
+    monkeypatch.setattr(simulator, "FLIP_PROBABILITY", 0.0)
     tenant = await make_tenant("acme")
     admin = auth_headers(await make_user("admin@acme.example", tenant=tenant, role="admin"), tenant)
     site = await make_site(tenant)
@@ -126,6 +128,10 @@ async def test_e2e_room_warming_raises_temp_high_in_that_zone(
         alarm = await _poll(client, warm, admin, "threshold:temp_high")
         assert alarm["status"] == "active"
         assert alarm["lastValue"]["value"] > 8
+        # The same ticks reached the other room: no door alarm before the scenario starts.
+        assert all(
+            a["ruleKey"] != "threshold:door_open" for a in await _alarms(client, calm, admin)
+        )
 
         # On demand, through the CLI and the simulator's control endpoint.
         started = await asyncio.to_thread(

@@ -18,6 +18,7 @@ control endpoint ``control_app`` serves inside the simulator process: ``POST /sc
 
 import contextlib
 import ipaddress
+import json
 import logging
 import math
 import secrets
@@ -54,6 +55,7 @@ DOOR_KEY = "door.open"
 DEFAULT_TICK_S = 60.0
 DEFAULT_CONTROL_HOST = "127.0.0.1"
 DEFAULT_CONTROL_PORT = 8765
+MAX_BODY_BYTES = 4096
 
 
 class ScenarioError(ValueError):
@@ -164,6 +166,8 @@ class ScenarioBook:
         canonical = check_target(self._config, name, target)
         if not MIN_RUN_MINUTES <= minutes <= MAX_RUN_MINUTES:
             raise ScenarioError(f"minutes must be {MIN_RUN_MINUTES} to {MAX_RUN_MINUTES}")
+        if any(r.name == name and r.target == canonical for r in self.active(now)):
+            raise ScenarioError(f"{name} is already running on {canonical}")
         run = ScenarioRun(
             name=name,  # check_target accepted it
             target=canonical,
@@ -219,8 +223,15 @@ def bind_control(host: str, port: int) -> socket.socket:
 
 @dataclass(frozen=True)
 class ControlEndpoint:
+    """Where the control endpoint is served. A socket bound off loopback needs a token."""
+
     sock: socket.socket  # from bind_control
     token: str | None
+
+    def __post_init__(self) -> None:
+        host = str(self.sock.getsockname()[0])
+        if not self.token and not is_loopback(host):
+            raise ScenarioError(f"a control token is required to serve on {host}")
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -254,8 +265,17 @@ def control_app(book: ScenarioBook, token: str | None) -> Starlette:
     async def start_run(request: Request) -> JSONResponse:
         if not authorized(request):
             return unauthenticated()
+        # Only JSON is read: a cross-site form or no-cors fetch cannot send it unpreflighted.
+        media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if media_type != "application/json":
+            return _error(415, "unsupported_media_type", "the body must be application/json")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_BODY_BYTES:
+                return _error(413, "body_too_large", f"the body is over {MAX_BODY_BYTES} bytes")
         try:
-            body = await request.json()
+            body = json.loads(raw)
         except ValueError:
             return _error(422, "invalid_scenario", "the body is not JSON")
         name = body.get("name") if isinstance(body, dict) else None

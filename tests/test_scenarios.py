@@ -4,21 +4,25 @@ CLI and the seed's schedule. No broker here (see ``test_scenarios_e2e.py``)."""
 import asyncio
 import contextlib
 import json
+import logging
 import random
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import aiomqtt
 import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typer.testing import CliRunner as TyperRunner
 
+from sentrel import simulator
 from sentrel.cli import app as cli_app
 from sentrel.scenarios import (
     NAMES,
+    ControlEndpoint,
     Effects,
     ScenarioBook,
     ScenarioError,
@@ -251,12 +255,17 @@ def test_book_rejects_unknown_name_bad_target_bad_minutes() -> None:
     run = book.start("room-warming", str(ZONE).upper(), 240, T0)
     assert run.target == str(ZONE)
     assert run.ends_at == T0 + timedelta(hours=4)
+    # One active run per (name, target), whatever case the target is written in.
+    for again in (str(ZONE), str(ZONE).upper()):
+        with pytest.raises(ScenarioError, match="already running"):
+            book.start("room-warming", again, 5, T0 + timedelta(minutes=1))
     book.start("gateway-silent", str(GATEWAY), 1, T0)
     assert {r.name for r in book.active(T0)} == {"room-warming", "gateway-silent"}
     # Ended runs are pruned.
     assert [r.name for r in book.active(T0 + timedelta(minutes=1))] == ["room-warming"]
     assert book.active(T0 + timedelta(minutes=1)) == book.active(T0 + timedelta(seconds=61))
     assert book.active(T0 + timedelta(hours=4)) == []
+    book.start("room-warming", str(ZONE), 5, T0 + timedelta(hours=4))  # ended, so it may again
 
     # A schedule naming a target the config does not have is refused up front.
     with pytest.raises(ScenarioError, match="gateway"):
@@ -293,6 +302,36 @@ async def test_control_app_post_get_and_token() -> None:
         assert abs((datetime.now(UTC) - started).total_seconds()) < 5
         assert datetime.fromisoformat(run["endsAt"]) - started == timedelta(minutes=15)
         assert (await http.get("/scenarios")).json() == {"runs": [run]}
+        twice = await http.post(
+            "/scenarios", json={"name": "room-warming", "target": str(ZONE), "minutes": 5}
+        )
+        assert twice.status_code == 422
+        assert twice.json()["error"]["code"] == "invalid_scenario"
+        assert "already running" in twice.json()["error"]["message"]
+
+        # Only a JSON body is read (a browser form cannot send one without a preflight).
+        door = json.dumps({"name": "door-left-open", "target": "rs-1", "minutes": 5}).encode()
+        for content_type in (None, "text/plain", "application/x-www-form-urlencoded"):
+            headers = {"Content-Type": content_type} if content_type else {}
+            wrong = await http.post("/scenarios", content=door, headers=headers)
+            assert wrong.status_code == 415, content_type
+            assert wrong.json()["error"]["code"] == "unsupported_media_type"
+        charset = {"Content-Type": "application/json; charset=utf-8"}
+        assert (await http.post("/scenarios", content=door, headers=charset)).status_code == 201
+
+        # A body over 4 KiB is refused, with or without a Content-Length.
+        big = json.dumps({"name": "gateway-silent", "target": "x" * 5000, "minutes": 5}).encode()
+        jsonct = {"Content-Type": "application/json"}
+        large = await http.post("/scenarios", content=big, headers=jsonct)
+        assert large.status_code == 413
+        assert large.json()["error"]["code"] == "body_too_large"
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for start in range(0, len(big), 1000):
+                yield big[start : start + 1000]
+
+        streamed = await http.post("/scenarios", content=chunks(), headers=jsonct)
+        assert streamed.status_code == 413
 
         for body in (
             {"name": "sauna", "target": str(ZONE), "minutes": 5},
@@ -306,9 +345,11 @@ async def test_control_app_post_get_and_token() -> None:
             refused = await http.post("/scenarios", json=body)
             assert refused.status_code == 422, body
             assert refused.json()["error"]["code"] == "invalid_scenario"
-        garbage = await http.post("/scenarios", content=b"{not json")
+        garbage = await http.post(
+            "/scenarios", content=b"{not json", headers={"Content-Type": "application/json"}
+        )
         assert garbage.status_code == 422
-    assert len(book.active(datetime.now(UTC))) == 1
+    assert len(book.active(datetime.now(UTC))) == 2
 
     # A run that has ended is dropped from the list.
     ended = ScenarioBook(CONFIG)
@@ -326,6 +367,21 @@ async def test_control_app_post_get_and_token() -> None:
         good = {"Authorization": "Bearer s3cret"}
         assert (await http.post("/scenarios", json=door, headers=good)).status_code == 201
         assert len((await http.get("/scenarios", headers=good)).json()["runs"]) == 1
+
+
+def test_control_endpoint_needs_a_token_off_loopback() -> None:
+    open_sock = bind_control("0.0.0.0", 0)
+    loop_sock = bind_control("127.0.0.1", 0)
+    try:
+        with pytest.raises(ScenarioError, match="token"):
+            ControlEndpoint(open_sock, None)
+        with pytest.raises(ScenarioError, match="token"):
+            ControlEndpoint(open_sock, "")
+        assert ControlEndpoint(open_sock, "s3cret").token == "s3cret"
+        assert ControlEndpoint(loop_sock, None).token is None
+    finally:
+        open_sock.close()
+        loop_sock.close()
 
 
 # --- the CLI -----------------------------------------------------------------------------------
@@ -389,6 +445,14 @@ async def test_simulate_refuses_open_control_without_token(tmp_path: Path) -> No
     path = _write_config(tmp_path, CONFIG)
     code, out = await _cli("simulate", "--config", str(path), "--control-host", "0.0.0.0")
     assert code == 1 and "--control-token" in out
+    # With --once nothing is served, so no token is needed (here the broker then refuses).
+    refused = _write_config(
+        tmp_path, CONFIG.model_copy(update={"broker_url": "mqtt://127.0.0.1:1"})
+    )
+    code, out = await _cli(
+        "simulate", "--config", str(refused), "--once", "--control-host", "0.0.0.0"
+    )
+    assert code == 1 and "Broker error" in out and "token" not in out
     # A schedule whose target the config lacks is refused before anything connects.
     bad = CONFIG.model_copy(
         update={
@@ -402,6 +466,25 @@ async def test_simulate_refuses_open_control_without_token(tmp_path: Path) -> No
     )  # fmt: skip
     code, out = await _cli("simulate", "--config", str(_write_config(tmp_path, bad)), "--once")
     assert code == 1 and "zone" in out
+
+
+async def test_run_warns_when_a_schedule_meets_a_slow_tick(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    warming = ScheduledScenario(
+        name="room-warming", target=str(ZONE), every_minutes=60, duration_minutes=15
+    )
+    refused = CONFIG.model_copy(update={"broker_url": "mqtt://127.0.0.1:1"})  # nothing listens
+    for config, interval, warned in (
+        (refused.model_copy(update={"scenarios": [warming]}), 90.0, True),
+        (refused.model_copy(update={"scenarios": [warming]}), 60.0, False),
+        (refused, 90.0, False),
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="sentrel.simulator"):
+            with pytest.raises(aiomqtt.MqttError):
+                await simulator.run(config, interval_s=interval, once=True)
+        assert any("schedule" in r.getMessage() for r in caplog.records) is warned, interval
 
 
 # --- the seed ----------------------------------------------------------------------------------

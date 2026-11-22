@@ -389,6 +389,12 @@ async def run(
     rng = random.Random(seed)
     state: dict[tuple[UUID, str], dict[str, Value]] = {}
     book = book if book is not None else ScenarioBook(config)
+    if config.scenarios and interval_s > 60:
+        logger.warning(
+            "the scenario schedule needs a tick every minute; at a %g s interval some "
+            "scheduled runs will not start",
+            interval_s,
+        )
     async with AsyncExitStack() as stack:
         background: list[asyncio.Task[None]] = []
         if control is not None:
