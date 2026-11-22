@@ -189,10 +189,10 @@ def configure_logging(settings: Settings) -> None:
     ``settings`` asks for. Safe to call again: the handler is reused and its formatter reset.
 
     The tree does not propagate, so a handler someone puts on the root logger never repeats
-    sentrel's lines in another shape. uvicorn's loggers and aiomqtt's ``mqtt`` logger get the
-    same handler in place of their own, so their lines take the same format. Call this after
-    uvicorn has configured its logging (the API's factory runs after), or run uvicorn with
-    ``log_config=None``.
+    sentrel's lines in another shape. uvicorn's loggers, aiomqtt's ``mqtt`` logger and
+    alembic's get the same handler in place of their own, so their lines take the same format.
+    Call this after uvicorn has configured its logging (the API's factory runs after), or run
+    uvicorn with ``log_config=None``.
     """
     log = logging.getLogger("sentrel")
     handler = next((h for h in log.handlers if h.get_name() == HANDLER_NAME), None)
@@ -221,3 +221,9 @@ def configure_logging(settings: Settings) -> None:
     mqtt = logging.getLogger("mqtt")
     mqtt.handlers = [handler]
     mqtt.propagate = False
+    # alembic logs its progress ("Running upgrade ...") at INFO with no handler of its own; the
+    # migrations' env.py loads no logging config, so without this those lines never appear.
+    alembic = logging.getLogger("alembic")
+    alembic.handlers = [handler]
+    alembic.propagate = False
+    alembic.setLevel(logging.INFO)

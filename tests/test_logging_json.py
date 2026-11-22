@@ -255,6 +255,37 @@ def test_cli_processes_use_configure_logging(
         assert isinstance(calls[0], Settings), name
 
 
+def test_one_shot_commands_use_configure_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The migrate and seed containers log too (the seed's warnings, alembic's progress)."""
+    calls: list[object] = []
+    monkeypatch.setattr(cli, "configure_logging", calls.append)
+    monkeypatch.setattr(cli.command, "upgrade", lambda *_: None)
+
+    async def seeded(*_: Any) -> tuple[dict[str, int], list[str], int, list[str], None, None]:
+        return {}, [], 0, [], None, None
+
+    monkeypatch.setattr(cli, "_seed", seeded)
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", "quibble-seed-password")
+    for args in (["db", "upgrade"], ["seed"]):
+        calls.clear()
+        result = TyperRunner().invoke(cli.app, args)
+        assert result.exit_code == 0, (args, result.output)
+        assert len(calls) == 1, args
+        assert isinstance(calls[0], Settings), args
+
+
+def test_alembic_lines_go_through_the_sentrel_handler(
+    capsys: pytest.CaptureFixture[str], restore_logging: None
+) -> None:
+    """`sentrel db upgrade` in public: alembic's progress lines are JSON like the rest."""
+    configure_logging(Settings(_env_file=None, log_format="json"))
+    logging.getLogger("alembic.runtime.migration").info("Running upgrade 0001 -> 0002, zorbs")
+    [line] = capsys.readouterr().err.strip().splitlines()
+    parsed = json.loads(line)
+    assert (parsed["logger"], parsed["severity"]) == ("alembic.runtime.migration", "INFO")
+    assert parsed["message"] == "Running upgrade 0001 -> 0002, zorbs"
+
+
 def test_configure_logging_on_a_fresh_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     """As in a new process: no handler yet and propagating (conftest's guard undone)."""
     tree = logging.getLogger("sentrel")

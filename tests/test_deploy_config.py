@@ -17,9 +17,11 @@ from pydantic import ValidationError
 from sentrel.settings import (
     DEV_BLOB_SIGNING_SECRET,
     DEV_BROKER_AUTH_SECRET,
+    DEV_CHILLNET_VENDOR_SECRET,
     DEV_COMMANDER_SECRET,
     DEV_FORWARDER_SECRET,
     DEV_JWT_SECRET,
+    DEV_POLARBASE_VENDOR_SECRET,
     DEV_SCHEDULER_SECRET,
     DEV_SEED_PASSWORD,
     Settings,
@@ -430,11 +432,34 @@ def test_public_settings_accept_real_values() -> None:
         ("commander_secret", DEV_COMMANDER_SECRET),
         ("blob_signing_secret", DEV_BLOB_SIGNING_SECRET),
         ("seed_password", DEV_SEED_PASSWORD),
+        ("vendor_secret_polarbase_demo", DEV_POLARBASE_VENDOR_SECRET),
+        ("vendor_secret_chillnet_demo", DEV_CHILLNET_VENDOR_SECRET),
     ],
 )
 def test_public_settings_refuse_a_development_value(setting: str, default: str) -> None:
     with pytest.raises(ValidationError, match=setting):
         _public(**{setting: default})
+
+
+@pytest.mark.parametrize(
+    ("variable", "default"),
+    [
+        ("SENTREL_VENDOR_SECRET_POLARBASE_DEMO", DEV_POLARBASE_VENDOR_SECRET),
+        ("SENTREL_VENDOR_SECRET_CHILLNET_DEMO", DEV_CHILLNET_VENDOR_SECRET),
+    ],
+)
+def test_public_settings_refuse_the_demos_vendor_secrets_from_the_environment(
+    variable: str, default: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variable the API resolves (and the seed writes into the fakes) is the one checked."""
+    monkeypatch.setenv(variable, default)
+    with pytest.raises(ValidationError, match="vendor_secret"):
+        _public()
+    monkeypatch.setenv(variable, "q" * 40)
+    assert _public().env == "public"
+    # Local keeps them: they are compose.yaml's demo defaults.
+    monkeypatch.setenv(variable, default)
+    assert Settings(_env_file=None).env == "local"
 
 
 def test_public_settings_refuse_no_mcp_origin() -> None:

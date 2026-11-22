@@ -2,12 +2,17 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from sentrel.settings import DEV_CHILLNET_VENDOR_SECRET, DEV_POLARBASE_VENDOR_SECRET
+from tests.conftest import PG_IMAGE
+from tests.emqx import EMQX_IMAGE
 
 ROOT = Path(__file__).resolve().parent.parent
 SENTREL = {
@@ -177,3 +182,34 @@ def test_the_assistant_key_reaches_only_the_api(demo: dict[str, Any]) -> None:
         assert "SENTREL_GEMINI_API_KEY" not in demo[name]["environment"], name
     keyed = _config("demo", shell={"SENTREL_GEMINI_API_KEY": "zorblat-test-key"})["services"]
     assert keyed["api"]["environment"]["SENTREL_GEMINI_API_KEY"] == "zorblat-test-key"
+
+
+def test_published_ports_listen_on_loopback_only(demo: dict[str, Any]) -> None:
+    # The host may be on a LAN, and the demo runs on published development secrets.
+    published = [(name, port) for name, svc in demo.items() for port in svc.get("ports", [])]
+    assert {name for name, _ in published} >= {"api", "db", "broker"}
+    for name, port in published:
+        assert port.get("host_ip") == "127.0.0.1", (name, port)
+
+
+def test_the_bind_address_widens_every_published_port() -> None:
+    services = _config("demo", shell={"SENTREL_BIND_ADDRESS": "0.0.0.0"})["services"]
+    for name, service in services.items():
+        for port in service.get("ports", []):
+            assert port.get("host_ip") == "0.0.0.0", (name, port)
+
+
+def test_infrastructure_images_are_pinned_by_digest_and_match_the_tests(
+    demo: dict[str, Any],
+) -> None:
+    for name in ("db", "broker"):
+        assert re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", demo[name]["image"]), name
+    # testcontainers start the same images the demo and the public deploy run.
+    assert demo["db"]["image"] == PG_IMAGE
+    assert demo["broker"]["image"] == EMQX_IMAGE
+
+
+def test_demo_vendor_secrets_are_the_ones_public_refuses(demo: dict[str, Any]) -> None:
+    env = demo["api"]["environment"]
+    assert env["SENTREL_VENDOR_SECRET_POLARBASE_DEMO"] == DEV_POLARBASE_VENDOR_SECRET
+    assert env["SENTREL_VENDOR_SECRET_CHILLNET_DEMO"] == DEV_CHILLNET_VENDOR_SECRET

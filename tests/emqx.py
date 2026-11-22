@@ -31,7 +31,10 @@ from sentrel.main import create_asgi_app
 from sentrel.settings import Settings
 from sentrel.telemetry.receptions import ReceptionRow
 
-EMQX_IMAGE = "emqx/emqx:5.8.9"
+# compose.yaml runs the same image (tests/test_compose_config.py keeps them in step).
+EMQX_IMAGE = (
+    "emqx/emqx:5.8.9@sha256:35b46f7aa7a0d51f3959e4344221ac5ec7f948b03e43099286b6c40a07bb393b"
+)
 EMQX_CONFIG = Path(__file__).resolve().parent.parent / "docker" / "emqx"
 BROKER_READY_TIMEOUT_S = 90
 

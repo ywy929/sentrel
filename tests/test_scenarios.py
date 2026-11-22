@@ -415,6 +415,12 @@ async def _serving(book: ScenarioBook, token: str | None) -> AsyncIterator[str]:
     port = sock.getsockname()[1]
     server = control_server(book, token)
     serving = asyncio.create_task(server.serve(sockets=[sock]))
+    # Started before any CLI call: uvicorn's start-up lines go to whatever sys.stderr is when
+    # they are logged, and a CliRunner in another thread would capture them into its output.
+    for _ in range(500):  # up to 5 s
+        if server.started or serving.done():
+            break
+        await asyncio.sleep(0.01)
     try:
         yield f"http://127.0.0.1:{port}"
     finally:

@@ -10,8 +10,10 @@ DEV_BROKER_AUTH_SECRET = "local-development-broker-auth-secret-0123456789"
 DEV_SCHEDULER_SECRET = "local-development-scheduler-secret-0123456789"
 DEV_COMMANDER_SECRET = "local-development-commander-secret-0123456789"
 DEV_BLOB_SIGNING_SECRET = "local-development-blob-signing-secret-0123456789"
-# The demo profile's seed password (compose.yaml).
+# The demo profile's seed password and vendor secrets (compose.yaml).
 DEV_SEED_PASSWORD = "demo-password"
+DEV_POLARBASE_VENDOR_SECRET = "local-development-polarbase-secret-0123456789"
+DEV_CHILLNET_VENDOR_SECRET = "local-development-chillnet-secret-0123456789"
 MIN_SECRET_LENGTH = 32
 
 
@@ -48,6 +50,10 @@ class Settings(BaseSettings):
     mcp_allowed_origins: list[str] = []
     # Read by `sentrel seed` (from its environment); here so env "public" can refuse the demo's.
     seed_password: str | None = None
+    # The demo integrations' vendor secrets (SENTREL_VENDOR_SECRET_<ref>, resolved by
+    # sentrel.vendors.credentials); here too only so env "public" can refuse compose.yaml's.
+    vendor_secret_polarbase_demo: str | None = None
+    vendor_secret_chillnet_demo: str | None = None
     # The assistant: off with no key. With no MCP URL it calls the app's own /mcp in process.
     gemini_api_key: str | None = None
     ui_dist_dir: str = "ui/dist"
@@ -89,6 +95,10 @@ class Settings(BaseSettings):
         if self.env == "public":
             if self.seed_password == DEV_SEED_PASSWORD:
                 raise ValueError("seed_password must not be the demo default when env is 'public'")
+            demo_vendor = {DEV_POLARBASE_VENDOR_SECRET, DEV_CHILLNET_VENDOR_SECRET}
+            for name in ("vendor_secret_polarbase_demo", "vendor_secret_chillnet_demo"):
+                if getattr(self, name) in demo_vendor:
+                    raise ValueError(f"{name} must not be the demo default when env is 'public'")
             if not self.mcp_allowed_origins:
                 raise ValueError(
                     "mcp_allowed_origins must list the public UI origin when env is 'public'"

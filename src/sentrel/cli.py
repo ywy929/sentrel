@@ -154,6 +154,7 @@ def _alembic_config() -> Config:
 @db_app.command("upgrade")
 def upgrade() -> None:
     """Apply every migration (Alembic head), as the owner role."""
+    configure_logging(Settings())
     command.upgrade(_alembic_config(), "head")
     typer.echo("Database is at head")
 
@@ -269,6 +270,7 @@ def seed(
     if show_secrets and fakevendor_config_dir is None:
         raise _fail("--show-secrets needs --fakevendor-config")
     settings = Settings()
+    configure_logging(settings)
     # Outside a developer's machine this output lands in logs (`docker compose logs`).
     show_keys = settings.env == "local"
     if show_secrets and not show_keys:

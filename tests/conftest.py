@@ -45,7 +45,10 @@ if sys.platform == "win32":  # aiomqtt needs add_reader, which the Proactor loop
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 ROOT = Path(__file__).resolve().parent.parent
-PG_IMAGE = "postgres:16-alpine"
+# compose.yaml runs the same image (tests/test_compose_config.py keeps them in step).
+PG_IMAGE = (
+    "postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
+)
 SUPERUSER = "postgres"
 OWNER = ("sentrel_owner", "sentrel_owner")
 APP_ROLE = ("sentrel_app", "sentrel_app")
