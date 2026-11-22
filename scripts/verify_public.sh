@@ -8,8 +8,9 @@
 # correct ingress from a broken one held up by the API's backstop. Cloudflare's own 404 (the
 # catch-all) has no x-request-id and no JSON body; everything the API answers carries
 # x-request-id. So an unpublished path must get the edge's 404, and a published one must reach
-# the API; the MQTT host must never be answered by the API at all. It reads no secret and
-# changes nothing. Exits 1 if any check fails.
+# the API. The MQTT host must accept a WebSocket upgrade on /mqtt (a 101 from the broker, sent
+# over HTTP/1.1 because an upgrade cannot ride HTTP/2) and must never be answered by the API or
+# the broker's dashboard. It reads no secret and changes nothing. Exits 1 if any check fails.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -88,7 +89,7 @@ fi
 # curl waits on an upgraded connection, so its exit code and %{http_code} are not used: the
 # answer is read from the saved headers.
 : >"$work/body" >"$work/headers"
-curl -s -o "$work/body" -D "$work/headers" --max-time 5 \
+curl -s --http1.1 -o "$work/body" -D "$work/headers" --max-time 5 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: mqtt' \
   -- "$mqtt/mqtt" || true

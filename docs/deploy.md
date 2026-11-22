@@ -157,6 +157,8 @@ JSON envelope; Cloudflare's catch-all 404 has neither.
 - `/internal/...` (GET and POST), `/blobs/x`, `/`, `/apple`, `/mcpx`, `/mcp/x` and `/healthzz`
   must get the edge's 404.
 - `/app/../internal/...`, sent as is, must be a 404.
+- The MQTT host must accept a WebSocket upgrade on `/mqtt` (a `101` from the broker). An
+  unreachable host, the edge's 404 or an answer from the API all fail.
 - The MQTT host's `/` and `/api/v5/status` must not answer like EMQX's dashboard.
 
 Any failure names the path. Compare the dashboard's routes with
