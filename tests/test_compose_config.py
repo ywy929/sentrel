@@ -32,10 +32,11 @@ def _compose_available() -> bool:
 pytestmark = pytest.mark.skipif(not _compose_available(), reason="docker compose is missing")
 
 
-def _config(*profile: str) -> dict[str, Any]:
+def _config(*profile: str, shell: dict[str, str] | None = None) -> dict[str, Any]:
     # A clean environment: no SENTREL_* or COMPOSE_* overrides from the shell running the tests,
     # and no developer's .env (compose reads it for interpolation).
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTREL_", "COMPOSE_"))}
+    env |= shell or {}
     args = ["docker", "compose", "--project-directory", str(ROOT), "-f", str(ROOT / "compose.yaml")]
     args += ["--env-file", os.devnull]
     for name in profile:
@@ -167,3 +168,12 @@ def test_vendor_lane_is_wired_to_the_fake_clouds(demo: dict[str, Any]) -> None:
         # The seed writes the fake's config with the secret the API resolves.
         assert demo["seed"]["environment"][key] == demo["api"]["environment"][key], ref
         assert len(demo["api"]["environment"][key]) >= 32, ref
+
+
+def test_the_assistant_key_reaches_only_the_api(demo: dict[str, Any]) -> None:
+    # Unset: an empty value, which leaves the assistant off.
+    assert demo["api"]["environment"]["SENTREL_GEMINI_API_KEY"] == ""
+    for name in SENTREL - {"api"}:
+        assert "SENTREL_GEMINI_API_KEY" not in demo[name]["environment"], name
+    keyed = _config("demo", shell={"SENTREL_GEMINI_API_KEY": "zorblat-test-key"})["services"]
+    assert keyed["api"]["environment"]["SENTREL_GEMINI_API_KEY"] == "zorblat-test-key"

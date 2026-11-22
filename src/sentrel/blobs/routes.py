@@ -52,7 +52,10 @@ class UploadOut(CamelModel):
 
 
 @router.post(
-    "/devices/{device_id}/uploads", status_code=status.HTTP_201_CREATED, response_model=UploadOut
+    "/devices/{device_id}/uploads",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UploadOut,
+    summary="Mint a signed, short-lived upload URL for a device's image",
 )
 async def mint_upload(
     device_id: UUID, body: UploadRequest, principal: WriteBlobs, request: Request
@@ -136,7 +139,11 @@ async def _sign_snapshot(request: Request, tenant_id: UUID, event: Event) -> Sna
     )
 
 
-@router.get("/devices/{device_id}/snapshot", response_model=SnapshotOut)
+@router.get(
+    "/devices/{device_id}/snapshot",
+    response_model=SnapshotOut,
+    summary="A device's latest snapshot, as a short-lived download URL",
+)
 async def latest_snapshot(
     device_id: UUID, principal: ReadTelemetry, request: Request
 ) -> SnapshotOut:
@@ -160,7 +167,11 @@ async def latest_snapshot(
     return await _sign_snapshot(request, principal.tenant_id, event)
 
 
-@router.get("/events/{event_id}/blob", response_model=SnapshotOut)
+@router.get(
+    "/events/{event_id}/blob",
+    response_model=SnapshotOut,
+    summary="A snapshot event's image, as a short-lived download URL",
+)
 async def event_blob(event_id: UUID, principal: ReadTelemetry, request: Request) -> SnapshotOut:
     assert principal.tenant_id is not None  # `require` refuses a tenantless caller
     async with tenant_session(principal.tenant_id) as db:

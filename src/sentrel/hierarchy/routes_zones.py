@@ -102,7 +102,12 @@ async def _flush(db: AsyncSession) -> None:
         raise Conflict("name_taken", "A zone with that name already exists in this site") from None
 
 
-@router.post("/sites/{site_id}/zones", status_code=status.HTTP_201_CREATED, response_model=ZoneOut)
+@router.post(
+    "/sites/{site_id}/zones",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ZoneOut,
+    summary="Create a zone in a site",
+)
 async def create_zone(
     site_id: UUID, body: ZoneCreate, principal: WriteHierarchy, db: TenantDb
 ) -> ZoneOut:
@@ -115,7 +120,7 @@ async def create_zone(
     return _out(zone)
 
 
-@router.get("/sites/{site_id}/zones", response_model=Page[ZoneOut])
+@router.get("/sites/{site_id}/zones", response_model=Page[ZoneOut], summary="List a site's zones")
 async def list_zones(
     site_id: UUID, principal: ReadHierarchy, db: TenantDb, params: PageQuery
 ) -> Page[ZoneOut]:
@@ -125,12 +130,14 @@ async def list_zones(
     return Page[ZoneOut](items=[_out(z) for z in zones], next_cursor=next_cursor)
 
 
-@router.get("/zones/{zone_id}", response_model=ZoneOut)
+@router.get("/zones/{zone_id}", response_model=ZoneOut, summary="Read one zone")
 async def get_zone(zone_id: UUID, principal: ReadHierarchy, db: TenantDb) -> ZoneOut:
     return _out(await load_zone(db, zone_id))
 
 
-@router.patch("/zones/{zone_id}", response_model=ZoneOut)
+@router.patch(
+    "/zones/{zone_id}", response_model=ZoneOut, summary="Change a zone's name or description"
+)
 async def update_zone(
     zone_id: UUID, body: ZoneUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> ZoneOut:
@@ -143,7 +150,7 @@ async def update_zone(
     return _out(zone)
 
 
-@router.delete("/zones/{zone_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/zones/{zone_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a zone")
 async def delete_zone(zone_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     zone = await load_zone(db, zone_id, lock="update")
     now = datetime.now(UTC)

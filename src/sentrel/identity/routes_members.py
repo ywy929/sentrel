@@ -125,7 +125,12 @@ def _refuse_last_admin(admin_ids: frozenset[UUID], member: Membership) -> None:
         raise Conflict("last_admin", "A tenant must keep at least one admin")
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=MemberOut)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=MemberOut,
+    summary="Add a user to the tenant with a role",
+)
 async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb) -> MemberOut:
     assert principal.tenant_id is not None  # TenantDb has already required a tenant
     email = body.email  # already normalised by the Email type
@@ -162,7 +167,7 @@ async def add_member(body: MemberCreate, principal: ManageMembers, db: TenantDb)
     return _out(member, user)
 
 
-@router.get("", response_model=Page[MemberOut])
+@router.get("", response_model=Page[MemberOut], summary="List the tenant's members and their roles")
 async def list_members(
     principal: ManageMembers, db: TenantDb, params: PageQuery
 ) -> Page[MemberOut]:
@@ -176,7 +181,7 @@ async def list_members(
     return Page[MemberOut](items=[_out(m, u) for m, u in rows], next_cursor=next_cursor)
 
 
-@router.patch("/{member_id}", response_model=MemberOut)
+@router.patch("/{member_id}", response_model=MemberOut, summary="Change a member's role")
 async def change_role(
     member_id: UUID, body: MemberUpdate, principal: ManageMembers, db: TenantDb
 ) -> MemberOut:
@@ -190,7 +195,11 @@ async def change_role(
     return _out(member, user)
 
 
-@router.delete("/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{member_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a member from the tenant",
+)
 async def remove_member(member_id: UUID, principal: ManageMembers, db: TenantDb) -> Response:
     admin_ids = await _lock_admins_and(db, member_id)
     member, _ = await _load(db, member_id)  # 404 when the target is not visible

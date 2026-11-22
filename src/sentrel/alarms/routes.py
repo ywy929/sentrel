@@ -172,7 +172,11 @@ def _decode(cursor: str) -> tuple[datetime, UUID]:
         raise invalid_cursor() from None
 
 
-@router.get("", response_model=Page[AlarmOut])
+@router.get(
+    "",
+    response_model=Page[AlarmOut],
+    summary="List alarms (active and acknowledged by default), with filters",
+)
 async def list_alarms(
     principal: ReadAlarms,
     db: TenantDb,
@@ -209,7 +213,11 @@ async def list_alarms(
     return Page[AlarmOut](items=[_out(r, now) for r in rows], next_cursor=next_cursor)
 
 
-@router.get("/summary", response_model=AlarmSummary)
+@router.get(
+    "/summary",
+    response_model=AlarmSummary,
+    summary="Counts of open and shelved alarms, by status and severity",
+)
 async def alarm_summary(
     principal: ReadAlarms,
     db: TenantDb,
@@ -240,7 +248,7 @@ async def alarm_summary(
     )
 
 
-@router.get("/{alarm_id}", response_model=AlarmOut)
+@router.get("/{alarm_id}", response_model=AlarmOut, summary="Read one alarm, open or cleared")
 async def get_alarm(alarm_id: UUID, principal: ReadAlarms, db: TenantDb) -> AlarmOut:
     return await _load_out(db, alarm_id)
 
@@ -278,7 +286,9 @@ def _shelved() -> Conflict:
     return Conflict("alarm_shelved", "The alarm is shelved; unshelve it first")
 
 
-@router.post("/{alarm_id}/acknowledge", response_model=AlarmOut)
+@router.post(
+    "/{alarm_id}/acknowledge", response_model=AlarmOut, summary="Acknowledge an active alarm"
+)
 async def acknowledge(
     alarm_id: UUID, principal: WriteAlarms, db: TenantDb, body: Note | None = None
 ) -> AlarmOut:
@@ -297,7 +307,11 @@ async def acknowledge(
     return await _load_out(db, alarm_id)
 
 
-@router.post("/{alarm_id}/shelve", response_model=AlarmOut)
+@router.post(
+    "/{alarm_id}/shelve",
+    response_model=AlarmOut,
+    summary="Shelve an alarm until a time at most 7 days ahead",
+)
 async def shelve(
     alarm_id: UUID, body: ShelveBody, principal: WriteAlarms, db: TenantDb
 ) -> AlarmOut:
@@ -323,7 +337,11 @@ def _bad_until(message: str) -> AppError:
     return body_error("until", message)
 
 
-@router.post("/{alarm_id}/unshelve", response_model=AlarmOut)
+@router.post(
+    "/{alarm_id}/unshelve",
+    response_model=AlarmOut,
+    summary="Return a shelved alarm to its prior status",
+)
 async def unshelve(
     alarm_id: UUID, principal: WriteAlarms, db: TenantDb, body: Note | None = None
 ) -> AlarmOut:
@@ -336,7 +354,7 @@ async def unshelve(
     return await _load_out(db, alarm_id)
 
 
-@router.post("/{alarm_id}/clear", response_model=AlarmOut)
+@router.post("/{alarm_id}/clear", response_model=AlarmOut, summary="Clear an open alarm by hand")
 async def clear(
     alarm_id: UUID, principal: WriteAlarms, db: TenantDb, body: Note | None = None
 ) -> AlarmOut:

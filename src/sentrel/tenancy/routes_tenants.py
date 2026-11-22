@@ -58,7 +58,12 @@ async def _live_tenant(db: AsyncSession, tenant_id: UUID) -> Tenant:
     return row
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=TenantOut)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TenantOut,
+    summary="Create a tenant (platform administration)",
+)
 async def create_tenant(body: TenantCreate, _: ManageTenants, db: SystemDb) -> TenantOut:
     row = Tenant(slug=body.slug, name=body.name)
     db.add(row)
@@ -71,7 +76,9 @@ async def create_tenant(body: TenantCreate, _: ManageTenants, db: SystemDb) -> T
     return _out(row)
 
 
-@router.get("", response_model=Page[TenantOut])
+@router.get(
+    "", response_model=Page[TenantOut], summary="List the tenants (platform administration)"
+)
 async def list_tenants(_: ManageTenants, db: SystemDb, params: PageQuery) -> Page[TenantOut]:
     rows, next_cursor = await paginate(
         db, select(Tenant).where(Tenant.deleted_at.is_(None)), Tenant, params
@@ -79,12 +86,16 @@ async def list_tenants(_: ManageTenants, db: SystemDb, params: PageQuery) -> Pag
     return Page[TenantOut](items=[_out(r) for r in rows], next_cursor=next_cursor)
 
 
-@router.get("/{tenant_id}", response_model=TenantOut)
+@router.get(
+    "/{tenant_id}", response_model=TenantOut, summary="Read one tenant (platform administration)"
+)
 async def get_tenant(tenant_id: UUID, _: ManageTenants, db: SystemDb) -> TenantOut:
     return _out(await _live_tenant(db, tenant_id))
 
 
-@router.patch("/{tenant_id}", response_model=TenantOut)
+@router.patch(
+    "/{tenant_id}", response_model=TenantOut, summary="Rename a tenant (platform administration)"
+)
 async def update_tenant(
     tenant_id: UUID, body: TenantUpdate, _: ManageTenants, db: SystemDb
 ) -> TenantOut:
@@ -94,7 +105,11 @@ async def update_tenant(
     return _out(row)
 
 
-@router.delete("/{tenant_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{tenant_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a tenant (platform administration)",
+)
 async def delete_tenant(tenant_id: UUID, _: ManageTenants, db: SystemDb) -> Response:
     row = await _live_tenant(db, tenant_id)
     row.deleted_at = datetime.now(UTC)

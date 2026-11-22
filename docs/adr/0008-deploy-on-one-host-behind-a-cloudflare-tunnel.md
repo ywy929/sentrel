@@ -10,15 +10,16 @@ Scheduler, Cloud Storage) for this build.
 sentrel was first shaped to run on Google Cloud, and the code still shows it: the forwarder
 posts a Pub/Sub-push-shaped envelope to `/internal/broker/push`, the scheduler calls internal
 HTTP routes the way Cloud Scheduler would, the blob store has a Cloud Storage backend, and
-migrations are a separate command. The public instance, though, is hosted on an always-on Mac
-mini that already serves the author's personal website. A managed database, a broker host and a
+migrations are a separate command. The public instance, though, is meant to run on an
+always-on Mac mini that already serves the author's personal website. A managed database, a broker host and a
 set of cloud services would cost money every month for a demo, and need infrastructure code
 that nothing else in this repository uses.
 
 ## Decision
 
-The public deploy is the one-command demo's compose file plus an overlay, on one host, reached
-only through a Cloudflare Tunnel ([the runbook](../deploy.md)):
+The public deploy is configured as the one-command demo's compose file plus an overlay, on one
+host, reached only through a Cloudflare Tunnel. The repository holds the configuration and
+[the runbook](../deploy.md); creating the tunnel and starting it are the runbook's steps:
 
 - `compose.public.yaml` sets `SENTREL_ENV=public` (development secrets refused, JSON logs),
   reads every secret from a git-ignored `.env.public`, publishes no host port, and adds a
@@ -67,7 +68,8 @@ would turn public snapshots on.
 Positive:
 
 - No inbound port and no certificates on the host; Cloudflare terminates TLS.
-- No running cost beyond the machine; the deploy is the demo that CI's `demo-smoke` boots.
+- No running cost beyond the machine; the deploy is the demo's compose file, which CI's
+  `demo-smoke` boots on every push, plus an overlay.
 
 Negative:
 

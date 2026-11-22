@@ -5,7 +5,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -204,11 +204,19 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await db_engine.dispose_engines()
 
 
+def _package_version() -> str:
+    """The installed package's version; a source tree run without installing it has none."""
+    try:
+        return version("sentrel")
+    except PackageNotFoundError:
+        return "0.0.0+unknown"
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else Settings()
     app = FastAPI(
         title="sentrel",
-        version=version("sentrel"),
+        version=_package_version(),
         docs_url="/api/v1/docs",
         openapi_url="/api/v1/openapi.json",
         lifespan=_lifespan,
@@ -273,11 +281,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if (ui_dist / "index.html").is_file():
         app.mount("/app", StaticFiles(directory=ui_dist, html=True), name="ui")
 
-    @app.get("/healthz")
+    @app.get("/healthz", summary="Liveness: the process is up")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/readyz", response_model=None)
+    @app.get("/readyz", response_model=None, summary="Readiness: the database answers")
     async def readyz() -> dict[str, str] | JSONResponse:
         try:
             async with db_engine.get_engine(settings.database_url).connect() as conn:

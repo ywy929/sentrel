@@ -29,7 +29,10 @@ def _dropped_out(d: Dropped) -> DroppedOut:
     return DroppedOut(ts=d.ts, key=d.key, reason=d.reason)
 
 
-@router.post("/{device_id}/telemetry")
+@router.post(
+    "/{device_id}/telemetry",
+    summary="Ingest readings for a device (service keys); bad readings are listed, not fatal",
+)
 async def post_telemetry(
     device_id: UUID, body: IngestBody, principal: WriteTelemetry, db: TenantDb
 ) -> IngestOut:

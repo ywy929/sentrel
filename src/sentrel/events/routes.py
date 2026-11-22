@@ -67,7 +67,10 @@ def _out(e: Event) -> EventOut:
     )
 
 
-@router.post("/devices/{device_id}/events")
+@router.post(
+    "/devices/{device_id}/events",
+    summary="Push up to 100 events for a device (deduplicated by content)",
+)
 async def push_events(
     device_id: UUID, body: EventsPush, principal: WriteEvents, db: TenantDb
 ) -> CountsOut:
@@ -92,7 +95,9 @@ async def push_events(
     return CountsOut(inserted=counts.inserted, ignored=counts.ignored, dropped=counts.dropped)
 
 
-@router.get("/events", response_model=Page[EventOut])
+@router.get(
+    "/events", response_model=Page[EventOut], summary="List events newest first, with filters"
+)
 async def list_events(
     principal: ReadTelemetry,
     db: TenantDb,
@@ -140,7 +145,7 @@ async def list_events(
     return Page[EventOut](items=[_out(e) for e in rows], next_cursor=next_cursor)
 
 
-@router.get("/events/{event_id}", response_model=EventOut)
+@router.get("/events/{event_id}", response_model=EventOut, summary="Read one event")
 async def get_event(event_id: UUID, principal: ReadTelemetry, db: TenantDb) -> EventOut:
     event = (
         await db.scalars(

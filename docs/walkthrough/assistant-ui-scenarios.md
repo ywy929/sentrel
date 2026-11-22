@@ -20,7 +20,9 @@ calls itself (the SDK's automatic function calling is off). A grant is refused a
 The assistant is stateless: the browser sends the whole thread with each question and nothing is
 stored on the server.
 
-Set the key in the API's environment (or `.env`) and restart it. Without a key the assistant is
+Set the key in the API's environment (or `.env`) and restart it. In the demo
+(`docker compose --profile demo up`), set `SENTREL_GEMINI_API_KEY` in the shell or in `.env`
+before `up`: compose passes it to the API container. Without a key the assistant is
 off: `POST /api/v1/assistant/ask` answers `503` with code `assistant_off`, and the rest of the API
 is unaffected. The key stays on the server; the browser never sees it.
 

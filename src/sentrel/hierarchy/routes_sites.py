@@ -108,7 +108,12 @@ async def load_site(
     return site
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=SiteOut)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=SiteOut,
+    summary="Create a site with its time zone",
+)
 async def create_site(body: SiteCreate, principal: WriteHierarchy, db: TenantDb) -> SiteOut:
     assert principal.tenant_id is not None  # TenantDb has already required a tenant
     site = Site(
@@ -124,19 +129,19 @@ async def create_site(body: SiteCreate, principal: WriteHierarchy, db: TenantDb)
     return _out(site)
 
 
-@router.get("", response_model=Page[SiteOut])
+@router.get("", response_model=Page[SiteOut], summary="List the tenant's sites")
 async def list_sites(principal: ReadHierarchy, db: TenantDb, params: PageQuery) -> Page[SiteOut]:
     stmt = select(Site).where(Site.tenant_id == principal.tenant_id, Site.deleted_at.is_(None))
     sites, next_cursor = await paginate(db, stmt, Site, params)
     return Page[SiteOut](items=[_out(s) for s in sites], next_cursor=next_cursor)
 
 
-@router.get("/{site_id}", response_model=SiteOut)
+@router.get("/{site_id}", response_model=SiteOut, summary="Read one site")
 async def get_site(site_id: UUID, principal: ReadHierarchy, db: TenantDb) -> SiteOut:
     return _out(await load_site(db, site_id))
 
 
-@router.patch("/{site_id}", response_model=SiteOut)
+@router.patch("/{site_id}", response_model=SiteOut, summary="Change a site's name or time zone")
 async def update_site(
     site_id: UUID, body: SiteUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> SiteOut:
@@ -149,7 +154,7 @@ async def update_site(
     return _out(site)
 
 
-@router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a site")
 async def delete_site(site_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     site = await load_site(db, site_id, lock="update")
     now = datetime.now(UTC)

@@ -114,3 +114,14 @@ one of four reasons:
 
 Within a request the first value for a `(key, ts)` pair wins, and repeats count as duplicates. An
 older sample after a newer one is kept in history but never replaces the latest value.
+
+## Known limits
+
+- **Telemetry is kept for ever.** It is stored in monthly partitions, but no job drops old ones
+  (only the broker reception log has a retention window).
+- **History is raw samples only**: no aggregates or downsampling, at most 31 days and 1000
+  samples per request.
+- **Changing a channel's data type, or removing the channel, drops its latest value**; history
+  keeps the old samples.
+- **No backfill beyond 90 days**: older samples are dropped as `stale_timestamp`.
+- **External ids are case-sensitive**, so `AA:BB` and `aa:bb` are two devices.

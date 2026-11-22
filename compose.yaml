@@ -114,6 +114,8 @@ services:
     <<: *sentrel
     environment:
       <<: [*sentrel-env, *vendor-secrets]
+      # The assistant's model key, from your shell or .env; unset, the assistant is off.
+      SENTREL_GEMINI_API_KEY: "${SENTREL_GEMINI_API_KEY:-}"
     ports:
       - "8000:8000"
     healthcheck:

@@ -51,3 +51,16 @@ All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON i
 | DELETE | `/service-principals/{id}` | `principals:manage` |
 | GET | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:read` |
 | POST, PATCH, DELETE | `/sites`, `/sites/{id}`, `/sites/{site_id}/zones`, `/zones/{id}` | `hierarchy:write` |
+
+## Known limits
+
+- **No server-side sign-out.** There is no refresh token and no revocation list: an access token
+  stays valid until it expires (`SENTREL_ACCESS_TOKEN_MINUTES`, 60 by default). The role is
+  read on every request, not from the token, so a role change applies at once.
+- **No password change or reset.** A password is set once: by `sentrel admin create-user`, by
+  `POST /members` when it creates the user, or by the seed.
+- **No single sign-on.** Email and password, or a service key; no OAuth or SAML.
+- **Sign-in has no rate limit per client address**; put one in front of `/api/v1/auth/login`
+  (the [deploy runbook](../deploy.md#limits) suggests a Cloudflare rule).
+- **Service keys never expire**; revoke them by hand (`DELETE /service-principals/{id}`).
+- **One role per user per tenant.** A user can belong to several tenants, with a role in each.

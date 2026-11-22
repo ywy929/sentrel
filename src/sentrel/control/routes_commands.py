@@ -68,7 +68,10 @@ def _out(c: Command | CommandRecord) -> CommandOut:
 
 
 @router.post(
-    "/devices/{device_id}/commands", status_code=status.HTTP_201_CREATED, response_model=CommandOut
+    "/devices/{device_id}/commands",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CommandOut,
+    summary="Send a command to a device; answers dispatched or rejected",
 )
 async def post_command(
     device_id: UUID, body: CommandCreate, principal: WriteCommands, request: Request
@@ -92,7 +95,11 @@ async def post_command(
     return _out(record)
 
 
-@router.get("/commands", response_model=Page[CommandOut])
+@router.get(
+    "/commands",
+    response_model=Page[CommandOut],
+    summary="List commands, filtered by device, site or status",
+)
 async def list_commands(
     principal: ReadHierarchy,
     db: TenantDb,
@@ -112,7 +119,9 @@ async def list_commands(
     return Page[CommandOut](items=[_out(c) for c in rows], next_cursor=next_cursor)
 
 
-@router.get("/commands/{command_id}", response_model=CommandOut)
+@router.get(
+    "/commands/{command_id}", response_model=CommandOut, summary="Read one command and its outcome"
+)
 async def get_command(command_id: UUID, principal: ReadHierarchy, db: TenantDb) -> CommandOut:
     command = (await db.scalars(select(Command).where(Command.id == command_id))).one_or_none()
     if command is None:

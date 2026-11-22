@@ -146,7 +146,12 @@ async def _flush_profile(db: AsyncSession) -> None:
         raise Conflict("name_taken", "A control profile with that name already exists") from None
 
 
-@profiles_router.post("", status_code=status.HTTP_201_CREATED, response_model=ProfileOut)
+@profiles_router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ProfileOut,
+    summary="Create a control profile: a day's command steps for one device type",
+)
 async def create_profile(
     body: ProfileCreate, principal: WriteSchedules, db: TenantDb
 ) -> ProfileOut:
@@ -163,7 +168,9 @@ async def create_profile(
     return _profile_out(profile)
 
 
-@profiles_router.get("", response_model=Page[ProfileOut])
+@profiles_router.get(
+    "", response_model=Page[ProfileOut], summary="List the tenant's control profiles"
+)
 async def list_profiles(
     principal: ReadHierarchy, db: TenantDb, params: PageQuery
 ) -> Page[ProfileOut]:
@@ -174,12 +181,14 @@ async def list_profiles(
     return Page[ProfileOut](items=[_profile_out(r) for r in rows], next_cursor=next_cursor)
 
 
-@profiles_router.get("/{profile_id}", response_model=ProfileOut)
+@profiles_router.get("/{profile_id}", response_model=ProfileOut, summary="Read one control profile")
 async def get_profile(profile_id: UUID, principal: ReadHierarchy, db: TenantDb) -> ProfileOut:
     return _profile_out(await _load_profile(db, profile_id))
 
 
-@profiles_router.patch("/{profile_id}", response_model=ProfileOut)
+@profiles_router.patch(
+    "/{profile_id}", response_model=ProfileOut, summary="Change a control profile's name or steps"
+)
 async def update_profile(
     profile_id: UUID, body: ProfileUpdate, principal: WriteSchedules, db: TenantDb
 ) -> ProfileOut:
@@ -193,7 +202,9 @@ async def update_profile(
     return _profile_out(profile)
 
 
-@profiles_router.delete("/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+@profiles_router.delete(
+    "/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a control profile"
+)
 async def delete_profile(profile_id: UUID, principal: WriteSchedules, db: TenantDb) -> Response:
     profile = await _load_profile(db, profile_id, lock="update")
     in_use = await db.scalar(
@@ -263,7 +274,12 @@ async def _load_schedule(db: AsyncSession, schedule_id: UUID) -> ZoneSchedule:
     return schedule
 
 
-@schedules_router.post("", status_code=status.HTTP_201_CREATED, response_model=ScheduleOut)
+@schedules_router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ScheduleOut,
+    summary="Point a zone at a control profile",
+)
 async def create_schedule(
     body: ScheduleCreate, principal: WriteSchedules, db: TenantDb
 ) -> ScheduleOut:
@@ -286,7 +302,9 @@ async def create_schedule(
     return _schedule_out(schedule)
 
 
-@schedules_router.get("", response_model=Page[ScheduleOut])
+@schedules_router.get(
+    "", response_model=Page[ScheduleOut], summary="List the tenant's zone schedules"
+)
 async def list_schedules(
     principal: ReadHierarchy,
     db: TenantDb,
@@ -302,12 +320,18 @@ async def list_schedules(
     return Page[ScheduleOut](items=[_schedule_out(r) for r in rows], next_cursor=next_cursor)
 
 
-@schedules_router.get("/{schedule_id}", response_model=ScheduleOut)
+@schedules_router.get(
+    "/{schedule_id}", response_model=ScheduleOut, summary="Read one zone schedule"
+)
 async def get_schedule(schedule_id: UUID, principal: ReadHierarchy, db: TenantDb) -> ScheduleOut:
     return _schedule_out(await _load_schedule(db, schedule_id))
 
 
-@schedules_router.patch("/{schedule_id}", response_model=ScheduleOut)
+@schedules_router.patch(
+    "/{schedule_id}",
+    response_model=ScheduleOut,
+    summary="Re-point or enable/disable a zone schedule",
+)
 async def update_schedule(
     schedule_id: UUID, body: ScheduleUpdate, principal: WriteSchedules, db: TenantDb
 ) -> ScheduleOut:
@@ -322,7 +346,9 @@ async def update_schedule(
     return _schedule_out(schedule)
 
 
-@schedules_router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@schedules_router.delete(
+    "/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a zone schedule"
+)
 async def delete_schedule(schedule_id: UUID, principal: WriteSchedules, db: TenantDb) -> Response:
     schedule = await _load_schedule(db, schedule_id)
     schedule.deleted_at = datetime.now(UTC)

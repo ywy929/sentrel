@@ -177,7 +177,12 @@ async def _flush(db: AsyncSession) -> None:
         raise Conflict("name_taken", "A device type with that name already exists") from None
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=DeviceTypeOut)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=DeviceTypeOut,
+    summary="Create a device type: channels, decoder, alarm rules and commands",
+)
 async def create_device_type(
     body: DeviceTypeCreate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
@@ -198,7 +203,7 @@ async def create_device_type(
     return _out(device_type)
 
 
-@router.get("", response_model=Page[DeviceTypeOut])
+@router.get("", response_model=Page[DeviceTypeOut], summary="List the tenant's device types")
 async def list_device_types(
     principal: ReadHierarchy, db: TenantDb, params: PageQuery
 ) -> Page[DeviceTypeOut]:
@@ -209,14 +214,18 @@ async def list_device_types(
     return Page[DeviceTypeOut](items=[_out(r) for r in rows], next_cursor=next_cursor)
 
 
-@router.get("/{device_type_id}", response_model=DeviceTypeOut)
+@router.get("/{device_type_id}", response_model=DeviceTypeOut, summary="Read one device type")
 async def get_device_type(
     device_type_id: UUID, principal: ReadHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
     return _out(await load_device_type(db, device_type_id))
 
 
-@router.patch("/{device_type_id}", response_model=DeviceTypeOut)
+@router.patch(
+    "/{device_type_id}",
+    response_model=DeviceTypeOut,
+    summary="Change a device type; its live devices follow",
+)
 async def update_device_type(
     device_type_id: UUID, body: DeviceTypeUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceTypeOut:
@@ -299,7 +308,11 @@ async def _reevaluate(db: AsyncSession, device_type_id: UUID) -> None:
         await evaluate_device(db, device=device, now=now)
 
 
-@router.delete("/{device_type_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{device_type_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a device type with no live devices",
+)
 async def delete_device_type(
     device_type_id: UUID, principal: WriteHierarchy, db: TenantDb
 ) -> Response:

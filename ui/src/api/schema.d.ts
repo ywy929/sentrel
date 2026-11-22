@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Alarms */
+        /** List alarms (active and acknowledged by default), with filters */
         get: operations["list_alarms_api_v1_alarms_get"];
         put?: never;
         post?: never;
@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Alarm Summary */
+        /** Counts of open and shelved alarms, by status and severity */
         get: operations["alarm_summary_api_v1_alarms_summary_get"];
         put?: never;
         post?: never;
@@ -45,7 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Alarm */
+        /** Read one alarm, open or cleared */
         get: operations["get_alarm_api_v1_alarms__alarm_id__get"];
         put?: never;
         post?: never;
@@ -64,7 +64,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Acknowledge */
+        /** Acknowledge an active alarm */
         post: operations["acknowledge_api_v1_alarms__alarm_id__acknowledge_post"];
         delete?: never;
         options?: never;
@@ -81,7 +81,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clear */
+        /** Clear an open alarm by hand */
         post: operations["clear_api_v1_alarms__alarm_id__clear_post"];
         delete?: never;
         options?: never;
@@ -98,7 +98,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Shelve */
+        /** Shelve an alarm until a time at most 7 days ahead */
         post: operations["shelve_api_v1_alarms__alarm_id__shelve_post"];
         delete?: never;
         options?: never;
@@ -115,7 +115,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Unshelve */
+        /** Return a shelved alarm to its prior status */
         post: operations["unshelve_api_v1_alarms__alarm_id__unshelve_post"];
         delete?: never;
         options?: never;
@@ -133,7 +133,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Ask
+         * Ask the assistant a question; the answer streams as server-sent events
          * @description Answer one question from the thread, as server-sent events.
          *
          *     Each event is one ``data:`` line of JSON and a blank line: ``tool_start``, ``tool_end``,
@@ -155,7 +155,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /** Sign in with email and password; returns an access token */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;
         options?: never;
@@ -171,7 +171,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Me
+         * Show the calling principal: its kind, tenant and scopes
          * @description The caller as the server sees them. Needs a valid credential, but no scope.
          */
         get: operations["me_api_v1_auth_me_get"];
@@ -190,7 +190,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Commands */
+        /** List commands, filtered by device, site or status */
         get: operations["list_commands_api_v1_commands_get"];
         put?: never;
         post?: never;
@@ -207,7 +207,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Command */
+        /** Read one command and its outcome */
         get: operations["get_command_api_v1_commands__command_id__get"];
         put?: never;
         post?: never;
@@ -224,10 +224,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Profiles */
+        /** List the tenant's control profiles */
         get: operations["list_profiles_api_v1_control_profiles_get"];
         put?: never;
-        /** Create Profile */
+        /** Create a control profile: a day's command steps for one device type */
         post: operations["create_profile_api_v1_control_profiles_post"];
         delete?: never;
         options?: never;
@@ -242,15 +242,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Profile */
+        /** Read one control profile */
         get: operations["get_profile_api_v1_control_profiles__profile_id__get"];
         put?: never;
         post?: never;
-        /** Delete Profile */
+        /** Delete a control profile */
         delete: operations["delete_profile_api_v1_control_profiles__profile_id__delete"];
         options?: never;
         head?: never;
-        /** Update Profile */
+        /** Change a control profile's name or steps */
         patch: operations["update_profile_api_v1_control_profiles__profile_id__patch"];
         trace?: never;
     };
@@ -261,10 +261,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Device Types */
+        /** List the tenant's device types */
         get: operations["list_device_types_api_v1_device_types_get"];
         put?: never;
-        /** Create Device Type */
+        /** Create a device type: channels, decoder, alarm rules and commands */
         post: operations["create_device_type_api_v1_device_types_post"];
         delete?: never;
         options?: never;
@@ -279,15 +279,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Device Type */
+        /** Read one device type */
         get: operations["get_device_type_api_v1_device_types__device_type_id__get"];
         put?: never;
         post?: never;
-        /** Delete Device Type */
+        /** Delete a device type with no live devices */
         delete: operations["delete_device_type_api_v1_device_types__device_type_id__delete"];
         options?: never;
         head?: never;
-        /** Update Device Type */
+        /** Change a device type; its live devices follow */
         patch: operations["update_device_type_api_v1_device_types__device_type_id__patch"];
         trace?: never;
     };
@@ -298,10 +298,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Devices */
+        /** List devices, filtered by zone, gateway or type */
         get: operations["list_devices_api_v1_devices_get"];
         put?: never;
-        /** Create Device */
+        /** Create a device in a zone, behind a gateway or reporting for itself */
         post: operations["create_device_api_v1_devices_post"];
         delete?: never;
         options?: never;
@@ -316,15 +316,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Device */
+        /** Read one device and its channels */
         get: operations["get_device_api_v1_devices__device_id__get"];
         put?: never;
         post?: never;
-        /** Delete Device */
+        /** Delete a device */
         delete: operations["delete_device_api_v1_devices__device_id__delete"];
         options?: never;
         head?: never;
-        /** Update Device */
+        /** Rename, move or take a device in or out of service */
         patch: operations["update_device_api_v1_devices__device_id__patch"];
         trace?: never;
     };
@@ -338,7 +338,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Post Command
+         * Send a command to a device; answers dispatched or rejected
          * @description Issue a command and answer with its final status, ``dispatched`` or ``rejected``.
          *
          *     No request transaction wraps this: ``issue_command`` opens its own short sessions, so
@@ -360,7 +360,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Push Events */
+        /** Push up to 100 events for a device (deduplicated by content) */
         post: operations["push_events_api_v1_devices__device_id__events_post"];
         delete?: never;
         options?: never;
@@ -375,7 +375,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Latest Snapshot */
+        /** A device's latest snapshot, as a short-lived download URL */
         get: operations["latest_snapshot_api_v1_devices__device_id__snapshot_get"];
         put?: never;
         post?: never;
@@ -392,10 +392,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Device History */
+        /** One channel's readings over a time range, paginated */
         get: operations["device_history_api_v1_devices__device_id__telemetry_get"];
         put?: never;
-        /** Post Telemetry */
+        /** Ingest readings for a device (service keys); bad readings are listed, not fatal */
         post: operations["post_telemetry_api_v1_devices__device_id__telemetry_post"];
         delete?: never;
         options?: never;
@@ -410,7 +410,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Device Latest */
+        /** The latest value of each of a device's channels */
         get: operations["device_latest_api_v1_devices__device_id__telemetry_latest_get"];
         put?: never;
         post?: never;
@@ -430,7 +430,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Mint Upload
+         * Mint a signed, short-lived upload URL for a device's image
          * @description Mint a key under the device's prefix and sign an upload for it. No blob row is written.
          *
          *     The device lookup and the rate count share one short tenant transaction, which has ended
@@ -450,7 +450,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Events */
+        /** List events newest first, with filters */
         get: operations["list_events_api_v1_events_get"];
         put?: never;
         post?: never;
@@ -467,7 +467,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Event */
+        /** Read one event */
         get: operations["get_event_api_v1_events__event_id__get"];
         put?: never;
         post?: never;
@@ -484,7 +484,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Event Blob */
+        /** A snapshot event's image, as a short-lived download URL */
         get: operations["event_blob_api_v1_events__event_id__blob_get"];
         put?: never;
         post?: never;
@@ -501,19 +501,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Gateway */
+        /** Read one gateway, with its vendor pull markers */
         get: operations["get_gateway_api_v1_gateways__gateway_id__get"];
         put?: never;
         post?: never;
         /**
-         * Delete Gateway
+         * Delete a gateway with no live devices
          * @description Refused while any live device reports through it, self_reporting gateways included:
          *     those go away only with their device.
          */
         delete: operations["delete_gateway_api_v1_gateways__gateway_id__delete"];
         options?: never;
         head?: never;
-        /** Update Gateway */
+        /** Rename a gateway */
         patch: operations["update_gateway_api_v1_gateways__gateway_id__patch"];
         trace?: never;
     };
@@ -527,7 +527,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Issue Broker Credentials
+         * Issue a gateway's MQTT password (shown once; replaces the last)
          * @description A new broker secret for the gateway, shown once; it replaces any earlier one.
          *
          *     Works for self_reporting gateways too, which are otherwise read-only.
@@ -546,7 +546,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Receptions */
+        /** List a gateway's broker message receptions and their outcomes */
         get: operations["list_receptions_api_v1_gateways__gateway_id__receptions_get"];
         put?: never;
         post?: never;
@@ -563,10 +563,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Integrations */
+        /** List the tenant's vendor integrations */
         get: operations["list_integrations_api_v1_integrations_get"];
         put?: never;
-        /** Create Integration */
+        /** Connect the tenant to a vendor cloud by credential reference */
         post: operations["create_integration_api_v1_integrations_post"];
         delete?: never;
         options?: never;
@@ -581,16 +581,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Integration */
+        /** Read one vendor integration */
         get: operations["get_integration_api_v1_integrations__integration_id__get"];
         put?: never;
         post?: never;
-        /** Delete Integration */
+        /** Delete a vendor integration */
         delete: operations["delete_integration_api_v1_integrations__integration_id__delete"];
         options?: never;
         head?: never;
         /**
-         * Update Integration
+         * Change an integration; also resets an auth_failed one to ok
          * @description Any PATCH also puts a stopped (``auth_failed``) integration back to ``ok``.
          *
          *     The row is read ``FOR UPDATE``: a pull's auth-failure ``UPDATE`` either commits before the
@@ -608,10 +608,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Members */
+        /** List the tenant's members and their roles */
         get: operations["list_members_api_v1_members_get"];
         put?: never;
-        /** Add Member */
+        /** Add a user to the tenant with a role */
         post: operations["add_member_api_v1_members_post"];
         delete?: never;
         options?: never;
@@ -629,11 +629,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove Member */
+        /** Remove a member from the tenant */
         delete: operations["remove_member_api_v1_members__member_id__delete"];
         options?: never;
         head?: never;
-        /** Change Role */
+        /** Change a member's role */
         patch: operations["change_role_api_v1_members__member_id__patch"];
         trace?: never;
     };
@@ -644,10 +644,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Service Principals */
+        /** List the tenant's service keys (never the keys themselves) */
         get: operations["list_service_principals_api_v1_service_principals_get"];
         put?: never;
-        /** Create Service Principal */
+        /** Create a service key with chosen scopes (the key is shown once) */
         post: operations["create_service_principal_api_v1_service_principals_post"];
         delete?: never;
         options?: never;
@@ -666,7 +666,7 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Revoke Service Principal
+         * Revoke a service key
          * @description Revoke a key. Another tenant's, unknown, and already-revoked ids are all 404.
          */
         delete: operations["revoke_service_principal_api_v1_service_principals__principal_id__delete"];
@@ -682,10 +682,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Sites */
+        /** List the tenant's sites */
         get: operations["list_sites_api_v1_sites_get"];
         put?: never;
-        /** Create Site */
+        /** Create a site with its time zone */
         post: operations["create_site_api_v1_sites_post"];
         delete?: never;
         options?: never;
@@ -700,15 +700,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Site */
+        /** Read one site */
         get: operations["get_site_api_v1_sites__site_id__get"];
         put?: never;
         post?: never;
-        /** Delete Site */
+        /** Delete a site */
         delete: operations["delete_site_api_v1_sites__site_id__delete"];
         options?: never;
         head?: never;
-        /** Update Site */
+        /** Change a site's name or time zone */
         patch: operations["update_site_api_v1_sites__site_id__patch"];
         trace?: never;
     };
@@ -719,10 +719,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Gateways */
+        /** List a site's gateways */
         get: operations["list_gateways_api_v1_sites__site_id__gateways_get"];
         put?: never;
-        /** Create Gateway */
+        /** Create a physical or vendor-cloud gateway in a site */
         post: operations["create_gateway_api_v1_sites__site_id__gateways_post"];
         delete?: never;
         options?: never;
@@ -737,7 +737,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Site Status */
+        /** A site's devices with liveness, and its open and shelved alarms */
         get: operations["site_status_api_v1_sites__site_id__status_get"];
         put?: never;
         post?: never;
@@ -755,7 +755,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put Write Lock */
+        /** Lock or unlock a site for commands (audited) */
         put: operations["put_write_lock_api_v1_sites__site_id__write_lock_put"];
         post?: never;
         delete?: never;
@@ -771,7 +771,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Write Lock Events */
+        /** List a site's write-lock changes, newest first */
         get: operations["list_write_lock_events_api_v1_sites__site_id__write_lock_events_get"];
         put?: never;
         post?: never;
@@ -788,10 +788,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Zones */
+        /** List a site's zones */
         get: operations["list_zones_api_v1_sites__site_id__zones_get"];
         put?: never;
-        /** Create Zone */
+        /** Create a zone in a site */
         post: operations["create_zone_api_v1_sites__site_id__zones_post"];
         delete?: never;
         options?: never;
@@ -806,7 +806,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Bulk Latest */
+        /** Latest values for up to 100 devices at once */
         get: operations["bulk_latest_api_v1_telemetry_latest_get"];
         put?: never;
         post?: never;
@@ -823,10 +823,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Tenants */
+        /** List the tenants (platform administration) */
         get: operations["list_tenants_api_v1_tenants_get"];
         put?: never;
-        /** Create Tenant */
+        /** Create a tenant (platform administration) */
         post: operations["create_tenant_api_v1_tenants_post"];
         delete?: never;
         options?: never;
@@ -841,15 +841,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Tenant */
+        /** Read one tenant (platform administration) */
         get: operations["get_tenant_api_v1_tenants__tenant_id__get"];
         put?: never;
         post?: never;
-        /** Delete Tenant */
+        /** Delete a tenant (platform administration) */
         delete: operations["delete_tenant_api_v1_tenants__tenant_id__delete"];
         options?: never;
         head?: never;
-        /** Update Tenant */
+        /** Rename a tenant (platform administration) */
         patch: operations["update_tenant_api_v1_tenants__tenant_id__patch"];
         trace?: never;
     };
@@ -860,7 +860,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Vendors */
+        /** List the registered vendor adapters and their capabilities */
         get: operations["list_vendors_api_v1_vendors_get"];
         put?: never;
         post?: never;
@@ -877,10 +877,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Schedules */
+        /** List the tenant's zone schedules */
         get: operations["list_schedules_api_v1_zone_schedules_get"];
         put?: never;
-        /** Create Schedule */
+        /** Point a zone at a control profile */
         post: operations["create_schedule_api_v1_zone_schedules_post"];
         delete?: never;
         options?: never;
@@ -895,15 +895,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Schedule */
+        /** Read one zone schedule */
         get: operations["get_schedule_api_v1_zone_schedules__schedule_id__get"];
         put?: never;
         post?: never;
-        /** Delete Schedule */
+        /** Delete a zone schedule */
         delete: operations["delete_schedule_api_v1_zone_schedules__schedule_id__delete"];
         options?: never;
         head?: never;
-        /** Update Schedule */
+        /** Re-point or enable/disable a zone schedule */
         patch: operations["update_schedule_api_v1_zone_schedules__schedule_id__patch"];
         trace?: never;
     };
@@ -914,15 +914,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Zone */
+        /** Read one zone */
         get: operations["get_zone_api_v1_zones__zone_id__get"];
         put?: never;
         post?: never;
-        /** Delete Zone */
+        /** Delete a zone */
         delete: operations["delete_zone_api_v1_zones__zone_id__delete"];
         options?: never;
         head?: never;
-        /** Update Zone */
+        /** Change a zone's name or description */
         patch: operations["update_zone_api_v1_zones__zone_id__patch"];
         trace?: never;
     };
@@ -933,7 +933,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Healthz */
+        /** Liveness: the process is up */
         get: operations["healthz_healthz_get"];
         put?: never;
         post?: never;
@@ -950,7 +950,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Readyz */
+        /** Readiness: the database answers */
         get: operations["readyz_readyz_get"];
         put?: never;
         post?: never;

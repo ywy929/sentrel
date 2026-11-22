@@ -55,7 +55,12 @@ def _out(row: ServicePrincipal) -> ServicePrincipalOut:
     )
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=ServicePrincipalCreated)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ServicePrincipalCreated,
+    summary="Create a service key with chosen scopes (the key is shown once)",
+)
 async def create_service_principal(
     body: ServicePrincipalCreate, principal: ManagePrincipals, db: TenantDb
 ) -> ServicePrincipalCreated:
@@ -73,7 +78,11 @@ async def create_service_principal(
     return ServicePrincipalCreated(**_out(row).model_dump(), key=key)
 
 
-@router.get("", response_model=list[ServicePrincipalOut])
+@router.get(
+    "",
+    response_model=list[ServicePrincipalOut],
+    summary="List the tenant's service keys (never the keys themselves)",
+)
 async def list_service_principals(
     principal: ManagePrincipals, db: TenantDb
 ) -> list[ServicePrincipalOut]:
@@ -88,7 +97,9 @@ async def list_service_principals(
     return [_out(row) for row in rows]
 
 
-@router.delete("/{principal_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{principal_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Revoke a service key"
+)
 async def revoke_service_principal(
     principal_id: UUID, principal: ManagePrincipals, db: TenantDb
 ) -> Response:

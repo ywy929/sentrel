@@ -151,7 +151,12 @@ def _site_mismatch() -> BadRequest:
     return BadRequest("site_mismatch", "The gateway and the zone are in different sites")
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=DeviceOut)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=DeviceOut,
+    summary="Create a device in a zone, behind a gateway or reporting for itself",
+)
 async def create_device(body: DeviceCreate, principal: WriteHierarchy, db: TenantDb) -> DeviceOut:
     # Every parent is read FOR SHARE, so none can be deleted, and the type's channels cannot
     # change, until this device and its channels are committed. Site first, then zone, type,
@@ -200,7 +205,9 @@ async def create_device(body: DeviceCreate, principal: WriteHierarchy, db: Tenan
     return await _device_out(db, device)
 
 
-@router.get("", response_model=Page[DeviceOut])
+@router.get(
+    "", response_model=Page[DeviceOut], summary="List devices, filtered by zone, gateway or type"
+)
 async def list_devices(
     principal: ReadHierarchy,
     db: TenantDb,
@@ -223,12 +230,16 @@ async def list_devices(
     return Page[DeviceOut](items=[_out(d, channels[d.id]) for d in rows], next_cursor=next_cursor)
 
 
-@router.get("/{device_id}", response_model=DeviceOut)
+@router.get("/{device_id}", response_model=DeviceOut, summary="Read one device and its channels")
 async def get_device(device_id: UUID, principal: ReadHierarchy, db: TenantDb) -> DeviceOut:
     return await _device_out(db, await load_device(db, device_id))
 
 
-@router.patch("/{device_id}", response_model=DeviceOut)
+@router.patch(
+    "/{device_id}",
+    response_model=DeviceOut,
+    summary="Rename, move or take a device in or out of service",
+)
 async def update_device(
     device_id: UUID, body: DeviceUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> DeviceOut:
@@ -271,7 +282,7 @@ async def update_device(
     return await _device_out(db, device)
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a device")
 async def delete_device(device_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     device = await load_device(db, device_id, lock="update")
     now = datetime.now(UTC)

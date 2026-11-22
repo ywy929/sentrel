@@ -39,7 +39,12 @@ class LoginResponse(CamelModel):
     tenant: TenantRef | None
 
 
-@router.post("/login", response_model=LoginResponse, response_model_by_alias=True)
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    response_model_by_alias=True,
+    summary="Sign in with email and password; returns an access token",
+)
 async def login(body: LoginRequest, request: Request, db: SystemDb) -> LoginResponse:
     settings: Settings = request.app.state.settings
     email = normalize_email(body.email)
@@ -96,7 +101,11 @@ class MeResponse(CamelModel):
     platform_admin: bool
 
 
-@router.get("/me", response_model=MeResponse)
+@router.get(
+    "/me",
+    response_model=MeResponse,
+    summary="Show the calling principal: its kind, tenant and scopes",
+)
 async def me(principal: CurrentPrincipal, db: SystemDb) -> MeResponse:
     """The caller as the server sees them. Needs a valid credential, but no scope."""
     tenant: TenantRef | None = None

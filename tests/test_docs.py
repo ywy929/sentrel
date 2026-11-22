@@ -37,8 +37,13 @@ REFERENCE_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+\"[^\"]*\")?\s*$
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 # `uv run sentrel ...`, optionally after VAR=value prefixes (a value may be a `<placeholder>`).
-SENTREL_LINE = re.compile(r"^(?:[A-Z_][A-Z0-9_]*=(?:<[^>]*>|\S+)\s+)*uv run sentrel\b(.*)$")
+SENTREL_LINE = re.compile(r"^(?:[A-Z_][A-Z0-9_]*=(?:<[^>]*>|\S*)\s+)*uv run sentrel\b(.*)$")
 SHELL_END = re.compile(r"\s(?:#|\||&&|&|;|>)")
+# `$(...)` substitutions are skipped on purpose: where the inner command ends is a matter of
+# shell quoting this check does not parse, and no doc shows a sentrel command inside one.
+SUBSTITUTION = re.compile(r"\$\([^()]*\)")
+SEPARATOR = re.compile(r"&&|\|\||;")
+PROMPT = re.compile(r"^\$\s+")
 
 
 def _markdown_files() -> list[Path]:
@@ -200,7 +205,7 @@ def test_every_decision_record_has_the_required_sections(path: Path) -> None:
     sections = re.split(r"^## .*$", text, flags=re.MULTILINE)[1:]
     status, alternatives, consequences = sections[0], sections[3], sections[4]
     assert re.search(r"^(Accepted|Superseded by|Supersedes)\b", status.strip()), status
-    assert "2026-" in status
+    assert re.search(r"\b\d{4}-\d{2}-\d{2}\b", status), "Status needs a YYYY-MM-DD date"
     assert re.search(r"^\|.*\|\s*$", alternatives, flags=re.MULTILINE), "Alternatives needs a table"
     assert "verdict" in alternatives.lower()
     assert "positive" in consequences.lower() and "negative" in consequences.lower()
@@ -231,13 +236,30 @@ def _check_sentrel_line(rest: str) -> list[str]:
     problems = []
     for word in words:
         flag = word.strip("[]").split("=")[0]
-        if flag.startswith("--") and flag not in options:
+        is_option = flag.startswith("--") or re.fullmatch(r"-[A-Za-z]", flag) is not None
+        if is_option and flag not in options:
             problems.append(f"`{' '.join(path)}` has no option `{flag}`")
     return problems
 
 
+def _sentrel_commands(line: str) -> list[str]:
+    """The `<rest>` of every `uv run sentrel <rest>` in one shell line: indented, after a `$ `
+    prompt, or after `export ...;` or `&&`. A comment ends the line."""
+    line = SUBSTITUTION.sub("", line.strip())
+    if line.startswith("#"):
+        return []
+    comment = re.search(r"\s#", line)
+    line = line[: comment.start()] if comment else line
+    found = []
+    for segment in SEPARATOR.split(line):
+        match = SENTREL_LINE.match(PROMPT.sub("", segment.strip()))
+        if match:
+            found.append(match.group(1))
+    return found
+
+
 def _sentrel_lines(path: Path) -> list[str]:
-    return [m.group(1) for line in _code_lines(path.read_text()) if (m := SENTREL_LINE.match(line))]
+    return [rest for line in _code_lines(path.read_text()) for rest in _sentrel_commands(line)]
 
 
 def test_command_check_catches_unknown_commands_and_options() -> None:
@@ -246,8 +268,24 @@ def test_command_check_catches_unknown_commands_and_options() -> None:
     assert _check_sentrel_line(" zorbify") == ["`sentrel` has no command `zorbify`"]
     assert _check_sentrel_line(" db") == ["`sentrel db` needs a subcommand"]
     assert _check_sentrel_line(" seed --zorb 1") == ["`sentrel seed` has no option `--zorb`"]
-    line = "SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --zorb"
-    assert SENTREL_LINE.match(line) is not None
+    assert _check_sentrel_line(" simulate -q") == ["`sentrel simulate` has no option `-q`"]
+    assert _check_sentrel_line(" scenario start room-warming --minutes -20") == []
+
+
+def test_command_lines_are_found_in_every_shell_shape() -> None:
+    assert _sentrel_commands("SENTREL_SEED_PASSWORD=<choose one> uv run sentrel seed --zorb") == [
+        " seed --zorb"
+    ]
+    assert _sentrel_commands("    uv run sentrel db upgrade") == [" db upgrade"]
+    assert _sentrel_commands("$ uv run sentrel db upgrade") == [" db upgrade"]
+    assert _sentrel_commands("export X=1; uv run sentrel seed") == [" seed"]
+    assert _sentrel_commands("uv run sentrel db upgrade && uv run sentrel seed") == [
+        " db upgrade",
+        " seed",
+    ]
+    assert _sentrel_commands("# uv run sentrel zorbify") == []
+    assert _sentrel_commands("uv run sentrel seed   # then uv run sentrel zorbify") == [" seed"]
+    assert _sentrel_commands("KEY=$(uv run sentrel zorbify) uv run sentrel seed") == [" seed"]
 
 
 def test_every_sentrel_command_shown_exists() -> None:

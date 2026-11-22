@@ -96,7 +96,11 @@ def _decode(cursor: str) -> tuple[datetime, str]:
         raise invalid_cursor() from None
 
 
-@router.get("/{gateway_id}/receptions", response_model=Page[ReceptionOut])
+@router.get(
+    "/{gateway_id}/receptions",
+    response_model=Page[ReceptionOut],
+    summary="List a gateway's broker message receptions and their outcomes",
+)
 async def list_receptions(
     gateway_id: UUID,
     principal: ReadTelemetry,

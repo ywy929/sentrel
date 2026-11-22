@@ -41,8 +41,6 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
 - A second `up` without `down` re-runs the seed, which rotates the simulator's broker
   passwords. The running simulator keeps its open sessions until it next reconnects, then
   restarts with the new ones.
-- With a data volume kept from an older checkout, run `docker compose --profile demo down`
-  first: the fake vendor clouds are not restarted when the seed rewrites their secrets.
 - To run the processes on the host instead, see [Running sentrel on the host](docs/development.md).
   A host-run API needs `SENTREL_BROKER_AUTH_URL` exported for the broker (see `.env.example`).
 
@@ -60,9 +58,10 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
    no trace of Northwind's.
 5. **API reference** in the header opens the interactive docs (`/api/v1/docs`).
 
-The chat beside the table needs a Gemini key. The demo passes none to the API, so there the
-chat answers "The assistant is turned off."; the
-[assistant walkthrough](docs/walkthrough/assistant-ui-scenarios.md) shows how to run it with one.
+The chat beside the table answers from the MCP tools once the API has a Gemini key: set
+`SENTREL_GEMINI_API_KEY` in your shell or in `.env` before `up`, and compose passes it to the
+API. Without one the chat answers "The assistant is turned off." See the
+[assistant walkthrough](docs/walkthrough/assistant-ui-scenarios.md) for the questions to ask.
 
 ## Tenancy and isolation
 
@@ -129,7 +128,7 @@ secret ([decision 0010](docs/adr/0010-leak-check-word-list-outside-the-repo.md))
 - **Public camera snapshots are off** in the deploy (see the runbook's limits).
 - **UI deep links are 404**: the UI has no client-side router, so open `/app` itself.
 
-Each walkthrough ends with the limits of its own lane.
+Each walkthrough has a Known limits section for its own lane.
 
 ## Licence
 

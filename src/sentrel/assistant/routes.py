@@ -277,6 +277,7 @@ def _log(principal: Principal, tally: _Tally, started: float) -> None:
     "/ask",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
+    summary="Ask the assistant a question; the answer streams as server-sent events",
 )
 async def ask(request: Request, principal: Asking, body: AskBody) -> StreamingResponse:
     """Answer one question from the thread, as server-sent events.

@@ -75,7 +75,7 @@ order it was built.
 - JSON logs outside local and test; internal routes refuse requests that came through the tunnel.
 - One container image for every process; `docker compose --profile demo up --build` from a
   clean checkout to live data.
-- A public deploy on one host behind a Cloudflare Tunnel, with MQTT over WebSockets for remote
-  devices.
+- Deploy configuration and a runbook for one host behind a Cloudflare Tunnel, with MQTT over
+  WebSockets for remote devices.
 - Public documentation: this changelog, decision records, walkthroughs, a deploy runbook and an
   API reference; MIT licence.

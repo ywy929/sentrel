@@ -143,7 +143,10 @@ async def _flush(db: AsyncSession) -> None:
 
 
 @router.post(
-    "/sites/{site_id}/gateways", status_code=status.HTTP_201_CREATED, response_model=GatewayOut
+    "/sites/{site_id}/gateways",
+    status_code=status.HTTP_201_CREATED,
+    response_model=GatewayOut,
+    summary="Create a physical or vendor-cloud gateway in a site",
 )
 async def create_gateway(
     site_id: UUID, body: GatewayCreate, principal: WriteHierarchy, db: TenantDb
@@ -166,7 +169,9 @@ async def create_gateway(
     return _out(gateway)
 
 
-@router.get("/sites/{site_id}/gateways", response_model=Page[GatewayOut])
+@router.get(
+    "/sites/{site_id}/gateways", response_model=Page[GatewayOut], summary="List a site's gateways"
+)
 async def list_gateways(
     site_id: UUID,
     principal: ReadHierarchy,
@@ -182,12 +187,16 @@ async def list_gateways(
     return Page[GatewayOut](items=[_out(g) for g in rows], next_cursor=next_cursor)
 
 
-@router.get("/gateways/{gateway_id}", response_model=GatewayOut)
+@router.get(
+    "/gateways/{gateway_id}",
+    response_model=GatewayOut,
+    summary="Read one gateway, with its vendor pull markers",
+)
 async def get_gateway(gateway_id: UUID, principal: ReadHierarchy, db: TenantDb) -> GatewayOut:
     return _out(await load_gateway(db, gateway_id))
 
 
-@router.patch("/gateways/{gateway_id}", response_model=GatewayOut)
+@router.patch("/gateways/{gateway_id}", response_model=GatewayOut, summary="Rename a gateway")
 async def update_gateway(
     gateway_id: UUID, body: GatewayUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> GatewayOut:
@@ -203,7 +212,11 @@ async def update_gateway(
     return _out(gateway)
 
 
-@router.delete("/gateways/{gateway_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/gateways/{gateway_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a gateway with no live devices",
+)
 async def delete_gateway(gateway_id: UUID, principal: WriteHierarchy, db: TenantDb) -> Response:
     """Refused while any live device reports through it, self_reporting gateways included:
     those go away only with their device."""
@@ -231,6 +244,7 @@ class BrokerCredentials(CamelModel):
     "/gateways/{gateway_id}/broker-credentials",
     status_code=status.HTTP_201_CREATED,
     response_model=BrokerCredentials,
+    summary="Issue a gateway's MQTT password (shown once; replaces the last)",
 )
 async def issue_broker_credentials(
     gateway_id: UUID, principal: WriteHierarchy, db: TenantDb

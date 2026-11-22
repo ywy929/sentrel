@@ -84,7 +84,11 @@ class VendorOut(CamelModel):
     capabilities: _Capabilities
 
 
-@router.get("/vendors", response_model=list[VendorOut])
+@router.get(
+    "/vendors",
+    response_model=list[VendorOut],
+    summary="List the registered vendor adapters and their capabilities",
+)
 async def list_vendors(principal: ReadHierarchy) -> list[VendorOut]:
     out: list[VendorOut] = []
     for slug in sorted(REGISTRY):
@@ -217,7 +221,12 @@ async def _flush(db: AsyncSession) -> None:
         raise Conflict("name_taken", "That name is already in use") from None
 
 
-@router.post("/integrations", status_code=status.HTTP_201_CREATED, response_model=IntegrationOut)
+@router.post(
+    "/integrations",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IntegrationOut,
+    summary="Connect the tenant to a vendor cloud by credential reference",
+)
 async def create_integration(
     body: IntegrationCreate, principal: ManageIntegrations, db: TenantDb
 ) -> IntegrationOut:
@@ -238,7 +247,11 @@ async def create_integration(
     return _out(row)
 
 
-@router.get("/integrations", response_model=Page[IntegrationOut])
+@router.get(
+    "/integrations",
+    response_model=Page[IntegrationOut],
+    summary="List the tenant's vendor integrations",
+)
 async def list_integrations(
     principal: ReadHierarchy, db: TenantDb, params: PageQuery
 ) -> Page[IntegrationOut]:
@@ -249,14 +262,22 @@ async def list_integrations(
     return Page[IntegrationOut](items=[_out(r) for r in rows], next_cursor=next_cursor)
 
 
-@router.get("/integrations/{integration_id}", response_model=IntegrationOut)
+@router.get(
+    "/integrations/{integration_id}",
+    response_model=IntegrationOut,
+    summary="Read one vendor integration",
+)
 async def get_integration(
     integration_id: UUID, principal: ReadHierarchy, db: TenantDb
 ) -> IntegrationOut:
     return _out(await load_integration(db, integration_id))
 
 
-@router.patch("/integrations/{integration_id}", response_model=IntegrationOut)
+@router.patch(
+    "/integrations/{integration_id}",
+    response_model=IntegrationOut,
+    summary="Change an integration; also resets an auth_failed one to ok",
+)
 async def update_integration(
     integration_id: UUID, body: IntegrationUpdate, principal: ManageIntegrations, db: TenantDb
 ) -> IntegrationOut:
@@ -276,7 +297,11 @@ async def update_integration(
     return _out(row)
 
 
-@router.delete("/integrations/{integration_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/integrations/{integration_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a vendor integration",
+)
 async def delete_integration(
     integration_id: UUID, principal: ManageIntegrations, db: TenantDb
 ) -> Response:

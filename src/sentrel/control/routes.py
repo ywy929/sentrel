@@ -34,7 +34,11 @@ class WriteLockEventOut(CamelModel):
     created_at: datetime
 
 
-@router.put("/{site_id}/write-lock", response_model=SiteOut)
+@router.put(
+    "/{site_id}/write-lock",
+    response_model=SiteOut,
+    summary="Lock or unlock a site for commands (audited)",
+)
 async def put_write_lock(
     site_id: UUID, body: WriteLockSet, principal: Arm, db: TenantDb
 ) -> SiteOut:
@@ -43,7 +47,11 @@ async def put_write_lock(
     return _out(site)
 
 
-@router.get("/{site_id}/write-lock-events", response_model=Page[WriteLockEventOut])
+@router.get(
+    "/{site_id}/write-lock-events",
+    response_model=Page[WriteLockEventOut],
+    summary="List a site's write-lock changes, newest first",
+)
 async def list_write_lock_events(
     site_id: UUID, principal: ReadHierarchy, db: TenantDb, params: PageQuery
 ) -> Page[WriteLockEventOut]:
