@@ -30,6 +30,7 @@ from sentrel.alarms.models import (
     SEVERITIES,
     UNCLEARED_STATUSES,
     Alarm,
+    ClearReason,
     Kind,
     Severity,
     Status,
@@ -77,7 +78,7 @@ class AlarmOut(CamelModel):
     acknowledged_by: UUID | None
     shelved_by: UUID | None
     cleared_by: UUID | None
-    clear_reason: str | None
+    clear_reason: ClearReason | None
     notes: str | None
     open_for_seconds: int
     server_time: datetime

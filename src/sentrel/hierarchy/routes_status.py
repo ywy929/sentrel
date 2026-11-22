@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
 from sentrel.alarms import reads
-from sentrel.alarms.models import UNCLEARED_STATUSES
+from sentrel.alarms.models import UNCLEARED_STATUSES, Severity
 from sentrel.catalogue.models import DeviceType
 from sentrel.clock import server_now
 from sentrel.devices.liveness import device_liveness
@@ -53,7 +53,7 @@ class DeviceStatus(CamelModel):
 class AlarmStatus(CamelModel):
     id: UUID
     rule_key: str
-    severity: str
+    severity: Severity
     state: Literal["open", "shelved", "cleared"]
     raised_at: datetime
     open_for_seconds: int

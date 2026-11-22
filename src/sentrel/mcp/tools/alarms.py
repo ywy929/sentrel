@@ -10,7 +10,7 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms import reads
-from sentrel.alarms.models import OPEN_STATUSES, UNCLEARED_STATUSES, Severity, Status
+from sentrel.alarms.models import OPEN_STATUSES, UNCLEARED_STATUSES, Kind, Severity, Status
 from sentrel.clock import server_now
 from sentrel.identity.principal import Principal
 from sentrel.mcp import cursors
@@ -49,9 +49,9 @@ class Target(CamelModel):
 
 class AlarmItem(CamelModel):
     id: UUID
-    kind: str
+    kind: Kind
     rule_key: str
-    severity: str
+    severity: Severity
     state: Literal["open", "shelved", "cleared"]
     raised_at: datetime
     acknowledged_at: datetime | None

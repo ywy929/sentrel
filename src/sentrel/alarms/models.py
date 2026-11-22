@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sentrel.db.base import Base, IdMixin, TimestampMixin
+from sentrel.db.base import Base, IdMixin, TimestampMixin, sql_in
 
 # The alarm vocabulary. Every route, tool and check constraint takes its values from here.
 Kind = Literal["threshold", "silence", "gateway_silence", "feed_failure"]
@@ -46,17 +46,13 @@ DEVICE_OPEN: Final = "status <> 'cleared' AND device_id IS NOT NULL"
 GATEWAY_OPEN: Final = "status <> 'cleared' AND gateway_id IS NOT NULL"
 
 
-def _in(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{v}'" for v in values)
-
-
 class Alarm(IdMixin, TimestampMixin, Base):
     __tablename__ = "alarms"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "device_id"], ["devices.tenant_id", "devices.id"]),
         ForeignKeyConstraint(["tenant_id", "gateway_id"], ["gateways.tenant_id", "gateways.id"]),
         CheckConstraint("num_nonnulls(device_id, gateway_id) = 1", name="one_target"),
-        CheckConstraint(f"kind IN ({_in(KINDS)})", name="kind"),
+        CheckConstraint(f"kind IN ({sql_in(KINDS)})", name="kind"),
         CheckConstraint(
             "(kind = 'threshold' AND rule_key LIKE 'threshold:_%') "
             "OR (kind <> 'threshold' AND rule_key = kind)",
@@ -66,9 +62,9 @@ class Alarm(IdMixin, TimestampMixin, Base):
             "kind NOT IN ('gateway_silence', 'feed_failure') OR gateway_id IS NOT NULL",
             name="gateway_kinds_have_gateway",
         ),
-        CheckConstraint(f"severity IN ({_in(SEVERITIES)})", name="severity"),
-        CheckConstraint(f"status IN ({_in(STATUSES)})", name="status"),
-        CheckConstraint(f"clear_reason IN ({_in(CLEAR_REASONS)})", name="clear_reason"),
+        CheckConstraint(f"severity IN ({sql_in(SEVERITIES)})", name="severity"),
+        CheckConstraint(f"status IN ({sql_in(STATUSES)})", name="status"),
+        CheckConstraint(f"clear_reason IN ({sql_in(CLEAR_REASONS)})", name="clear_reason"),
         # Cleared exactly when the clear time and reason are set; cleared_by stays optional
         # (evaluation, the sweep and cascades clear without a person).
         CheckConstraint(
@@ -114,7 +110,7 @@ class Alarm(IdMixin, TimestampMixin, Base):
     shelved_by: Mapped[UUID | None] = mapped_column(default=None)
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     cleared_by: Mapped[UUID | None] = mapped_column(default=None)
-    clear_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    clear_reason: Mapped[ClearReason | None] = mapped_column(Text, default=None)
     notes: Mapped[str | None] = mapped_column(Text, default=None)
 
 

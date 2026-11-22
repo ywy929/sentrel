@@ -19,17 +19,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
+from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin, sql_in
 from sentrel.devices.models import Transport
 
 # A command's vocabulary. It goes out over its gateway's transport, so it shares that one.
 CommandStatus = Literal["pending", "dispatched", "rejected"]
 COMMAND_STATUSES: Final[tuple[CommandStatus, ...]] = get_args(CommandStatus)
 COMMAND_TRANSPORTS: Final[tuple[Transport, ...]] = get_args(Transport)
-
-
-def _in(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{v}'" for v in values)
 
 
 class SiteWriteLockEvent(Base):
@@ -67,8 +63,8 @@ class Command(Base):
         ForeignKeyConstraint(
             ["tenant_id", "schedule_id"], ["zone_schedules.tenant_id", "zone_schedules.id"]
         ),
-        CheckConstraint(f"status IN ({_in(COMMAND_STATUSES)})", name="status"),
-        CheckConstraint(f"transport IN ({_in(COMMAND_TRANSPORTS)})", name="transport"),
+        CheckConstraint(f"status IN ({sql_in(COMMAND_STATUSES)})", name="status"),
+        CheckConstraint(f"transport IN ({sql_in(COMMAND_TRANSPORTS)})", name="transport"),
         CheckConstraint(
             "num_nonnulls(issued_by_user_id, issued_by_principal_id, schedule_id) = 1",
             name="issued_by_exactly_one",

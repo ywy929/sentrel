@@ -14,7 +14,7 @@ from uuid import UUID
 from sqlalchemy import Select, func, join, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel.alarms.models import OPEN_STATUSES, Alarm
+from sentrel.alarms.models import Alarm, Status
 from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
 
@@ -53,9 +53,13 @@ def open_for_seconds(alarm: Alarm, now: datetime) -> int:
     return max(0, int((end - alarm.raised_at).total_seconds()))
 
 
-def display_state(status: str) -> Literal["open", "shelved", "cleared"]:
+def display_state(status: Status) -> Literal["open", "shelved", "cleared"]:
     """The word callers see for a stored status: active and acknowledged are both open."""
-    return "open" if status in OPEN_STATUSES else status  # type: ignore[return-value]
+    match status:
+        case "active" | "acknowledged":
+            return "open"
+        case "shelved" | "cleared":
+            return status
 
 
 @dataclass(frozen=True)

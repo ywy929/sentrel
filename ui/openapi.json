@@ -30,6 +30,13 @@
           "clearReason": {
             "anyOf": [
               {
+                "enum": [
+                  "recovered",
+                  "manual",
+                  "rule_removed",
+                  "not_in_service",
+                  "target_deleted"
+                ],
                 "type": "string"
               },
               {
@@ -282,6 +289,12 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "critical",
+              "major",
+              "minor",
+              "warning"
+            ],
             "title": "Severity",
             "type": "string"
           },

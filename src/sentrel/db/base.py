@@ -18,6 +18,11 @@ NAMING_CONVENTION = {
 }
 
 
+def sql_in(values: tuple[str, ...]) -> str:
+    """A vocabulary as the value list of a check constraint's ``IN (...)``."""
+    return ", ".join(f"'{v}'" for v in values)
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
     # updated_at is maintained by a trigger; fetch it with the UPDATE so reading it afterwards

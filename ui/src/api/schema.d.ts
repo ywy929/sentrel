@@ -971,7 +971,7 @@ export interface components {
             /** Acknowledgedby */
             acknowledgedBy: string | null;
             /** Clearreason */
-            clearReason: string | null;
+            clearReason: ("recovered" | "manual" | "rule_removed" | "not_in_service" | "target_deleted") | null;
             /** Clearedat */
             clearedAt: string | null;
             /** Clearedby */
@@ -1066,8 +1066,11 @@ export interface components {
             raisedAt: string;
             /** Rulekey */
             ruleKey: string;
-            /** Severity */
-            severity: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "critical" | "major" | "minor" | "warning";
             /**
              * State
              * @enum {string}

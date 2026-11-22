@@ -8,7 +8,7 @@ import httpx
 from mcp.types import CallToolResult
 from starlette.types import ASGIApp
 
-from sentrel.alarms.models import Alarm
+from sentrel.alarms.models import KINDS, SEVERITIES, Alarm
 from sentrel.db.session import system_session
 from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
@@ -292,3 +292,13 @@ async def test_list_alarms_target_zone_and_text_names_room(door: ASGIApp) -> Non
     assert next(a for a in items if a["target"]["gatewayId"])["target"]["zone"] is None
     line = next(ln for ln in text_of(result).splitlines() if str(device_item["id"]) in ln)
     assert "Freezer 1" in line
+
+
+async def test_alarm_item_vocabulary_is_enums_in_the_output_schema(door: ASGIApp) -> None:
+    w = await _world()
+    async with mcp_session(door, w.key) as session:
+        [tool] = [t for t in (await session.list_tools()).tools if t.name == "list_alarms"]
+    assert tool.outputSchema is not None
+    item = tool.outputSchema["$defs"]["AlarmItem"]["properties"]
+    assert item["kind"].get("enum") == list(KINDS)
+    assert item["severity"].get("enum") == list(SEVERITIES)
