@@ -42,9 +42,10 @@ function events(steps: Step[], init?: RequestInit, hold = false): Response {
 }
 
 const DONE = { type: "done", inputTokens: 1, outputTokens: 1, toolCalls: 2 };
-const overview = { type: "tool_start", id: "t1", name: "site_overview", arguments: { siteId: "s1" } };
+const STATUS_PATH = `GET /api/v1/sites/${F.SITE_ID}/status`;
+const overview = { type: "tool_start", id: "t1", name: "site_overview", arguments: { siteId: F.SITE_ID } };
 const overviewEnd = { type: "tool_end", id: "t1", ms: 184, isError: false, text: F.TOOL_RESULT_OVERVIEW };
-const alarms = { type: "tool_start", id: "t2", name: "list_alarms", arguments: { siteId: "s1", state: "open", limit: 50 } };
+const alarms = { type: "tool_start", id: "t2", name: "list_alarms", arguments: { siteId: F.SITE_ID, state: "open" } };
 const alarmsEnd = { type: "tool_end", id: "t2", ms: 97, isError: false, text: F.TOOL_RESULT_ALARMS };
 const words = (text: string) => text.match(/\S+\s*/g)!.map((delta) => ({ type: "text", delta }));
 const serverError = (kind: string, message = "m", retryAfter: number | null = null) => ({
@@ -70,7 +71,7 @@ const ERRORS: Record<ErrorKind, Route> = {
     return json(envelope("unauthenticated", "m"), 401);
   },
   unreadable: (init) => events(["data: {not json\n\n"], init),
-  cut_off: (init) => events([overview, ...words("The Chiller 2 air probe last")], init),
+  cut_off: (init) => events([overview, overviewEnd, ...words("The Kestrel Yard gateway has been")], init),
 };
 
 type State = {
@@ -83,7 +84,7 @@ const sites = (list = F.SITES.slice(0, 1)) => () => json({ items: list, nextCurs
 const status = (body: unknown) => () => json(body);
 const workspace = (statusRoute: Route = status(F.STATUS.populated), ask?: Route): Record<string, Route> => ({
   "GET /api/v1/sites": sites(),
-  "GET /api/v1/sites/s1/status": statusRoute,
+  [STATUS_PATH]: statusRoute,
   ...(ask ? { "POST /api/v1/assistant/ask": ask } : {}),
 });
 
@@ -158,6 +159,8 @@ const STATES: Record<string, State> = {
       await askQuestion();
       await settled();
       (await find<HTMLElement>(".tool summary")).click();
+      // a draft in the composer, so the Ask button shows enabled
+      fill(await find<HTMLTextAreaElement>('textarea[aria-label="Question"]'), "Show Freezer 3 over the last day");
     },
   },
   "chat-stopped": {
@@ -173,11 +176,13 @@ const STATES: Record<string, State> = {
     routes: workspace(status(F.STATUS.long), (init) =>
       events(
         [
-          { type: "tool_start", id: "t1", name: "reading_history", arguments: { deviceId: "l1", channel: "air.temperature", hours: 24, note: "<b>not markup</b>" } },
-          { type: "tool_end", id: "t1", ms: 1532, isError: false, text: F.LONG_TOOL_RESULT },
-          { type: "tool_start", id: "t2", name: "get_device", arguments: { deviceId: "missing" } },
-          { type: "tool_end", id: "t2", ms: 41, isError: true, text: "Device not found." },
-          ...words("The probe held between −18.0 and −18.9 °C. <script>alert(1)</script> مرحبا بالعالم " + "x".repeat(120)),
+          { type: "tool_start", id: "t1", name: "reading_history", arguments: F.HISTORY_ARGUMENTS },
+          { type: "tool_end", id: "t1", ms: 1532, isError: false, text: F.HISTORY_RESULT },
+          { type: "tool_start", id: "t2", name: "find_devices", arguments: { siteId: F.SITES[1].id } },
+          { type: "tool_end", id: "t2", ms: 212, isError: false, text: F.LONG_TOOL_RESULT },
+          { type: "tool_start", id: "t3", name: "get_device", arguments: { deviceId: "00000000-0000-4000-8000-000000000000" } },
+          { type: "tool_end", id: "t3", ms: 41, isError: true, text: F.NOT_FOUND },
+          ...words("The room sensor held between −21.4 and 9.4 °C. <script>alert(1)</script> مرحبا بالعالم " + "x".repeat(120)),
           DONE,
         ],
         init,
@@ -186,7 +191,7 @@ const STATES: Record<string, State> = {
     drive: async () => {
       await askQuestion("A".repeat(60) + " " + "<i>question with markup</i> and a long tail ".repeat(4));
       await settled();
-      (await find<HTMLElement>(".tool summary")).click();
+      (await find<HTMLElement>(".tool:nth-child(2) summary")).click();
     },
   },
   ...Object.fromEntries(

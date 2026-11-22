@@ -1,4 +1,6 @@
+/// <reference types="vite/client" />
 import { render, screen } from "@testing-library/react";
+import css from "./styles.css?raw";
 import { ToolTrace } from "./ToolTrace";
 
 test("tool_trace_shows_name_args_ms_and_text", () => {
@@ -27,4 +29,22 @@ test("tool_trace_unfinished_states", () => {
   expect(screen.getByText(/running…/)).toBeInTheDocument();
   rerender(<ToolTrace call={{ ...call, abandoned: true }} />);
   expect(screen.getByText(/did not finish/)).toBeInTheDocument();
+});
+
+test("a_long_tool_result_stays_text_inside_its_scrolling_block", () => {
+  const long = Array.from({ length: 30 }, (_, i) => `- Freezer ${i} room sensor <b>x</b> id ${"f".repeat(40)}`).join("\n");
+  expect(long.length).toBeGreaterThan(2000);
+  const { container } = render(
+    <ToolTrace call={{ id: "1", name: "find_devices", arguments: {}, finished: true, ms: 9, isError: false, text: long }} />,
+  );
+  const pre = Array.from(container.querySelectorAll("pre")).find((p) => p.textContent === long)!;
+  expect(pre).toBeDefined();
+  expect(pre.closest("details")).toHaveClass("tool");
+  expect(container.querySelector("b")).toBeNull();
+  // the block wraps and scrolls inside the trace rather than widening the chat
+  const rule = css.match(/\.tool pre \{[^}]*\}/)?.[0] ?? "";
+  expect(rule).toContain("max-height");
+  expect(rule).toContain("overflow: auto");
+  expect(rule).toContain("white-space: pre-wrap");
+  expect(rule).toContain("overflow-wrap: anywhere");
 });

@@ -83,7 +83,7 @@ export function Chat() {
                   ))}
                 </div>
               )}
-              <div className="answer" aria-live="polite">
+              <div className="answer" aria-live="polite" aria-busy={turn.status === "streaming"}>
                 {turn.answer && <Answer text={turn.answer} />}
               </div>
               {turn.status === "streaming" && !turn.answer && turn.tools.length === 0 && (

@@ -1,7 +1,9 @@
+/// <reference types="vite/client" />
 import { render, screen, within } from "@testing-library/react";
 import { act } from "react";
 import { vi } from "vitest";
 import { StatusTable } from "./StatusTable";
+import css from "./styles.css?raw";
 import { deferred, jsonResponse, mockFetch } from "./testing";
 
 const status = {
@@ -195,4 +197,28 @@ test("long_name_does_not_render_markup", async () => {
   const cell = await screen.findByText(long.trim());
   expect(cell.tagName).toBe("TD");
   expect(container.querySelector("b")).toBeNull();
+});
+
+test("columns_put_state_before_detail", async () => {
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: status } });
+  render(<StatusTable siteId="s1" />);
+  const headers = (name: string) =>
+    within(screen.getByRole("table", { name })).getAllByRole("columnheader").map((th) => th.textContent);
+  await screen.findByRole("table", { name: "Devices" });
+  expect(headers("Devices")).toEqual(["Name", "Liveness", "Since last report", "Zone", "In service"]);
+  expect(headers("Alarms")).toEqual(["Severity", "Room", "Open for", "State", "Device", "Rule"]);
+});
+
+test("right_to_left_names_stay_text_in_a_wrapping_cell", async () => {
+  const rtl = "مجس غرفة التبريد ٢";
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: statusFor("s", rtl) } });
+  render(<StatusTable siteId="s1" />);
+  const cell = await screen.findByText(rtl);
+  expect(cell.tagName).toBe("TD");
+  expect(cell).toHaveClass("name");
+  expect(cell.children).toHaveLength(0);
+  // the class is what keeps it inside its cell: wrapping anywhere, direction from its own text
+  const rule = css.match(/td\.name,\n\.question,\n\.answer \{[^}]*\}/)?.[0] ?? "";
+  expect(rule).toContain("unicode-bidi: plaintext");
+  expect(css).toMatch(/td\.name \{[^}]*overflow-wrap: anywhere/);
 });

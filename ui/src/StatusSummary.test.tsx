@@ -40,6 +40,9 @@ const status: SiteStatus = {
     ...[1, 2, 3].map((i) => device(i, "reporting")),
     ...[4, 5].map((i) => device(i, "silent")),
     device(6, "unknown"),
+    // out of service: liveness reports it as unknown, but it is not counted as unknown
+    { ...device(7, "unknown"), inService: false, livenessReason: "out_of_service" },
+    { ...device(8, "reporting"), inService: false },
   ],
   alarms: [
     ...[1, 2, 3, 4].map((i) => alarm(i, "open")),
@@ -55,6 +58,7 @@ test("status_summary_counts_by_liveness_and_alarm_state", () => {
   expect(valueOf("Reporting")).toBe("3");
   expect(valueOf("Silent")).toBe("2");
   expect(valueOf("Unknown")).toBe("1");
+  expect(valueOf("Out of service")).toBe("2");
   expect(valueOf("Open alarms")).toBe("4");
   expect(valueOf("Shelved")).toBe("5");
 });

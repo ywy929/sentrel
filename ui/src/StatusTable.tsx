@@ -76,6 +76,7 @@ export function StatusTable({ siteId }: { siteId: string }) {
         !error && <p className="placeholder">Loading the site's devices and alarms…</p>
       ) : (
         <>
+          {status.truncated && <p className="banner banner-warn">The list is truncated; some rows are not shown.</p>}
           <StatusSummary status={status} />
           <div className="panel">
             <h2 className="panel-title">Devices</h2>
@@ -84,11 +85,11 @@ export function StatusTable({ siteId }: { siteId: string }) {
                 <thead>
                   <tr>
                     <th scope="col">Name</th>
-                    <th scope="col">Zone</th>
                     <th scope="col">Liveness</th>
                     <th scope="col" className="num">
-                      Last report
+                      Since last report
                     </th>
+                    <th scope="col">Zone</th>
                     <th scope="col">In service</th>
                   </tr>
                 </thead>
@@ -103,13 +104,13 @@ export function StatusTable({ siteId }: { siteId: string }) {
                   {status.devices.map((d) => (
                     <tr key={d.id}>
                       <td className="name">{d.name}</td>
-                      <td className="name">{d.zone?.name ?? "—"}</td>
                       <td title={d.livenessReason ?? undefined}>
                         <span className={`badge badge-${d.liveness}`}>{d.liveness}</span>
                       </td>
                       <td className="num">
                         {d.secondsSinceLastReport === null ? "never" : formatDuration(d.secondsSinceLastReport)}
                       </td>
+                      <td className="name">{d.zone?.name ?? "—"}</td>
                       <td className={d.inService ? undefined : "muted"}>{d.inService ? "yes" : "no"}</td>
                     </tr>
                   ))}
@@ -125,12 +126,12 @@ export function StatusTable({ siteId }: { siteId: string }) {
                   <tr>
                     <th scope="col">Severity</th>
                     <th scope="col">Room</th>
-                    <th scope="col">Device</th>
-                    <th scope="col">Rule</th>
-                    <th scope="col">State</th>
                     <th scope="col" className="num">
                       Open for
                     </th>
+                    <th scope="col">State</th>
+                    <th scope="col">Device</th>
+                    <th scope="col">Rule</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -147,17 +148,16 @@ export function StatusTable({ siteId }: { siteId: string }) {
                         <span className={`badge badge-${a.severity}`}>{a.severity}</span>
                       </td>
                       <td className="name">{a.zone?.name ?? "—"}</td>
+                      <td className="num">{formatDuration(a.openForSeconds)}</td>
+                      <td className={a.state === "open" ? undefined : "muted"}>{a.state}</td>
                       <td className="name">{a.device?.name ?? "—"}</td>
                       <td className="mono">{a.ruleKey}</td>
-                      <td className={a.state === "open" ? undefined : "muted"}>{a.state}</td>
-                      <td className="num">{formatDuration(a.openForSeconds)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           </div>
-          {status.truncated && <p className="banner banner-warn">The list is truncated; some rows are not shown.</p>}
         </>
       )}
     </section>

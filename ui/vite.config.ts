@@ -9,5 +9,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["src/test-setup.ts"],
+    // the layout tests read the stylesheet as text
+    css: { include: [/styles\.css/] },
   },
 });

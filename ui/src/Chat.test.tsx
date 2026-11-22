@@ -225,3 +225,19 @@ test("chat_enter_while_streaming_does_not_send", async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(box.value).toBe("more\n");
 });
+
+test("the_answer_region_is_busy_while_streaming", async () => {
+  const user = userEvent.setup();
+  const s = controlledStream();
+  streams(s);
+  const { container } = render(<Chat />);
+  await send(user, "q");
+  s.push(sse({ type: "text", delta: "part" }));
+  await screen.findByText("part");
+  const region = container.querySelector(".answer")!;
+  expect(region).toHaveAttribute("aria-live", "polite");
+  expect(region).toHaveAttribute("aria-busy", "true");
+  s.push(sse({ type: "text", delta: " done" }) + sse(DONE));
+  await waitFor(() => expect(region).toHaveAttribute("aria-busy", "false"));
+  expect(region).toHaveTextContent("part done");
+});

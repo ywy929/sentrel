@@ -69,7 +69,7 @@ export function SitePicker({ value, onChange }: { value: string | null; onChange
       </p>
     );
   if (sites === null) return <span className="site-picker muted">Loading sites…</span>;
-  if (sites.length === 0) return <span className="site-picker muted">No sites</span>;
+  if (sites.length === 0) return <span className="site-picker muted">No sites on this account</span>;
   return (
     <label className="site-picker">
       <span className="site-picker-label">Site</span>

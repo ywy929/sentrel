@@ -27,12 +27,12 @@ export function App() {
         Skip to main content
       </a>
       <header className="topbar">
-        <span className="brand">
+        <h1 className="brand">
           <Mark />
           sentrel
-        </span>
+        </h1>
         <SitePicker value={siteId} onChange={setSiteId} />
-        <nav className="topbar-actions" aria-label="Account">
+        <nav className="topbar-actions" aria-label="API reference and sign out">
           <a href="/api/v1/docs">API reference</a>
           <button type="button" className="button-quiet" onClick={signOut}>
             Sign out
@@ -47,7 +47,7 @@ export function App() {
             <Chat key={`chat-${siteId}`} />
           </div>
         ) : (
-          <p className="placeholder">Choose a site in the header to see its devices, alarms and assistant.</p>
+          <p className="placeholder">No site selected. Sites you can see are listed in the header.</p>
         )}
       </main>
     </>
