@@ -156,3 +156,43 @@ test("markup_in_names_renders_as_text", async () => {
   expect(await screen.findByText(hostile)).toBeInTheDocument();
   expect(container.querySelector("img")).toBeNull();
 });
+
+test("badges_carry_a_word", async () => {
+  const livenesses = ["reporting", "silent", "unknown"] as const;
+  const severities = ["critical", "major", "minor", "warning"] as const;
+  mockFetch({
+    "GET /api/v1/sites/s1/status": {
+      body: {
+        ...status,
+        devices: livenesses.map((liveness, i) => ({ ...status.devices[0], id: `d${i}`, liveness })),
+        alarms: severities.map((severity, i) => ({ ...status.alarms[0], id: `a${i}`, severity })),
+      },
+    },
+  });
+  render(<StatusTable siteId="s1" />);
+  const devices = await screen.findByRole("table", { name: "Devices" });
+  const alarms = screen.getByRole("table", { name: "Alarms" });
+  const liveBadges = Array.from(devices.querySelectorAll(".badge")).map((b) => b.textContent);
+  const sevBadges = Array.from(alarms.querySelectorAll(".badge")).map((b) => b.textContent);
+  expect(liveBadges).toEqual([...livenesses]);
+  expect(sevBadges).toEqual([...severities]);
+});
+
+test("tables_have_scoped_headers", async () => {
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: status } });
+  render(<StatusTable siteId="s1" />);
+  await screen.findByRole("table", { name: "Devices" });
+  const headers = screen.getAllByRole("columnheader");
+  expect(headers.length).toBe(11);
+  for (const th of headers) expect(th).toHaveAttribute("scope", "col");
+});
+
+test("long_name_does_not_render_markup", async () => {
+  const long = "<b>Freezer</b> ".repeat(15) + "x".repeat(20);
+  expect(long.length).toBeGreaterThanOrEqual(200);
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: statusFor("s", long) } });
+  const { container } = render(<StatusTable siteId="s1" />);
+  const cell = await screen.findByText(long.trim());
+  expect(cell.tagName).toBe("TD");
+  expect(container.querySelector("b")).toBeNull();
+});

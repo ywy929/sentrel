@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api/client";
 import type { components } from "./api/schema";
+import { StatusSummary } from "./StatusSummary";
 
 type SiteStatus = components["schemas"]["SiteStatus"];
 
@@ -65,61 +66,98 @@ export function StatusTable({ siteId }: { siteId: string }) {
   }, [siteId]);
 
   return (
-    <section>
-      {error && <p role="alert">{error}</p>}
+    <section className="status" aria-label="Site status">
+      {error && (
+        <p role="alert" className="banner banner-bad">
+          {error}
+        </p>
+      )}
       {status === null ? (
-        !error && <p>Loading…</p>
+        !error && <p className="placeholder">Loading the site's devices and alarms…</p>
       ) : (
         <>
-          <h2>Devices</h2>
-          <table aria-label="Devices">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Zone</th>
-                <th>Liveness</th>
-                <th>Since report</th>
-                <th>In service</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.devices.map((d) => (
-                <tr key={d.id}>
-                  <td>{d.name}</td>
-                  <td>{d.zone?.name ?? "—"}</td>
-                  <td title={d.livenessReason ?? undefined}>{d.liveness}</td>
-                  <td>{d.secondsSinceLastReport === null ? "never" : `${d.secondsSinceLastReport}s`}</td>
-                  <td>{d.inService ? "yes" : "no"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h2>Alarms</h2>
-          <table aria-label="Alarms">
-            <thead>
-              <tr>
-                <th>Severity</th>
-                <th>Room</th>
-                <th>Device</th>
-                <th>Rule</th>
-                <th>State</th>
-                <th>Open for</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.alarms.map((a) => (
-                <tr key={a.id}>
-                  <td>{a.severity}</td>
-                  <td>{a.zone?.name ?? "—"}</td>
-                  <td>{a.device?.name ?? "—"}</td>
-                  <td>{a.ruleKey}</td>
-                  <td>{a.state}</td>
-                  <td>{formatDuration(a.openForSeconds)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {status.truncated && <p>The list is truncated; some rows are not shown.</p>}
+          <StatusSummary status={status} />
+          <div className="panel">
+            <h2 className="panel-title">Devices</h2>
+            <div className="table-wrap">
+              <table aria-label="Devices">
+                <thead>
+                  <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Zone</th>
+                    <th scope="col">Liveness</th>
+                    <th scope="col" className="num">
+                      Last report
+                    </th>
+                    <th scope="col">In service</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {status.devices.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="empty">
+                        No devices are registered at this site yet.
+                      </td>
+                    </tr>
+                  )}
+                  {status.devices.map((d) => (
+                    <tr key={d.id}>
+                      <td className="name">{d.name}</td>
+                      <td className="name">{d.zone?.name ?? "—"}</td>
+                      <td title={d.livenessReason ?? undefined}>
+                        <span className={`badge badge-${d.liveness}`}>{d.liveness}</span>
+                      </td>
+                      <td className="num">
+                        {d.secondsSinceLastReport === null ? "never" : formatDuration(d.secondsSinceLastReport)}
+                      </td>
+                      <td className={d.inService ? undefined : "muted"}>{d.inService ? "yes" : "no"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="panel">
+            <h2 className="panel-title">Alarms</h2>
+            <div className="table-wrap">
+              <table aria-label="Alarms">
+                <thead>
+                  <tr>
+                    <th scope="col">Severity</th>
+                    <th scope="col">Room</th>
+                    <th scope="col">Device</th>
+                    <th scope="col">Rule</th>
+                    <th scope="col">State</th>
+                    <th scope="col" className="num">
+                      Open for
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {status.alarms.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="empty">
+                        No alarms at this site right now.
+                      </td>
+                    </tr>
+                  )}
+                  {status.alarms.map((a) => (
+                    <tr key={a.id}>
+                      <td>
+                        <span className={`badge badge-${a.severity}`}>{a.severity}</span>
+                      </td>
+                      <td className="name">{a.zone?.name ?? "—"}</td>
+                      <td className="name">{a.device?.name ?? "—"}</td>
+                      <td className="mono">{a.ruleKey}</td>
+                      <td className={a.state === "open" ? undefined : "muted"}>{a.state}</td>
+                      <td className="num">{formatDuration(a.openForSeconds)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          {status.truncated && <p className="banner banner-warn">The list is truncated; some rows are not shown.</p>}
         </>
       )}
     </section>

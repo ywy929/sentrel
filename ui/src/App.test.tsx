@@ -71,3 +71,12 @@ test("a_late_401_from_an_older_token_does_not_sign_out_a_newer_session", async (
   await pending;
   expect(getToken()).toBe("new");
 });
+
+test("skip_link_present", async () => {
+  sessionStorage.setItem("sentrel.token", "tok");
+  mockFetch({ "GET /api/v1/sites": { body: { items: [], nextCursor: null } } });
+  render(<App />);
+  const skip = await screen.findByRole("link", { name: "Skip to main content" });
+  expect(skip).toHaveAttribute("href", "#main");
+  expect(document.getElementById("main")?.tagName).toBe("MAIN");
+});

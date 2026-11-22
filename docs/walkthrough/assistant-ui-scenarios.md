@@ -168,12 +168,12 @@ The API serves `ui/dist` at `/app` when the directory holds an `index.html` at s
 `SENTREL_UI_DIST_DIR` is relative to the API's working directory, so start it from the
 repository root or give an absolute path. Nothing is served at `/`.
 
-Sign in (the UI asks for a tenant when the account has several), pick a site, and the table
-shows its devices with their liveness and its open and shelved alarms with their room and how
-long they have been open, from `GET /sites/{id}/status`, the same reads the MCP tools use, so the
-table and the assistant agree. It refreshes every 15 s, and not while the tab is hidden. The
+Sign in (the UI asks for a tenant when the account has several), pick a site, and a summary
+strip and two tables show its devices with their liveness and its open and shelved alarms with
+their room and how long they have been open, from `GET /sites/{id}/status`, the same reads the
+MCP tools use, so the tables and the assistant agree. It refreshes every 15 s, and not while the tab is hidden. The
 chat shows each answer as Markdown (raw HTML dropped, images never loaded) with the tool calls
-beside it: name, arguments, result text and duration, folded by default. A busy model reads
+listed above it: name, arguments, result text and duration, folded by default. A busy model reads
 "try again in N s"; the user's own hourly limit reads "try again in about N minutes"; a lost MCP
 session and other failures show the server's own sentence; a user without the read scopes, or
 without a tenant, is told so. The newest question has a retry. A link opens the API reference

@@ -64,45 +64,72 @@ export function Chat() {
 
   return (
     <section className="chat" aria-label="Assistant">
+      <header className="chat-head">
+        <h2>Assistant</h2>
+        <p>Answers from this site's data, showing each tool call it makes.</p>
+      </header>
       <div className="thread">
+        {turns.length === 0 && (
+          <p className="placeholder">Ask about this site's devices, alarms or readings.</p>
+        )}
         {turns.map((turn, i) => (
-          <article key={turn.id}>
+          <article key={turn.id} className="turn">
             <p className="question">{turn.question}</p>
-            {turn.tools.map((call) => (
-              <ToolTrace key={call.id} call={call} />
-            ))}
-            {turn.answer && <Answer text={turn.answer} />}
-            {turn.status === "stopped" && <p className="note">Stopped.</p>}
-            {turn.status === "error" && turn.error && (
-              <p role="alert">
-                {errorCopy(turn.error.kind, turn.error.retryAfter, turn.error.message)}{" "}
-                {i === turns.length - 1 && (
-                  <button type="button" onClick={() => retry(turn)}>
-                    Retry
-                  </button>
-                )}
-              </p>
-            )}
+            <div className="reply">
+              {turn.tools.length > 0 && (
+                <div className="tools">
+                  {turn.tools.map((call) => (
+                    <ToolTrace key={call.id} call={call} />
+                  ))}
+                </div>
+              )}
+              <div className="answer" aria-live="polite">
+                {turn.answer && <Answer text={turn.answer} />}
+              </div>
+              {turn.status === "streaming" && !turn.answer && turn.tools.length === 0 && (
+                <p className="note">Thinking…</p>
+              )}
+              {turn.status === "stopped" && <p className="note">Stopped.</p>}
+              {turn.status === "error" && turn.error && (
+                <p role="alert" className="chat-error" data-kind={turn.error.kind}>
+                  {errorCopy(turn.error.kind, turn.error.retryAfter, turn.error.message)}{" "}
+                  {i === turns.length - 1 && (
+                    <button type="button" className="button-quiet" onClick={() => retry(turn)}>
+                      Retry
+                    </button>
+                  )}
+                </p>
+              )}
+            </div>
           </article>
         ))}
       </div>
       <form className="composer" onSubmit={submit}>
         <textarea
           aria-label="Question"
+          aria-describedby="composer-hint"
+          placeholder="Ask the assistant…"
+          rows={2}
           value={draft}
           maxLength={4000}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        {streaming ? (
-          <button type="button" onClick={stop}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" disabled={!draft.trim()}>
-            Ask
-          </button>
-        )}
+        <div className="composer-row">
+          <span id="composer-hint" className="hint">
+            Enter to send, Shift+Enter for a new line
+          </span>
+          {streaming ? (
+            <button type="button" className="button-stop" onClick={stop}>
+              <span className="stop-glyph" aria-hidden="true" />
+              Stop
+            </button>
+          ) : (
+            <button type="submit" className="button-primary" disabled={!draft.trim()}>
+              Ask
+            </button>
+          )}
+        </div>
       </form>
     </section>
   );

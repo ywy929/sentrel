@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getToken, onSignedOut, signOut } from "./api/auth";
 import { Chat } from "./Chat";
+import { Mark } from "./Mark";
 import { SignIn } from "./SignIn";
 import { SitePicker } from "./SitePicker";
 import { StatusTable } from "./StatusTable";
@@ -22,21 +23,31 @@ export function App() {
 
   return (
     <>
-      <header>
-        <strong>sentrel</strong>{" "}
-        <SitePicker value={siteId} onChange={setSiteId} />{" "}
-        <a href="/api/v1/docs">API reference</a>{" "}
-        <button type="button" onClick={signOut}>
-          Sign out
-        </button>
+      <a className="skip-link" href="#main">
+        Skip to main content
+      </a>
+      <header className="topbar">
+        <span className="brand">
+          <Mark />
+          sentrel
+        </span>
+        <SitePicker value={siteId} onChange={setSiteId} />
+        <nav className="topbar-actions" aria-label="Account">
+          <a href="/api/v1/docs">API reference</a>
+          <button type="button" className="button-quiet" onClick={signOut}>
+            Sign out
+          </button>
+        </nav>
       </header>
-      <main>
-        {siteId && (
+      <main id="main" tabIndex={-1}>
+        {siteId ? (
           <div className="workspace">
             {/* Keyed by site: switching sites remounts everything below, clearing the chat. */}
             <StatusTable key={siteId} siteId={siteId} />
             <Chat key={`chat-${siteId}`} />
           </div>
+        ) : (
+          <p className="placeholder">Choose a site in the header to see its devices, alarms and assistant.</p>
         )}
       </main>
     </>

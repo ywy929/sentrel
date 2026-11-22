@@ -6,5 +6,5 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  sessionStorage.clear();
+  if (typeof sessionStorage !== "undefined") sessionStorage.clear(); // absent in the node-environment build test
 });

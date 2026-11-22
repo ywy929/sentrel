@@ -6,6 +6,8 @@ sends commands, and answers questions about them through an MCP server and a cha
 Each tenant's data is kept apart by Postgres row-level security, and the whole stack starts with
 one command.
 
+![The /app console: a device and alarm summary, the devices and alarms tables, and the assistant answering with its tool calls listed above the answer](docs/screenshots/chat-tool-call.png)
+
 ```
   simulator: gateways, scenarios                    browser           MCP clients
       | MQTT 5: 1883 locally, wss:// via the tunnel    | /app            | /mcp
@@ -53,9 +55,10 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
 
 1. Open <http://localhost:8000/app> and sign in as `viewer@northwind-cold.example` with
    `demo-password`.
-2. Pick **Quayside Hub**. The table lists every device with its liveness (`reporting`,
-   `silent`, `unknown`) and the site's open alarms with their room and how long they have been
-   open. It refreshes every 15 s.
+2. Pick **Quayside Hub** in the header. A strip counts the devices by liveness and the open and
+   shelved alarms; below it, one table lists every device with its liveness (`reporting`,
+   `silent`, `unknown`) and the other the site's alarms with their room and how long they have
+   been open. It refreshes every 15 s.
 3. Wait for an incident. Every hour (UTC) the simulator warms Blast Freezer 1 from :00 and
    leaves its room sensor's door open from :05; both alarms show from about :06 to :20. Ridge
    Depot's gateway goes quiet from :00, and its `gateway_silence` alarm opens a few minutes in.
@@ -63,9 +66,10 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
    no trace of Northwind's.
 5. **API reference** in the header opens the interactive docs (`/api/v1/docs`).
 
-The chat beside the table answers from the MCP tools once the API has a Gemini key: set
-`SENTREL_GEMINI_API_KEY` in your shell or in `.env` before `up`, and compose passes it to the
-API. Without one the chat answers "The assistant is turned off." See the
+The assistant beside the tables (below them on a narrow screen) lists each tool call above its
+answer, and each opens to its raw arguments and result. It answers from the MCP tools once the
+API has a Gemini key: set `SENTREL_GEMINI_API_KEY` in your shell or in `.env` before `up`, and
+compose passes it to the API. Without one the chat answers "The assistant is turned off." See the
 [assistant walkthrough](docs/walkthrough/assistant-ui-scenarios.md) for the questions to ask.
 
 ## Tenancy and isolation

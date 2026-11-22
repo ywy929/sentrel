@@ -62,12 +62,17 @@ export function SitePicker({ value, onChange }: { value: string | null; onChange
     onChange(id);
   }
 
-  if (error) return <p role="alert">{error}</p>;
-  if (sites === null) return <span>Loading sites…</span>;
-  if (sites.length === 0) return <span>No sites</span>;
+  if (error)
+    return (
+      <p role="alert" className="site-picker site-picker-error">
+        {error}
+      </p>
+    );
+  if (sites === null) return <span className="site-picker muted">Loading sites…</span>;
+  if (sites.length === 0) return <span className="site-picker muted">No sites</span>;
   return (
-    <label>
-      Site
+    <label className="site-picker">
+      <span className="site-picker-label">Site</span>
       <select value={value ?? ""} onChange={(e) => choose(e.target.value)}>
         {value === null && <option value="">Choose a site</option>}
         {sites.map((site) => (
