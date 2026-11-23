@@ -24,12 +24,12 @@ export function StatusSummary({ status }: { status: SiteStatus }) {
   return (
     <section aria-label="Summary">
       <dl className="summary">
-      {items.map((item) => (
-        <div key={item.label} className={item.tone && item.value > 0 ? `stat stat-${item.tone}` : "stat"}>
-          <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
-        </div>
-      ))}
+        {items.map((item) => (
+          <div key={item.label} className={item.tone && item.value > 0 ? `stat stat-${item.tone}` : "stat"}>
+            <dt>{item.label}</dt>
+            <dd>{item.value}</dd>
+          </div>
+        ))}
       </dl>
     </section>
   );

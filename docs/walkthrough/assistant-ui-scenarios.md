@@ -173,11 +173,12 @@ strip and two tables show its devices with their liveness and its open and shelv
 their room and how long they have been open, from `GET /sites/{id}/status`, the same reads the
 MCP tools use, so the tables and the assistant agree. It refreshes every 15 s, and not while
 the tab is hidden. The chat shows each answer as Markdown (raw HTML dropped, images never
-loaded) with the tool calls listed above it: name, arguments, result text and duration, folded by default. A busy model reads
-"try again in N s"; the user's own hourly limit reads "try again in about N minutes"; a lost MCP
-session and other failures show the server's own sentence; a user without the read scopes, or
-without a tenant, is told so. The newest question has a retry. A link opens the API reference
-(`/api/v1/docs`). The token lives in the tab's session storage; a `401` returns to sign-in.
+loaded) with the tool calls listed above it: name, arguments, result text and duration, folded
+by default. A busy model reads "try again in N s"; the user's own hourly limit reads "try again
+in about N minutes"; a lost MCP session and other failures show the server's own sentence; a
+user without the read scopes, or without a tenant, is told so. The newest question has a retry.
+A link opens the API reference (`/api/v1/docs`). The token lives in the tab's session storage;
+a `401` returns to sign-in.
 
 ## Scenario mode
 
