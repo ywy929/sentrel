@@ -116,7 +116,8 @@ const alarm = (
 ): AlarmFixture => ({
   id,
   kind,
-  ruleKey,
+  // a threshold alarm's stored key carries the kind as a prefix (alarms/models.py: THRESHOLD_PREFIX)
+  ruleKey: kind === "threshold" ? `threshold:${ruleKey}` : ruleKey,
   severity,
   state,
   raisedAt: stamp(openForSeconds * 1000),
@@ -169,7 +170,7 @@ export const STATUS: Record<"populated" | "empty" | "truncated" | "long", SiteSt
       {
         ...ALARMS[1],
         id: "b59eac16-2684-4a00-bae0-dd3187b1506d",
-        ruleKey: "temp_high_sustained_over_the_threshold_for_a_long_time",
+        ruleKey: "threshold:temp_high_sustained_over_the_threshold_for_a_long_time",
         severity: "critical",
         openForSeconds: 360_125,
         device: { id: "6fda25d5-3005-4598-9ef2-aba4b3d989a3", name: LONG_NAME },
@@ -235,8 +236,8 @@ export const ANSWER =
   "with its own `silence` alarm.\n" +
   "- The **Kestrel Yard door camera** reports, but its type sets no interval, so its liveness is unknown; " +
   "the **Loading bay room sensor** is out of service.\n\n" +
-  "`evaporator_warm` is open on the Freezer 3 controller, and `temp_high` in Blast Freezer A has been open " +
-  "since before the gateway went quiet. `temp_low` in Chiller 2 is shelved.";
+  "`threshold:evaporator_warm` is open on the Freezer 3 controller, and `threshold:temp_high` in Blast Freezer A has been open " +
+  "since before the gateway went quiet. `threshold:temp_low` in Chiller 2 is shelved.";
 
 export const HISTORY_ARGUMENTS = {
   deviceId: D.blastRs.id,

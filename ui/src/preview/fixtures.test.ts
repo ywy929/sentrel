@@ -29,6 +29,8 @@ test("fixture_sites_are_consistent_with_their_alarms_and_gateway", () => {
   for (const [state, status] of Object.entries(STATUS)) {
     const byId = new Map(status.devices.map((d) => [d.id, d]));
     for (const a of status.alarms) {
+      // the stored key is the kind for a system alarm and `threshold:<rule>` for a rule's alarm
+      expect(a.ruleKey, `${state}: rule key`).toMatch(/^(silence|gateway_silence|threshold:.+)$/);
       // a gateway alarm names no device and, in the status route, no room
       if (a.ruleKey === "gateway_silence") {
         expect(a.device, `${state}: gateway_silence device`).toBeNull();
