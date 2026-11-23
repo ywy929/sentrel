@@ -24,3 +24,28 @@ test("fixture_devices_use_only_states_the_api_can_return", () => {
     }
   }
 });
+
+test("fixture_sites_are_consistent_with_their_alarms_and_gateway", () => {
+  for (const [state, status] of Object.entries(STATUS)) {
+    const byId = new Map(status.devices.map((d) => [d.id, d]));
+    for (const a of status.alarms) {
+      // a gateway alarm names no device and, in the status route, no room
+      if (a.ruleKey === "gateway_silence") {
+        expect(a.device, `${state}: gateway_silence device`).toBeNull();
+        expect(a.zone, `${state}: gateway_silence zone`).toBeNull();
+      }
+      // the sweep raises a device's own silence alarm only when that device is silent
+      if (a.ruleKey === "silence") {
+        expect(a.device, `${state}: silence alarm has a device`).not.toBeNull();
+        expect(byId.get(a.device!.id)?.liveness, `${state}: silence alarm's device`).toBe("silent");
+      }
+    }
+    // a site's room sensors share its one physical gateway (seed.py): if it is silent, all of them
+    // read gateway_silent (liveness.py rule 4), so none can be reporting or silent
+    if (status.devices.some((d) => d.livenessReason === "gateway_silent")) {
+      for (const d of status.devices.filter((d) => d.type === "Room sensor")) {
+        expect(["reporting", "silent"], `${state}: ${d.name}`).not.toContain(d.liveness);
+      }
+    }
+  }
+});

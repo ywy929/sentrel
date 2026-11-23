@@ -22,13 +22,15 @@ export function StatusSummary({ status }: { status: SiteStatus }) {
     { label: "Shelved", value: alarms("shelved"), tone: null },
   ];
   return (
-    <dl className="summary" aria-label="Summary">
+    <section aria-label="Summary">
+      <dl className="summary">
       {items.map((item) => (
         <div key={item.label} className={item.tone && item.value > 0 ? `stat stat-${item.tone}` : "stat"}>
           <dt>{item.label}</dt>
           <dd>{item.value}</dd>
         </div>
       ))}
-    </dl>
+      </dl>
+    </section>
   );
 }

@@ -242,3 +242,15 @@ test("liveness_reason_shows_as_text_beside_the_badge", async () => {
   const plain = screen.getByText("Plainly reporting").closest("tr")!;
   expect(plain.querySelector(".reason")).toBeNull();
 });
+
+test("table_scrollers_are_focusable_and_named", async () => {
+  mockFetch({ "GET /api/v1/sites/s1/status": { body: status } });
+  render(<StatusTable siteId="s1" />);
+  await screen.findByRole("table", { name: "Devices" });
+  for (const name of ["Devices", "Alarms"]) {
+    const scroller = screen.getByRole("region", { name });
+    expect(scroller).toHaveClass("table-wrap");
+    expect(scroller).toHaveAttribute("tabindex", "0");
+    expect(within(scroller).getByRole("table", { name })).toBeInTheDocument();
+  }
+});

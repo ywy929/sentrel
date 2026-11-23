@@ -171,9 +171,9 @@ repository root or give an absolute path. Nothing is served at `/`.
 Sign in (the UI asks for a tenant when the account has several), pick a site, and a summary
 strip and two tables show its devices with their liveness and its open and shelved alarms with
 their room and how long they have been open, from `GET /sites/{id}/status`, the same reads the
-MCP tools use, so the tables and the assistant agree. It refreshes every 15 s, and not while the tab is hidden. The
-chat shows each answer as Markdown (raw HTML dropped, images never loaded) with the tool calls
-listed above it: name, arguments, result text and duration, folded by default. A busy model reads
+MCP tools use, so the tables and the assistant agree. It refreshes every 15 s, and not while
+the tab is hidden. The chat shows each answer as Markdown (raw HTML dropped, images never
+loaded) with the tool calls listed above it: name, arguments, result text and duration, folded by default. A busy model reads
 "try again in N s"; the user's own hourly limit reads "try again in about N minutes"; a lost MCP
 session and other failures show the server's own sentence; a user without the read scopes, or
 without a tenant, is told so. The newest question has a retry. A link opens the API reference

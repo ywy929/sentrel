@@ -71,11 +71,12 @@ const device = (
 // therefore unknown (gateway_silent), not silent: the sweep suppresses their silence and raises
 // one gateway_silence alarm instead (devices/liveness.py, rule 4). The controllers and the camera
 // report for themselves: one controller is genuinely silent and has its own silence alarm, the
-// camera has never reported, and the loading bay's room sensor is out of service.
+// camera reports but has no expected interval, and the loading bay's room sensor is out of service.
 const D = {
   blastRc: device("4543fc0b-3123-4c3d-b5d2-a024ca04fdfc", Z.blast, "rc", "reporting", 12),
   blastRs: device("21fbe64d-7dee-4649-9b7e-937d2070414d", Z.blast, "rs", "unknown", 5712, "gateway_silent"),
-  camera: device("b78c2c2a-7d05-4fb2-8c88-2dc95508ca35", Z.blast, "cam", "unknown", null, "never_reported"),
+  // the camera reports, but its type sets no interval, so liveness cannot judge it (rule 1)
+  camera: device("b78c2c2a-7d05-4fb2-8c88-2dc95508ca35", Z.blast, "cam", "unknown", 64, "no_expected_interval"),
   chillerRc: device("e72770b7-5130-4c7b-a7f3-681ea65baf3f", Z.chiller, "rc", "reporting", 41),
   chillerRs: device("b8ee8a67-7872-4d43-9e81-b89467a7ded1", Z.chiller, "rs", "unknown", 5698, "gateway_silent"),
   dockRc: device("0df5172d-2af6-4e30-a9af-e2bdf6051fc9", Z.dock, "rc", "silent", 2710),
@@ -150,6 +151,8 @@ export const STATUS: Record<"populated" | "empty" | "truncated" | "long", SiteSt
   populated: { ...base, truncated: false, devices: DEVICES, alarms: ALARMS },
   empty: { ...base, truncated: false, devices: [], alarms: [] },
   truncated: { ...base, truncated: true, devices: DEVICES, alarms: ALARMS },
+  // Another possible site: its gateway is fine, so its room sensors are judged on their own; the
+  // silent one carries its own silence alarm.
   long: {
     ...base,
     truncated: false,
@@ -158,7 +161,9 @@ export const STATUS: Record<"populated" | "empty" | "truncated" | "long", SiteSt
       longDevice("579a719f-842a-4dd1-b5bb-9e2267e8bb47", "<img src=x onerror=alert(1)> <b>not bold</b>", Z.chiller, "silent", 400),
       longDevice("384a7ab7-df8a-4cb9-abee-8576ff5e6080", "مجس غرفة التبريد ٢", Z.dock, "reporting", 31),
       longDevice("0eb839aa-9eb4-40d4-9c79-088ec8133dc1", "Freezer3RoomSensorWithNoSpacesWhichMustStillWrapInsideItsCell", Z.freezer, "unknown", null),
-      ...DEVICES.slice(0, 3),
+      D.blastRc,
+      D.chillerRc,
+      D.freezerRc,
     ],
     alarms: [
       {
@@ -168,8 +173,16 @@ export const STATUS: Record<"populated" | "empty" | "truncated" | "long", SiteSt
         severity: "critical",
         openForSeconds: 360_125,
         device: { id: "6fda25d5-3005-4598-9ef2-aba4b3d989a3", name: LONG_NAME },
+        zone: zoneRef(Z.freezer),
       },
-      ...ALARMS.slice(2),
+      {
+        ...ALARMS[3],
+        id: "7c92d944-a966-4776-be99-49b42f27f412",
+        openForSeconds: 120,
+        device: { id: "579a719f-842a-4dd1-b5bb-9e2267e8bb47", name: "<img src=x onerror=alert(1)> <b>not bold</b>" },
+        zone: zoneRef(Z.chiller),
+      },
+      ALARMS[4],
     ],
   },
 };
@@ -220,7 +233,8 @@ export const ANSWER =
   "read *unknown (gateway silent)* rather than silent: one `gateway_silence` alarm stands for all of them.\n\n" +
   "- The **Dock ante-room controller** reports for itself and is **silent**: last report 45 minutes ago, " +
   "with its own `silence` alarm.\n" +
-  "- The **Kestrel Yard door camera** has never reported, and the **Loading bay room sensor** is out of service.\n\n" +
+  "- The **Kestrel Yard door camera** reports, but its type sets no interval, so its liveness is unknown; " +
+  "the **Loading bay room sensor** is out of service.\n\n" +
   "`evaporator_warm` is open on the Freezer 3 controller, and `temp_high` in Blast Freezer A has been open " +
   "since before the gateway went quiet. `temp_low` in Chiller 2 is shelved.";
 

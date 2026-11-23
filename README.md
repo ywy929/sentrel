@@ -66,7 +66,7 @@ the scheduler, the simulator and the two fake vendor clouds. Readings arrive wit
    no trace of Northwind's.
 5. **API reference** in the header opens the interactive docs (`/api/v1/docs`).
 
-The assistant beside the tables (below them on a narrow screen) lists each tool call above its
+The assistant beside the tables (below them on a smaller screen) lists each tool call above its
 answer, and each opens to its raw arguments and result. It answers from the MCP tools once the
 API has a Gemini key: set `SENTREL_GEMINI_API_KEY` in your shell or in `.env` before `up`, and
 compose passes it to the API. Without one the chat answers "The assistant is turned off." See the

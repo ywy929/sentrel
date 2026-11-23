@@ -149,7 +149,7 @@ const STATES: Record<string, State> = {
   "chat-empty": { routes: workspace() },
   "chat-streaming": {
     routes: workspace(undefined, (init) =>
-      events([overview, overviewEnd, alarms, ...words("Two devices are **silent** at Kestrel Yard")], init, true),
+      events([overview, overviewEnd, alarms, ...words("The Kestrel Yard gateway is quiet, so the room sensors behind it")], init, true),
     ),
     drive: () => askQuestion(),
   },
@@ -164,7 +164,7 @@ const STATES: Record<string, State> = {
     },
   },
   "chat-stopped": {
-    routes: workspace(undefined, (init) => events([overview, ...words("Two devices are silent at")], init, true)),
+    routes: workspace(undefined, (init) => events([overview, ...words("The Kestrel Yard gateway is quiet, so")], init, true)),
     drive: async () => {
       await askQuestion();
       await find(".answer p");

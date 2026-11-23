@@ -7,7 +7,7 @@ export function ToolTrace({ call }: { call: ToolCall }) {
     <details className={`tool tool-${state}`}>
       <summary>
         <span className="tool-glyph" aria-hidden="true" />
-        <code className="tool-name">{call.name}</code>
+        <code className="tool-name">{call.name}</code>{" "}
         <span className="tool-time">
           {call.finished ? `${call.ms} ms` : call.abandoned ? "did not finish" : "running…"}
         </span>

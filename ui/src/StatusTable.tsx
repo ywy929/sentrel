@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "./api/client";
 import type { components } from "./api/schema";
 import { StatusSummary } from "./StatusSummary";
@@ -22,6 +22,7 @@ export function formatDuration(totalSeconds: number): string {
 export function StatusTable({ siteId }: { siteId: string }) {
   const [status, setStatus] = useState<SiteStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const ids = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -79,8 +80,11 @@ export function StatusTable({ siteId }: { siteId: string }) {
           {status.truncated && <p className="banner banner-warn">The list is truncated; some rows are not shown.</p>}
           <StatusSummary status={status} />
           <div className="panel">
-            <h2 className="panel-title">Devices</h2>
-            <div className="table-wrap">
+            <h2 className="panel-title" id={`${ids}-devices`}>
+              Devices
+            </h2>
+            {/* focusable so the keyboard can scroll it */}
+            <div className="table-wrap" tabIndex={0} role="region" aria-labelledby={`${ids}-devices`}>
               <table aria-label="Devices">
                 <thead>
                   <tr>
@@ -106,7 +110,14 @@ export function StatusTable({ siteId }: { siteId: string }) {
                       <td className="name">{d.name}</td>
                       <td className="liveness" title={d.livenessReason ?? undefined}>
                         <span className={`badge badge-${d.liveness}`}>{d.liveness}</span>
-                        {d.livenessReason && <span className="reason">{d.livenessReason.replace(/_/g, " ")}</span>}
+                        {d.livenessReason && (
+                          <span className="reason">
+                            <span className="reason-dot" aria-hidden="true">
+                              ·{" "}
+                            </span>
+                            {d.livenessReason.replace(/_/g, " ")}
+                          </span>
+                        )}
                       </td>
                       <td className="num">
                         {d.secondsSinceLastReport === null ? "never" : formatDuration(d.secondsSinceLastReport)}
@@ -120,8 +131,10 @@ export function StatusTable({ siteId }: { siteId: string }) {
             </div>
           </div>
           <div className="panel">
-            <h2 className="panel-title">Alarms</h2>
-            <div className="table-wrap">
+            <h2 className="panel-title" id={`${ids}-alarms`}>
+              Alarms
+            </h2>
+            <div className="table-wrap" tabIndex={0} role="region" aria-labelledby={`${ids}-alarms`}>
               <table aria-label="Alarms">
                 <thead>
                   <tr>
