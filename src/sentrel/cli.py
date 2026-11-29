@@ -177,12 +177,15 @@ async def _seed(
     viewer_password: str | None,
     simulator_path: Path | None,
     vendor_base_url: str,
+    eastgate: bool = False,
 ) -> tuple[dict[str, int], list[SignIn], int, list[str], str | None, str | None]:
     db_engine.configure(settings.database_url)
     gateways = 0
     try:
         async with system_session() as session:
-            summary = await seed_demo(session, password, vendor_base_url, viewer_password)
+            summary = await seed_demo(
+                session, password, vendor_base_url, viewer_password, eastgate=eastgate
+            )
             if simulator_path is not None:
                 config = await simulator_config(session, settings.broker_url)
                 gateways = len(config["gateways"])  # type: ignore[arg-type]
@@ -284,6 +287,15 @@ def seed(
             "http://fakevendor-{slug}:{port}). An integration still on the default moves to it.",
         ),
     ] = DEFAULT_VENDOR_BASE_URL,
+    eastgate: Annotated[
+        bool,
+        typer.Option(
+            "--eastgate",
+            envvar="SENTREL_SEED_EASTGATE",
+            help="Also add Eastgate, a 270-device warehouse in the first demo tenant, with "
+            "presentation declarations on that tenant's device types (for an operations console).",
+        ),
+    ] = False,
 ) -> None:
     """Create the demo tenants, sites, zones and users that are missing (safe to re-run).
 
@@ -326,6 +338,7 @@ def seed(
             viewer_password,
             simulator_config_path,
             fakevendor_base_url_template,
+            eastgate,
         )
     )
     typer.echo("Created: " + ", ".join(f"{n} {kind}" for kind, n in created.items()))

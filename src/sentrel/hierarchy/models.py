@@ -40,7 +40,7 @@ class Site(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     # Commands are refused while true; changed only through the control routes.
     write_locked: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     # The plan's size in metres, {width, height}; see hierarchy.plan.
-    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
 
 
 class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
@@ -65,4 +65,4 @@ class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text, default=None)
     # Where the zone is on its site's plan, {x, y, width, height} in metres.
-    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)

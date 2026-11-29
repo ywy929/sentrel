@@ -99,6 +99,8 @@ services:
       SENTREL_SEED_PASSWORD: "${SENTREL_SEED_PASSWORD:-demo-password}"
       # Optional: the viewers' own password. Unset or empty, viewers get the one above.
       SENTREL_SEED_VIEWER_PASSWORD: "${SENTREL_SEED_VIEWER_PASSWORD:-}"
+      # Optional: "true" also seeds Eastgate, a 270-device warehouse, for an operations console.
+      SENTREL_SEED_EASTGATE: "${SENTREL_SEED_EASTGATE:-false}"
     # The demo integrations point at the fake vendor containers; the seed writes the fakes'
     # configs with the vendor secrets below, the same values the API resolves.
     command:

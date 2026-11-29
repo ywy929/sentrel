@@ -67,7 +67,7 @@ class Gateway(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     transport: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     # Where it is on its site's plan, {x, y} in metres; see hierarchy.plan.
-    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     hardware_id: Mapped[str | None] = mapped_column(Text, default=None)
     # sha256 of the gateway's broker secret; the secret itself is shown once and never stored.
     broker_secret_hash: Mapped[str | None] = mapped_column(Text, default=None)
@@ -120,7 +120,7 @@ class Device(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     external_id: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(Text)
     # Where it is on its site's plan, {x, y} in metres; see hierarchy.plan.
-    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     in_service: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 

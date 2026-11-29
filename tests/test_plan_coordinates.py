@@ -1,6 +1,8 @@
 """Plan coordinates: where things are on a site's plan, in metres."""
 
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from sentrel.tenancy.models import Tenant
 from tests.conftest import auth_headers
@@ -131,3 +133,18 @@ async def test_another_tenant_never_sees_them(
         "x": 1.0,
         "y": 2.0,
     }
+
+
+async def test_a_cleared_plan_is_sql_null(
+    client: httpx.AsyncClient, owner_conn: AsyncConnection
+) -> None:
+    acme = await make_tenant("acme")
+    h = await _admin(acme)
+    zone = await make_zone(await make_site(acme))
+    device = await make_device(zone, await make_device_type(acme))
+    await client.patch(f"{API}/devices/{device.id}", json={"plan": {"x": 1, "y": 1}}, headers=h)
+    await client.patch(f"{API}/devices/{device.id}", json={"plan": None}, headers=h)
+    nulls = await owner_conn.execute(
+        text("select count(*) from devices where id = :id and plan is null"), {"id": device.id}
+    )
+    assert nulls.scalar_one() == 1

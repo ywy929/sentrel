@@ -60,6 +60,7 @@ from sentrel.control.models import ControlProfile, SiteWriteLockEvent, ZoneSched
 from sentrel.control.spec import Commands
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
+from sentrel.eastgate import seed_eastgate
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.identity.models import Membership, ServicePrincipal, User
@@ -589,6 +590,8 @@ async def seed_demo(
     password: str,
     vendor_base_url: str = DEFAULT_VENDOR_BASE_URL,
     viewer_password: str | None = None,
+    *,
+    eastgate: bool = False,
 ) -> SeedSummary:
     """Create whatever demo data is missing, in ``session`` (system scope). Updates only as the
     module docstring says; ``vendor_base_url`` is the integrations' base URL template.
@@ -635,6 +638,9 @@ async def seed_demo(
             name: await _get_or_create_device_type(session, summary, tenant, name, channels)
             for name, channels in DEVICE_TYPES.items()
         }
+
+        if eastgate and tenant_number == 0:
+            await seed_eastgate(session, summary, tenant, DEVICE_TYPES)
 
         for site_number, (site_slug, site_name, timezone, zone_names) in enumerate(sites):
             site_zones: list[Zone] = []
