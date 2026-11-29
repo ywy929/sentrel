@@ -771,6 +771,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sites/{site_id}/telemetry/aggregate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one channel aggregated per device per local hour or day across a site */
+        get: operations["site_aggregate_api_v1_sites__site_id__telemetry_aggregate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sites/{site_id}/write-lock": {
         parameters: {
             query?: never;
@@ -988,6 +1005,45 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Aggregate */
+        Aggregate: {
+            /**
+             * Bucket
+             * @enum {string}
+             */
+            bucket: "hour" | "day";
+            /**
+             * Fn
+             * @enum {string}
+             */
+            fn: "avg" | "sum" | "growth";
+            /** Series */
+            series: components["schemas"]["AggregateSeries"][];
+            /** Timezone */
+            timezone: string;
+        };
+        /** AggregatePoint */
+        AggregatePoint: {
+            /** Count */
+            count: number;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /** Value */
+            value: number;
+        };
+        /** AggregateSeries */
+        AggregateSeries: {
+            /**
+             * Deviceid
+             * Format: uuid
+             */
+            deviceId: string;
+            /** Points */
+            points: components["schemas"]["AggregatePoint"][];
+        };
         /** AlarmOut */
         AlarmOut: {
             /** Acknowledgedat */
@@ -4649,6 +4705,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    site_aggregate_api_v1_sites__site_id__telemetry_aggregate_get: {
+        parameters: {
+            query: {
+                channel: string;
+                bucket: "hour" | "day";
+                fn: "avg" | "sum" | "growth";
+                from: string;
+                to: string;
+                zoneId?: string | null;
+                deviceId?: string | null;
+            };
+            header?: never;
+            path: {
+                site_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Aggregate"];
                 };
             };
             /** @description Validation Error */

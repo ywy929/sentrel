@@ -58,6 +58,7 @@ from sentrel.mcp.http import McpDoor
 from sentrel.mcp.server import build_server
 from sentrel.settings import Settings
 from sentrel.telemetry import partitions
+from sentrel.telemetry.routes_aggregate import router as site_aggregate_router
 from sentrel.telemetry.routes_ingest import router as ingest_router
 from sentrel.telemetry.routes_read import bulk_router as telemetry_router
 from sentrel.telemetry.routes_read import device_router as telemetry_device_router
@@ -256,6 +257,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tenants_router, prefix="/api/v1")
     app.include_router(sites_router, prefix="/api/v1")
     app.include_router(site_status_router, prefix="/api/v1")
+    app.include_router(site_aggregate_router, prefix="/api/v1")
     app.include_router(control_router, prefix="/api/v1")
     app.include_router(commands_router, prefix="/api/v1")
     app.include_router(profiles_router, prefix="/api/v1")
