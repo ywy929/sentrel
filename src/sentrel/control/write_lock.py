@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.changes.record import record
 from sentrel.control.models import SiteWriteLockEvent
 from sentrel.hierarchy.models import Site
 from sentrel.identity.deps import tenant_id_of
@@ -34,6 +35,17 @@ async def set_write_lock(db: AsyncSession, site: Site, locked: bool, principal: 
     tenant_id = tenant_id_of(principal)
     before = site.write_locked
     site.write_locked = locked
+    # The lock events stay as they are; the change history mirrors a real change.
+    record(
+        db,
+        principal,
+        entity="site",
+        entity_id=site.id,
+        site_id=site.id,
+        field="writeLocked",
+        before=before,
+        after=locked,
+    )
     db.add(
         SiteWriteLockEvent(
             tenant_id=tenant_id,

@@ -1,6 +1,29 @@
 {
   "components": {
     "schemas": {
+      "Actor": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "Actor",
+        "type": "object"
+      },
       "Aggregate": {
         "properties": {
           "bucket": {
@@ -564,6 +587,72 @@
         "title": "BulkLatest",
         "type": "object"
       },
+      "ChangeOut": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "after": {
+            "title": "After"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "entity": {
+            "enum": [
+              "device",
+              "device_type",
+              "site",
+              "channel_flag"
+            ],
+            "title": "Entity",
+            "type": "string"
+          },
+          "entityId": {
+            "format": "uuid",
+            "title": "Entityid",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "id",
+          "entity",
+          "entityId",
+          "field",
+          "before",
+          "after",
+          "note",
+          "actor",
+          "at"
+        ],
+        "title": "ChangeOut",
+        "type": "object"
+      },
       "ChannelOut": {
         "properties": {
           "dataType": {
@@ -1088,6 +1177,13 @@
             "title": "Externalid",
             "type": "string"
           },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/FlagOut"
+            },
+            "title": "Flags",
+            "type": "array"
+          },
           "gatewayId": {
             "format": "uuid",
             "title": "Gatewayid",
@@ -1116,6 +1212,17 @@
               }
             ]
           },
+          "serviceNote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Servicenote"
+          },
           "updatedAt": {
             "format": "date-time",
             "title": "Updatedat",
@@ -1137,6 +1244,8 @@
           "inService",
           "plan",
           "channels",
+          "flags",
+          "serviceNote",
           "createdAt",
           "updatedAt"
         ],
@@ -1622,6 +1731,18 @@
             ],
             "title": "Name"
           },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
           "reportingIntervalSeconds": {
             "anyOf": [
               {
@@ -1667,7 +1788,7 @@
       },
       "DeviceUpdate": {
         "additionalProperties": false,
-        "description": "Only the name, the zone, the in-service flag and the plan point can change; a type,\ngateway, or external id field is a 422.",
+        "description": "Only the name, the zone, the in-service flag and the plan point can change; a type,\ngateway, or external id field is a 422. ``note`` says why (taking a device out of service,\nmost often); it is kept on the change rows the patch writes.",
         "properties": {
           "inService": {
             "anyOf": [
@@ -1692,6 +1813,18 @@
               }
             ],
             "title": "Name"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           },
           "plan": {
             "anyOf": [
@@ -1852,6 +1985,79 @@
           "events"
         ],
         "title": "EventsPush",
+        "type": "object"
+      },
+      "FlagOut": {
+        "properties": {
+          "channelKey": {
+            "title": "Channelkey",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "setAt": {
+            "format": "date-time",
+            "title": "Setat",
+            "type": "string"
+          },
+          "setBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "state": {
+            "enum": [
+              "faulty",
+              "uncalibrated"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channelKey",
+          "state",
+          "note",
+          "setBy",
+          "setAt"
+        ],
+        "title": "FlagOut",
+        "type": "object"
+      },
+      "FlagSet": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "state": {
+            "enum": [
+              "faulty",
+              "uncalibrated"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "FlagSet",
         "type": "object"
       },
       "GatewayCreate": {
@@ -2669,6 +2875,33 @@
           "items"
         ],
         "title": "Page[AlarmOut]",
+        "type": "object"
+      },
+      "Page_ChangeOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[ChangeOut]",
         "type": "object"
       },
       "Page_CommandOut_": {
@@ -5444,6 +5677,118 @@
         ]
       }
     },
+    "/api/v1/changes": {
+      "get": {
+        "operationId": "list_changes_api_v1_changes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "siteId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Siteid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deviceId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Deviceid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deviceTypeId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Devicetypeid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ChangeOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List recorded changes to a site, a device or a device type, newest first",
+        "tags": [
+          "changes"
+        ]
+      }
+    },
     "/api/v1/commands": {
       "get": {
         "operationId": "list_commands_api_v1_commands_get",
@@ -6442,6 +6787,111 @@
         "summary": "Push up to 100 events for a device (deduplicated by content)",
         "tags": [
           "events"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/flags/{channel_key}": {
+      "delete": {
+        "operationId": "delete_flag_api_v1_devices__device_id__flags__channel_key__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channel_key",
+            "required": true,
+            "schema": {
+              "title": "Channel Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clear the flag on one of a device's channels",
+        "tags": [
+          "changes"
+        ]
+      },
+      "put": {
+        "operationId": "put_flag_api_v1_devices__device_id__flags__channel_key__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channel_key",
+            "required": true,
+            "schema": {
+              "title": "Channel Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlagOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Report one of a device's channels as faulty or uncalibrated, or change that flag",
+        "tags": [
+          "changes"
         ]
       }
     },

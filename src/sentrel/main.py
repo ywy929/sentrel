@@ -30,6 +30,7 @@ from sentrel.blobs.store import store_from_settings
 from sentrel.broker.routes_auth import router as broker_auth_router
 from sentrel.broker.routes_push import router as broker_push_router
 from sentrel.catalogue.routes_device_types import router as device_types_router
+from sentrel.changes.routes import router as changes_router
 from sentrel.control.dispatch import (
     COMMAND_TIMEOUT_S,
     BrokerSender,
@@ -266,6 +267,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(device_types_router, prefix="/api/v1")
     app.include_router(gateways_router, prefix="/api/v1")
     app.include_router(devices_router, prefix="/api/v1")
+    app.include_router(changes_router, prefix="/api/v1")
     app.include_router(ingest_router, prefix="/api/v1")
     app.include_router(telemetry_device_router, prefix="/api/v1")
     app.include_router(telemetry_router, prefix="/api/v1")

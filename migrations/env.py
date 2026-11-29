@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 
 import sentrel.alarms.models  # noqa: F401  (registers tables on Base.metadata)
 import sentrel.catalogue.models  # noqa: F401
+import sentrel.changes.models  # noqa: F401
 import sentrel.control.models  # noqa: F401
 import sentrel.devices.models  # noqa: F401
 import sentrel.events.models  # noqa: F401

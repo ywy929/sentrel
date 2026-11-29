@@ -9,13 +9,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import StringConstraints, TypeAdapter, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.alarms.store import clear_open, lock_target
 from sentrel.catalogue.routes_device_types import load_device_type
 from sentrel.catalogue.spec import ChannelSpec, DataType
+from sentrel.changes.models import Change, ChannelFlag
+from sentrel.changes.record import record
+from sentrel.changes.schemas import FlagOut, flag_out
 from sentrel.devices.cascade import soft_delete_devices
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import EXTERNAL_ID_PATTERN, Channel, Device, Gateway
@@ -28,7 +31,7 @@ from sentrel.hierarchy.routes_zones import load_zone
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Name, Note, Page
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -53,17 +56,19 @@ class DeviceCreate(CamelModel):
 
 class DeviceUpdate(CamelPatchModel):
     """Only the name, the zone, the in-service flag and the plan point can change; a type,
-    gateway, or external id field is a 422."""
+    gateway, or external id field is a 422. ``note`` says why (taking a device out of service,
+    most often); it is kept on the change rows the patch writes."""
 
     name: Name | None = None
     zone_id: UUID | None = None
     in_service: bool | None = None
     plan: PlanPoint | None = None
+    note: Note | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
-        if not self.model_fields_set:
-            raise ValueError("at least one field is required")
+        if not self.model_fields_set - {"note"}:
+            raise ValueError("at least one field other than note is required")
         for field in ("name", "zone_id", "in_service"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
@@ -86,11 +91,19 @@ class DeviceOut(CamelModel):
     in_service: bool
     plan: PlanPoint | None
     channels: list[ChannelOut]
+    flags: list[FlagOut]
+    # The note on the device's latest in-service change, if any.
+    service_note: str | None
     created_at: datetime
     updated_at: datetime
 
 
-def _out(device: Device, channels: Sequence[Channel]) -> DeviceOut:
+def _out(
+    device: Device,
+    channels: Sequence[Channel],
+    flags: Sequence[ChannelFlag] = (),
+    service_note: str | None = None,
+) -> DeviceOut:
     return DeviceOut(
         id=device.id,
         zone_id=device.zone_id,
@@ -104,6 +117,8 @@ def _out(device: Device, channels: Sequence[Channel]) -> DeviceOut:
             ChannelOut(key=c.key, data_type=c.data_type, unit=c.unit)
             for c in sorted(channels, key=lambda c: c.key)
         ],
+        flags=[flag_out(f) for f in sorted(flags, key=lambda f: f.channel_key)],
+        service_note=service_note,
         created_at=device.created_at,
         updated_at=device.updated_at,
     )
@@ -122,8 +137,52 @@ async def _channels_of(db: AsyncSession, device_ids: list[UUID]) -> dict[UUID, l
     return by_device
 
 
+async def _flags_and_notes(
+    db: AsyncSession, device_ids: list[UUID]
+) -> tuple[dict[UUID, list[ChannelFlag]], dict[UUID, str | None]]:
+    flags: dict[UUID, list[ChannelFlag]] = defaultdict(list)
+    notes: dict[UUID, str | None] = {}
+    if device_ids:
+        for flag in await db.scalars(
+            select(ChannelFlag).where(ChannelFlag.device_id.in_(device_ids))
+        ):
+            flags[flag.device_id].append(flag)
+        ranked = (
+            select(
+                Change.entity_id,
+                Change.note,
+                func.row_number()
+                .over(
+                    partition_by=Change.entity_id,
+                    order_by=(Change.created_at.desc(), Change.id.desc()),
+                )
+                .label("rank"),
+            )
+            .where(
+                Change.entity == "device",
+                Change.field == "inService",
+                Change.entity_id.in_(device_ids),
+            )
+            .subquery()
+        )
+        latest = select(ranked.c.entity_id, ranked.c.note).where(ranked.c.rank == 1)
+        notes = {row.entity_id: row.note for row in await db.execute(latest)}
+    return flags, notes
+
+
 async def _device_out(db: AsyncSession, device: Device) -> DeviceOut:
-    return _out(device, (await _channels_of(db, [device.id]))[device.id])
+    flags, notes = await _flags_and_notes(db, [device.id])
+    return _out(
+        device,
+        (await _channels_of(db, [device.id]))[device.id],
+        flags[device.id],
+        notes.get(device.id),
+    )
+
+
+async def site_of_device(db: AsyncSession, device: Device) -> UUID | None:
+    """The site of the device's zone, for the change history's site filter."""
+    return await db.scalar(select(Zone.site_id).where(Zone.id == device.zone_id))
 
 
 async def load_device(
@@ -232,8 +291,13 @@ async def list_devices(
     if device_type_id is not None:
         stmt = stmt.where(Device.device_type_id == device_type_id)
     rows, next_cursor = await paginate(db, stmt, Device, params)
-    channels = await _channels_of(db, [d.id for d in rows])
-    return Page[DeviceOut](items=[_out(d, channels[d.id]) for d in rows], next_cursor=next_cursor)
+    ids = [d.id for d in rows]
+    channels = await _channels_of(db, ids)
+    flags, notes = await _flags_and_notes(db, ids)
+    return Page[DeviceOut](
+        items=[_out(d, channels[d.id], flags[d.id], notes.get(d.id)) for d in rows],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/{device_id}", response_model=DeviceOut, summary="Read one device and its channels")
@@ -258,6 +322,12 @@ async def update_device(
             zone = await load_zone(db, body.zone_id, lock="share")
     # Re-read under the lock: the device may have been moved or deleted meanwhile.
     device = await load_device(db, device_id, lock="update")
+    before = {
+        "name": device.name,
+        "zoneId": device.zone_id,
+        "inService": device.in_service,
+        "plan": device.plan,
+    }
     if zone is not None and zone.id != device.zone_id:
         gateway_site = await db.scalar(
             select(Gateway.site_id).where(Gateway.id == device.gateway_id)
@@ -278,6 +348,25 @@ async def update_device(
             update(Gateway)
             .where(Gateway.id == device.gateway_id, Gateway.kind == "self_reporting")
             .values(name=body.name)
+        )
+    site_id = await site_of_device(db, device)
+    after = {
+        "name": device.name,
+        "zoneId": device.zone_id,
+        "inService": device.in_service,
+        "plan": device.plan,
+    }
+    for field, was in before.items():
+        record(
+            db,
+            principal,
+            entity="device",
+            entity_id=device.id,
+            site_id=site_id,
+            field=field,
+            before=was,
+            after=after[field],
+            note=body.note,
         )
     await db.flush()
     if leaving_service:

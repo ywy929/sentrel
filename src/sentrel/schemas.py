@@ -56,6 +56,9 @@ Name = Annotated[
 DESCRIPTION_MAX_LENGTH = 1000
 
 Description = Annotated[StorableText, StringConstraints(max_length=DESCRIPTION_MAX_LENGTH)]
+NOTE_MAX_LENGTH = 500
+# Why a change was made: kept on the change history's rows.
+Note = Annotated[StorableText, StringConstraints(max_length=NOTE_MAX_LENGTH)]
 """Free descriptive text (zone, device type): at most 1000 characters, stored as is."""
 
 name_adapter: TypeAdapter[str] = TypeAdapter(Name)

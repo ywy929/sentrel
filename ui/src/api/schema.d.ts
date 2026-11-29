@@ -207,6 +207,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recorded changes to a site, a device or a device type, newest first */
+        get: operations["list_changes_api_v1_changes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commands": {
         parameters: {
             query?: never;
@@ -387,6 +404,24 @@ export interface paths {
         /** Push up to 100 events for a device (deduplicated by content) */
         post: operations["push_events_api_v1_devices__device_id__events_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/flags/{channel_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Report one of a device's channels as faulty or uncalibrated, or change that flag */
+        put: operations["put_flag_api_v1_devices__device_id__flags__channel_key__put"];
+        post?: never;
+        /** Clear the flag on one of a device's channels */
+        delete: operations["delete_flag_api_v1_devices__device_id__flags__channel_key__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1005,6 +1040,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Actor */
+        Actor: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "user" | "service";
+        };
         /** Aggregate */
         Aggregate: {
             /**
@@ -1219,6 +1267,38 @@ export interface components {
             /** Missing */
             missing: string[];
         };
+        /** ChangeOut */
+        ChangeOut: {
+            actor: components["schemas"]["Actor"];
+            /** After */
+            after: unknown;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Before */
+            before: unknown;
+            /**
+             * Entity
+             * @enum {string}
+             */
+            entity: "device" | "device_type" | "site" | "channel_flag";
+            /**
+             * Entityid
+             * Format: uuid
+             */
+            entityId: string;
+            /** Field */
+            field: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Note */
+            note: string | null;
+        };
         /** ChannelOut */
         ChannelOut: {
             /**
@@ -1390,6 +1470,8 @@ export interface components {
             deviceTypeId: string;
             /** Externalid */
             externalId: string;
+            /** Flags */
+            flags: components["schemas"]["FlagOut"][];
             /**
              * Gatewayid
              * Format: uuid
@@ -1405,6 +1487,8 @@ export interface components {
             /** Name */
             name: string;
             plan: components["schemas"]["PlanPoint"] | null;
+            /** Servicenote */
+            serviceNote: string | null;
             /**
              * Updatedat
              * Format: date-time
@@ -1549,6 +1633,8 @@ export interface components {
             lead?: string[] | null;
             /** Name */
             name?: string | null;
+            /** Note */
+            note?: string | null;
             /** Reportingintervalseconds */
             reportingIntervalSeconds?: number | null;
             /** Service */
@@ -1559,13 +1645,16 @@ export interface components {
         /**
          * DeviceUpdate
          * @description Only the name, the zone, the in-service flag and the plan point can change; a type,
-         *     gateway, or external id field is a 422.
+         *     gateway, or external id field is a 422. ``note`` says why (taking a device out of service,
+         *     most often); it is kept on the change rows the patch writes.
          */
         DeviceUpdate: {
             /** Inservice */
             inService?: boolean | null;
             /** Name */
             name?: string | null;
+            /** Note */
+            note?: string | null;
             plan?: components["schemas"]["PlanPoint"] | null;
             /** Zoneid */
             zoneId?: string | null;
@@ -1639,6 +1728,34 @@ export interface components {
         EventsPush: {
             /** Events */
             events: components["schemas"]["EventPush"][];
+        };
+        /** FlagOut */
+        FlagOut: {
+            /** Channelkey */
+            channelKey: string;
+            /** Note */
+            note: string | null;
+            /**
+             * Setat
+             * Format: date-time
+             */
+            setAt: string;
+            setBy: components["schemas"]["Actor"];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "faulty" | "uncalibrated";
+        };
+        /** FlagSet */
+        FlagSet: {
+            /** Note */
+            note?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "faulty" | "uncalibrated";
         };
         /** GatewayCreate */
         GatewayCreate: {
@@ -1915,6 +2032,13 @@ export interface components {
         Page_AlarmOut_: {
             /** Items */
             items: components["schemas"]["AlarmOut"][];
+            /** Nextcursor */
+            nextCursor?: string | null;
+        };
+        /** Page[ChangeOut] */
+        Page_ChangeOut_: {
+            /** Items */
+            items: components["schemas"]["ChangeOut"][];
             /** Nextcursor */
             nextCursor?: string | null;
         };
@@ -3035,6 +3159,41 @@ export interface operations {
             };
         };
     };
+    list_changes_api_v1_changes_get: {
+        parameters: {
+            query?: {
+                siteId?: string | null;
+                deviceId?: string | null;
+                deviceTypeId?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ChangeOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_commands_api_v1_commands_get: {
         parameters: {
             query?: {
@@ -3642,6 +3801,72 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CountsOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_flag_api_v1_devices__device_id__flags__channel_key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                channel_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlagSet"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlagOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_flag_api_v1_devices__device_id__flags__channel_key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                channel_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

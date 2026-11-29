@@ -82,6 +82,7 @@ BASELINES: dict[str, dict[str, Any]] = {
     "PATCH /device-types/{device_type_id}": {**_DEVICE_TYPE, "description": "d"},
     "POST /devices": {"zoneId": _ID, "deviceTypeId": _ID, "externalId": "dev-1", "name": "Probe"},
     "PATCH /devices/{device_id}": {"name": "Probe"},
+    "PUT /devices/{device_id}/flags/{channel_key}": {"state": "faulty", "note": "Reads -200"},
     "POST /devices/{device_id}/commands": {"name": "set_target", "params": {}},
     "POST /devices/{device_id}/events": {"events": [{"type": "door.open", "ts": TS, "body": {}}]},
     "POST /devices/{device_id}/telemetry": {"samples": [{"ts": TS, "readings": {"temp": 1}}]},

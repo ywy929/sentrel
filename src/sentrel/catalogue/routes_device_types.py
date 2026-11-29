@@ -14,6 +14,7 @@ from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.alarms.thresholds import evaluate_device
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import Channels, Label, Lead, check_lead
+from sentrel.changes.record import record
 from sentrel.control.spec import Commands
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
@@ -21,7 +22,7 @@ from sentrel.errors import AppError, Conflict, NotFound, body_error
 from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, CamelPatchModel, Description, Name, Page
+from sentrel.schemas import CamelModel, CamelPatchModel, Description, Name, Note, Page
 from sentrel.telemetry.decoders import DECODERS
 
 router = APIRouter(prefix="/device-types", tags=["device types"])
@@ -90,6 +91,8 @@ class DeviceTypeUpdate(CamelPatchModel):
     kind: Label | None = None
     service: Label | None = None
     lead: Lead | None = None
+    # Why the thresholds changed; kept on the change rows the patch writes.
+    note: Note | None = None
 
     @field_validator("decoder")
     @classmethod
@@ -98,8 +101,8 @@ class DeviceTypeUpdate(CamelPatchModel):
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
-        if not self.model_fields_set:
-            raise ValueError("at least one field is required")
+        if not self.model_fields_set - {"note"}:
+            raise ValueError("at least one field other than note is required")
         for field in ("name", "decoder", "channels", "alarm_rules", "commands", "lead"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
@@ -307,6 +310,21 @@ async def update_device_type(
     if "service" in body.model_fields_set:
         device_type.service = body.service
     device_type.lead = lead
+    for field, was, now in (
+        ("reportingIntervalSeconds", device_type.reporting_interval_seconds, interval),
+        ("staleAfterSeconds", device_type.stale_after_seconds, stale_after),
+    ):
+        record(
+            db,
+            principal,
+            entity="device_type",
+            entity_id=device_type.id,
+            site_id=None,
+            field=field,
+            before=was,
+            after=now,
+            note=body.note,
+        )
     device_type.reporting_interval_seconds = interval
     device_type.stale_after_seconds = stale_after
     await _flush(db)
