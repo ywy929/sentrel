@@ -27,7 +27,7 @@ services:
 
   broker:
     # emqx 5.8.9 (multi-arch index); tests/emqx.py starts the same image.
-    image: emqx/emqx:5.8.9@sha256:35b46f7aa7a0d51f3959e4344221ac5ec7f948b03e43099286b6c40a07bb393b
+    image: emqx/emqx:6.3.3@sha256:54778dba62a5cbcb03ca381c9bceb3d8a87cab9e3da155ed3607d994454df900
     environment:
       # The API's authentication route and the secret EMQX presents to it. The default is the
       # demo profile's `api` service; when the API runs on the host instead
