@@ -17,6 +17,7 @@ from sentrel.devices.cascade import soft_delete_devices, soft_delete_schedules
 from sentrel.devices.models import Device, Gateway
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.hierarchy.plan import PlanSize, stored
 from sentrel.identity.deps import TenantDb, require, tenant_id_of
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
@@ -50,6 +51,7 @@ class SiteCreate(CamelModel):
     slug: Slug
     name: Name
     timezone: str
+    plan: PlanSize | None = None
 
     _timezone = field_validator("timezone")(valid_timezone)
 
@@ -57,6 +59,7 @@ class SiteCreate(CamelModel):
 class SiteUpdate(CamelPatchModel):
     name: Name | None = None
     timezone: str | None = None
+    plan: PlanSize | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -80,6 +83,7 @@ class SiteOut(CamelModel):
     name: str
     timezone: str
     write_locked: bool
+    plan: PlanSize | None
     created_at: datetime
     updated_at: datetime
 
@@ -91,6 +95,7 @@ def _out(site: Site) -> SiteOut:
         name=site.name,
         timezone=site.timezone,
         write_locked=site.write_locked,
+        plan=None if site.plan is None else PlanSize.model_validate(site.plan),
         created_at=site.created_at,
         updated_at=site.updated_at,
     )
@@ -124,7 +129,13 @@ async def load_site(
 )
 async def create_site(body: SiteCreate, principal: WriteHierarchy, db: TenantDb) -> SiteOut:
     tenant_id = tenant_id_of(principal)
-    site = Site(tenant_id=tenant_id, slug=body.slug, name=body.name, timezone=body.timezone)
+    site = Site(
+        tenant_id=tenant_id,
+        slug=body.slug,
+        name=body.name,
+        timezone=body.timezone,
+        plan=stored(body.plan),
+    )
     db.add(site)
     try:
         await db.flush()
@@ -156,6 +167,8 @@ async def update_site(
         site.name = body.name
     if body.timezone is not None:
         site.timezone = body.timezone
+    if "plan" in body.model_fields_set:
+        site.plan = stored(body.plan)
     await db.flush()
     return _out(site)
 

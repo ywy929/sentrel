@@ -22,6 +22,7 @@ from sentrel.devices.models import EXTERNAL_ID_PATTERN, Channel, Device, Gateway
 from sentrel.devices.routes_gateways import load_gateway
 from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.hierarchy.plan import PlanPoint, stored
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.hierarchy.routes_zones import load_zone
 from sentrel.identity.deps import TenantDb, require
@@ -47,15 +48,17 @@ class DeviceCreate(CamelModel):
     external_id: ExternalId
     name: Name
     gateway_id: UUID | None = None
+    plan: PlanPoint | None = None
 
 
 class DeviceUpdate(CamelPatchModel):
-    """Only the name, the zone and the in-service flag can change; a type, gateway, or external
-    id field is a 422."""
+    """Only the name, the zone, the in-service flag and the plan point can change; a type,
+    gateway, or external id field is a 422."""
 
     name: Name | None = None
     zone_id: UUID | None = None
     in_service: bool | None = None
+    plan: PlanPoint | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
@@ -81,6 +84,7 @@ class DeviceOut(CamelModel):
     external_id: str
     name: str
     in_service: bool
+    plan: PlanPoint | None
     channels: list[ChannelOut]
     created_at: datetime
     updated_at: datetime
@@ -95,6 +99,7 @@ def _out(device: Device, channels: Sequence[Channel]) -> DeviceOut:
         external_id=device.external_id,
         name=device.name,
         in_service=device.in_service,
+        plan=None if device.plan is None else PlanPoint.model_validate(device.plan),
         channels=[
             ChannelOut(key=c.key, data_type=c.data_type, unit=c.unit)
             for c in sorted(channels, key=lambda c: c.key)
@@ -193,6 +198,7 @@ async def create_device(body: DeviceCreate, principal: WriteHierarchy, db: Tenan
         device_type_id=device_type.id,
         external_id=body.external_id,
         name=body.name,
+        plan=stored(body.plan),
     )
     db.add(device)
     try:
@@ -262,6 +268,8 @@ async def update_device(
     leaving_service = body.in_service is False and device.in_service
     if body.in_service is not None:
         device.in_service = body.in_service
+    if "plan" in body.model_fields_set:
+        device.plan = stored(body.plan)
     if body.name is not None and body.name != device.name:
         device.name = body.name
         # A self_reporting gateway is named after its device and follows it. Device before

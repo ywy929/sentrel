@@ -15,6 +15,7 @@ from sentrel.devices.cascade import soft_delete_devices, soft_delete_schedules
 from sentrel.devices.models import Device
 from sentrel.errors import Conflict, NotFound
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.hierarchy.plan import PlanRect, stored
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -32,11 +33,13 @@ _NAME_UNIQUE = "uq_zones_site_id_name_live"
 class ZoneCreate(CamelModel):
     name: Name
     description: Description | None = None
+    plan: PlanRect | None = None
 
 
 class ZoneUpdate(CamelPatchModel):
     name: Name | None = None
     description: Description | None = None
+    plan: PlanRect | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
@@ -52,6 +55,7 @@ class ZoneOut(CamelModel):
     site_id: UUID
     name: str
     description: str | None
+    plan: PlanRect | None
     created_at: datetime
     updated_at: datetime
 
@@ -62,6 +66,7 @@ def _out(zone: Zone) -> ZoneOut:
         site_id=zone.site_id,
         name=zone.name,
         description=zone.description,
+        plan=None if zone.plan is None else PlanRect.model_validate(zone.plan),
         created_at=zone.created_at,
         updated_at=zone.updated_at,
     )
@@ -113,7 +118,11 @@ async def create_zone(
 ) -> ZoneOut:
     site = await load_site(db, site_id, lock="share")
     zone = Zone(
-        tenant_id=site.tenant_id, site_id=site.id, name=body.name, description=body.description
+        tenant_id=site.tenant_id,
+        site_id=site.id,
+        name=body.name,
+        description=body.description,
+        plan=stored(body.plan),
     )
     db.add(zone)
     await _flush(db)
@@ -146,6 +155,8 @@ async def update_zone(
         zone.name = body.name
     if "description" in body.model_fields_set:
         zone.description = body.description
+    if "plan" in body.model_fields_set:
+        zone.plan = stored(body.plan)
     await _flush(db)
     return _out(zone)
 

@@ -16,6 +16,7 @@ from sentrel.broker.topics import uplink_topic
 from sentrel.devices.models import Device, Gateway, GatewayKind, Transport
 from sentrel.errors import BadRequest, Conflict, NotFound
 from sentrel.hierarchy.models import Site
+from sentrel.hierarchy.plan import PlanPoint, stored
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
@@ -43,6 +44,7 @@ class GatewayCreate(CamelModel):
     transport: Transport | None = None
     hardware_id: HardwareId | None = None
     integration_id: UUID | None = None
+    plan: PlanPoint | None = None
 
     @model_validator(mode="after")
     def _transport_matches_kind(self) -> Self:
@@ -58,12 +60,13 @@ class GatewayCreate(CamelModel):
 
 class GatewayUpdate(CamelPatchModel):
     name: Name | None = None
+    plan: PlanPoint | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field is required")
-        if self.name is None:
+        if "name" in self.model_fields_set and self.name is None:
             raise ValueError("name cannot be null")
         return self
 
@@ -85,6 +88,7 @@ class GatewayOut(CamelModel):
     broker_credentials_issued_at: datetime | None
     integration_id: UUID | None
     pull: PullMarkers | None
+    plan: PlanPoint | None
     created_at: datetime
     updated_at: datetime
 
@@ -109,6 +113,7 @@ def _out(gateway: Gateway) -> GatewayOut:
             if gateway.kind == "vendor_cloud"
             else None
         ),
+        plan=None if gateway.plan is None else PlanPoint.model_validate(gateway.plan),
         created_at=gateway.created_at,
         updated_at=gateway.updated_at,
     )
@@ -168,6 +173,7 @@ async def create_gateway(
         name=body.name,
         hardware_id=body.hardware_id,
         integration_id=body.integration_id,
+        plan=stored(body.plan),
     )
     db.add(gateway)
     await _flush(db)
@@ -201,7 +207,9 @@ async def get_gateway(gateway_id: UUID, principal: ReadHierarchy, db: TenantDb) 
     return _out(await load_gateway(db, gateway_id))
 
 
-@router.patch("/gateways/{gateway_id}", response_model=GatewayOut, summary="Rename a gateway")
+@router.patch(
+    "/gateways/{gateway_id}", response_model=GatewayOut, summary="Rename or place a gateway"
+)
 async def update_gateway(
     gateway_id: UUID, body: GatewayUpdate, principal: WriteHierarchy, db: TenantDb
 ) -> GatewayOut:
@@ -211,9 +219,10 @@ async def update_gateway(
             "self_reporting_gateway",
             "A self_reporting gateway is named after its device; rename the device instead",
         )
-    if body.name is None:  # refused by the validator
-        raise RuntimeError("a gateway rename has no name")
-    gateway.name = body.name
+    if body.name is not None:
+        gateway.name = body.name
+    if "plan" in body.model_fields_set:
+        gateway.plan = stored(body.plan)
     await db.flush()
     return _out(gateway)
 

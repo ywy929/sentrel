@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -10,6 +11,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from sentrel.db.base import Base, IdMixin, SoftDeleteMixin, TimestampMixin
@@ -37,6 +39,8 @@ class Site(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     timezone: Mapped[str] = mapped_column(Text)
     # Commands are refused while true; changed only through the control routes.
     write_locked: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    # The plan's size in metres, {width, height}; see hierarchy.plan.
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
 
 
 class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
@@ -60,3 +64,5 @@ class Zone(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     site_id: Mapped[UUID] = mapped_column(index=True)
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text, default=None)
+    # Where the zone is on its site's plan, {x, y, width, height} in metres.
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
