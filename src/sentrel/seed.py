@@ -43,7 +43,7 @@ the fakes into compose; a URL an operator set is never touched.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -52,7 +52,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentrel import eastgate
+from sentrel import eastgate as eastgate_module
 from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.broker.credentials import issue_secret
 from sentrel.catalogue.models import DeviceType
@@ -566,14 +566,20 @@ async def _arm_site(session: AsyncSession, summary: SeedSummary, site: Site, adm
 
 
 async def _ensure_schedule(
-    session: AsyncSession, summary: SeedSummary, tenant: Tenant, zone: Zone, device_type: DeviceType
+    session: AsyncSession,
+    summary: SeedSummary,
+    tenant: Tenant,
+    zone: Zone,
+    device_type: DeviceType,
+    name: str = PROFILE_NAME,
+    steps: Sequence[Mapping[str, object]] = PROFILE_STEPS,
 ) -> None:
-    """The demo profile (by name) and, unless the zone has a live schedule, one of it."""
+    """The profile (by name) and, unless the zone has a live schedule, one of it."""
     profile = (
         await session.scalars(
             select(ControlProfile).where(
                 ControlProfile.tenant_id == tenant.id,
-                func.lower(ControlProfile.name) == PROFILE_NAME.lower(),
+                func.lower(ControlProfile.name) == name.lower(),
                 ControlProfile.deleted_at.is_(None),
             )
         )
@@ -581,9 +587,9 @@ async def _ensure_schedule(
     if profile is None:
         profile = ControlProfile(
             tenant_id=tenant.id,
-            name=PROFILE_NAME,
+            name=name,
             device_type_id=device_type.id,
-            steps=[dict(step) for step in PROFILE_STEPS],
+            steps=[dict(step) for step in steps],
         )
         session.add(profile)
         await session.flush()
@@ -667,6 +673,17 @@ async def seed_demo(
                 vendor_base_url,
                 plan=dict(EASTGATE_VENDOR_POINT),
             )
+            for zone_code, freezer in eastgate_zones.items():
+                if zone_code.startswith("f"):  # the freezers defrost twice a day
+                    await _ensure_schedule(
+                        session,
+                        summary,
+                        tenant,
+                        freezer,
+                        types["Refrigeration controller"],
+                        eastgate_module.DEFROST_PROFILE,
+                        eastgate_module.DEFROST_STEPS,
+                    )
             for vendor_id, kind, zone_code in EASTGATE_VENDOR_DEVICES:
                 await _ensure_device(
                     session,
@@ -852,7 +869,7 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
         if type_name in SNAPSHOT_EVERY:
             entry["snapshotEvery"] = SNAPSHOT_EVERY[type_name]
         devices.setdefault(gateway_id, []).append(entry)
-    eastgate.simulate([entry for entries in devices.values() for entry in entries])
+    eastgate_module.simulate([entry for entries in devices.values() for entry in entries])
     issued_at = datetime.now(UTC)
     out: list[dict[str, object]] = []
     for gateway in gateways:
@@ -904,7 +921,7 @@ async def _eastgate_incidents(
         await session.scalars(
             select(Site).where(
                 Site.tenant_id.in_(tenant_ids),
-                Site.slug == eastgate.SLUG,
+                Site.slug == eastgate_module.SLUG,
                 Site.deleted_at.is_(None),
             )
         )
@@ -918,4 +935,4 @@ async def _eastgate_incidents(
         )
     }
     by_hardware = {g.hardware_id: g.id for g in gateways if g.hardware_id is not None}
-    return eastgate.incidents(site.id, zones, by_hardware)
+    return eastgate_module.incidents(site.id, zones, by_hardware)

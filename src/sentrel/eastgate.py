@@ -445,6 +445,17 @@ async def seed_eastgate(
     return site, by_code
 
 
+# ---- the defrost schedule -------------------------------------------------------------------
+# Each freezer's controller defrosts at 06:00 and 18:00 local time; a defrost lasts 30 minutes
+# in the simulator and in the console, so expected and measured can be compared.
+DEFROST_PROFILE = "Eastgate freezer defrost"
+DEFROST_STEPS: list[dict[str, object]] = [
+    {"at": "05:30", "command": "set_setpoint", "params": {"value": -20}},
+    {"at": "06:00", "command": "start_defrost", "params": {}},
+    {"at": "18:00", "command": "start_defrost", "params": {}},
+]
+
+
 # ---- the simulator -------------------------------------------------------------------------
 # Probes report every 30 s (the live chart's fast kind), everything else every minute, cameras
 # never: Eastgate stays inside what the forwarder's one-at-a-time pushes can take.

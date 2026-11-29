@@ -200,3 +200,30 @@ async def test_the_simulator_config_covers_every_eastgate_device_on_the_broker(
     )
     assert len(eastgate) == EASTGATE_DEVICES
     assert eastgate <= simulated
+
+
+async def test_eastgates_freezers_defrost_on_a_schedule(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The console compares a schedule's expected defrost with what the controller measures.
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    for _ in range(2):
+        assert (await cli_runner.invoke(["seed", "--eastgate"])).exit_code == 0
+    rows = (
+        await owner_conn.execute(
+            text(
+                "select z.name, p.steps, s.enabled from zone_schedules s "
+                "join zones z on z.id = s.zone_id join control_profiles p on p.id = s.profile_id "
+                "join sites x on x.id = z.site_id "
+                "where x.slug = 'eastgate' and s.deleted_at is null "
+                "order by z.name"
+            )
+        )
+    ).all()
+    assert [name for name, _, _ in rows] == ["Freezer 1", "Freezer 2", "Freezer 3", "Freezer 4"]
+    for _, steps, enabled in rows:
+        assert enabled
+        assert [(s["at"], s["command"]) for s in steps if s["command"] == "start_defrost"] == [
+            ("06:00", "start_defrost"),
+            ("18:00", "start_defrost"),
+        ]
