@@ -108,6 +108,13 @@ async def test_status_devices_and_alarms_shape(client: httpx.AsyncClient) -> Non
         "secondsSinceLastReport",
         "liveness",
         "livenessReason",
+        "typeId",
+        "plan",
+        "flags",
+        "intervalSeconds",
+        "thresholdSeconds",
+        "thresholdFrom",
+        "consecutivePullFailures",
     }
     assert first["zone"] == {"id": str(back.id), "name": "Back room"}
     assert first["type"] == dtype.name and first["externalId"] == "b-1"

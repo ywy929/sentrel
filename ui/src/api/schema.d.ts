@@ -332,6 +332,23 @@ export interface paths {
         patch: operations["update_device_type_api_v1_device_types__device_type_id__patch"];
         trace?: never;
     };
+    "/api/v1/device-types/{device_type_id}/cadence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report a device type's observed reporting gaps and how a threshold would grade it */
+        get: operations["type_cadence_api_v1_device_types__device_type_id__cadence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -1267,6 +1284,19 @@ export interface components {
             /** Missing */
             missing: string[];
         };
+        /** Cadence */
+        Cadence: {
+            current: components["schemas"]["CurrentGrading"];
+            /** Days */
+            days: number;
+            /** Devices */
+            devices: number;
+            /** Mediangapseconds */
+            medianGapSeconds: number | null;
+            /** P95Gapseconds */
+            p95GapSeconds: number | null;
+            proposed: components["schemas"]["ProposedGrading"] | null;
+        };
         /** ChangeOut */
         ChangeOut: {
             actor: components["schemas"]["Actor"];
@@ -1434,6 +1464,21 @@ export interface components {
             /** Inserted */
             inserted: number;
         };
+        /** CurrentGrading */
+        CurrentGrading: {
+            /** Intervalseconds */
+            intervalSeconds: number | null;
+            /** Neverreported */
+            neverReported: number;
+            /** Overdue */
+            overdue: number | null;
+            /** Reporting */
+            reporting: number | null;
+            /** Staleafterseconds */
+            staleAfterSeconds: number | null;
+            /** Thresholdseconds */
+            thresholdSeconds: number | null;
+        };
         /** DeviceCreate */
         DeviceCreate: {
             /**
@@ -1512,8 +1557,12 @@ export interface components {
         };
         /** DeviceStatus */
         DeviceStatus: {
+            /** Consecutivepullfailures */
+            consecutivePullFailures: number | null;
             /** Externalid */
             externalId: string;
+            /** Flags */
+            flags: components["schemas"]["FlagOut"][];
             /**
              * Id
              * Format: uuid
@@ -1521,6 +1570,8 @@ export interface components {
             id: string;
             /** Inservice */
             inService: boolean;
+            /** Intervalseconds */
+            intervalSeconds: number | null;
             /** Lastreportat */
             lastReportAt: string | null;
             /**
@@ -1532,10 +1583,20 @@ export interface components {
             livenessReason: string | null;
             /** Name */
             name: string;
+            plan: components["schemas"]["PlanPoint"] | null;
             /** Secondssincelastreport */
             secondsSinceLastReport: number | null;
+            /** Thresholdfrom */
+            thresholdFrom: ("type" | "interval" | "vendor_feed") | null;
+            /** Thresholdseconds */
+            thresholdSeconds: number | null;
             /** Type */
             type: string;
+            /**
+             * Typeid
+             * Format: uuid
+             */
+            typeId: string;
             zone: components["schemas"]["Ref"] | null;
         };
         /** DeviceTypeCreate */
@@ -2231,6 +2292,17 @@ export interface components {
             name?: string | null;
             /** Steps */
             steps?: components["schemas"]["StepIn"][] | null;
+        };
+        /** ProposedGrading */
+        ProposedGrading: {
+            /** Neverreported */
+            neverReported: number;
+            /** Overdue */
+            overdue: number | null;
+            /** Reporting */
+            reporting: number | null;
+            /** Staleafterseconds */
+            staleAfterSeconds: number;
         };
         /** PullMarkers */
         PullMarkers: {
@@ -3567,6 +3639,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeviceTypeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    type_cadence_api_v1_device_types__device_type_id__cadence_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                proposedStaleAfter?: number | null;
+            };
+            header?: never;
+            path: {
+                device_type_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cadence"];
                 };
             };
             /** @description Validation Error */

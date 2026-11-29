@@ -5,6 +5,7 @@ Liveness comes from ``devices.liveness`` and alarm state, duration and zone from
 ``alarms.reads``, the same code the MCP tools use, so the table and the assistant agree.
 """
 
+from collections import defaultdict
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -16,10 +17,13 @@ from sentrel.alarms import reads
 from sentrel.alarms.models import UNCLEARED_STATUSES, Severity
 from sentrel.alarms.reads import DisplayState
 from sentrel.catalogue.models import DeviceType
+from sentrel.changes.models import ChannelFlag
+from sentrel.changes.schemas import FlagOut, flag_out
 from sentrel.clock import server_now
 from sentrel.devices.liveness import device_liveness
 from sentrel.devices.models import Device
 from sentrel.hierarchy.models import Zone
+from sentrel.hierarchy.plan import PlanPoint
 from sentrel.hierarchy.routes_sites import load_site
 from sentrel.identity.deps import TenantDb, require
 from sentrel.schemas import CamelModel
@@ -49,6 +53,13 @@ class DeviceStatus(CamelModel):
     seconds_since_last_report: int | None
     liveness: Literal["reporting", "silent", "unknown"]
     liveness_reason: str | None
+    type_id: UUID
+    plan: PlanPoint | None
+    flags: list[FlagOut]
+    interval_seconds: int | None
+    threshold_seconds: int | None
+    threshold_from: Literal["type", "interval", "vendor_feed"] | None
+    consecutive_pull_failures: int | None
 
 
 class AlarmStatus(CamelModel):
@@ -101,6 +112,14 @@ async def site_status(site_id: UUID, db: TenantDb) -> SiteStatus:
     truncated = len(rows) > DEVICE_CAP
     rows = rows[:DEVICE_CAP]
     live = await device_liveness(db, [device.id for device, _, _ in rows], now)
+    flags: dict[UUID, list[ChannelFlag]] = defaultdict(list)
+    if rows:
+        for flag in await db.scalars(
+            select(ChannelFlag)
+            .where(ChannelFlag.device_id.in_([device.id for device, _, _ in rows]))
+            .order_by(ChannelFlag.channel_key)
+        ):
+            flags[flag.device_id].append(flag)
     devices = [
         DeviceStatus(
             id=device.id,
@@ -113,6 +132,13 @@ async def site_status(site_id: UUID, db: TenantDb) -> SiteStatus:
             seconds_since_last_report=live[device.id].seconds_since,
             liveness=live[device.id].state,
             liveness_reason=live[device.id].reason,
+            type_id=device.device_type_id,
+            plan=None if device.plan is None else PlanPoint.model_validate(device.plan),
+            flags=[flag_out(f) for f in flags[device.id]],
+            interval_seconds=live[device.id].interval_seconds,
+            threshold_seconds=live[device.id].threshold_seconds,
+            threshold_from=live[device.id].threshold_from,
+            consecutive_pull_failures=live[device.id].consecutive_pull_failures,
         )
         for device, type_name, zone in rows
     ]

@@ -43,6 +43,9 @@ from sentrel.telemetry.receptions import ReceptionRow
 from sentrel.vendors.models import VendorIntegration
 
 State = Literal["reporting", "silent", "unknown"]
+# Where the threshold in force came from: the type's staleAfter, three of its intervals, or a
+# vendor feed's pull interval widening either.
+ThresholdFrom = Literal["type", "interval", "vendor_feed"]
 Reason = Literal[
     "out_of_service", "no_expected_interval", "never_reported", "feed_down", "gateway_silent"
 ]
@@ -54,6 +57,21 @@ class Liveness:
     seconds_since: int | None
     state: State
     reason: Reason | None = None
+    interval_seconds: int | None = None
+    threshold_seconds: int | None = None
+    threshold_from: ThresholdFrom | None = None
+    # A vendor feed's pulls that failed in a row, for the triage line; None off a vendor feed.
+    consecutive_pull_failures: int | None = None
+
+
+def threshold_in_force(row: Any) -> tuple[int | None, ThresholdFrom | None]:
+    """The silence threshold the sweep applies to this device, and where it came from."""
+    base = silence_threshold(row.reporting_interval_seconds, row.stale_after_seconds)
+    if base is None:
+        return None, None
+    source: ThresholdFrom = "type" if row.stale_after_seconds is not None else "interval"
+    widened = vendor_silence_threshold(base, row.pull_interval_seconds)
+    return widened, ("vendor_feed" if widened > base else source)
 
 
 def _judge(
@@ -182,5 +200,17 @@ async def device_liveness(
         last: datetime | None = row.last_report
         state, reason = _judge(row, last, row.gateway_id in silent_gateways, now)
         seconds = max(0, int((now - last).total_seconds())) if last is not None else None
-        result[row.id] = Liveness(last, seconds, state, reason)
+        threshold, source = threshold_in_force(row)
+        result[row.id] = Liveness(
+            last,
+            seconds,
+            state,
+            reason,
+            interval_seconds=row.reporting_interval_seconds,
+            threshold_seconds=threshold,
+            threshold_from=source,
+            consecutive_pull_failures=(
+                row.consecutive_pull_failures if row.gateway_kind == "vendor_cloud" else None
+            ),
+        )
     return result
