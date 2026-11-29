@@ -22,7 +22,7 @@ dependencies = [
     "boto3>=1.44.9",
     "google-cloud-storage>=3.17.1",
     "mcp>=1.30.0,<2",
-    "google-genai>=2.34.0,<3",
+    "google-genai>=2.34.0,<4",
     "anyio>=4.16.0,<5",
 ]
 
