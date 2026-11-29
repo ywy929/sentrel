@@ -183,6 +183,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a token for another tenant the caller belongs to
+         * @description A user moves between their tenants without signing in again. A tenant they do not
+         *     belong to, or one deleted, is the same 401 as a wrong password: it reveals nothing.
+         *
+         *     The new token keeps the presented token's expiry, so a switch never extends a session;
+         *     switching to the tenant the token is already for is refused.
+         */
+        post: operations["switch_api_v1_auth_switch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commands": {
         parameters: {
             query?: never;
@@ -513,7 +537,7 @@ export interface paths {
         delete: operations["delete_gateway_api_v1_gateways__gateway_id__delete"];
         options?: never;
         head?: never;
-        /** Rename a gateway */
+        /** Rename or place a gateway */
         patch: operations["update_gateway_api_v1_gateways__gateway_id__patch"];
         trace?: never;
     };
@@ -1153,13 +1177,36 @@ export interface components {
         };
         /** ChannelSpec */
         ChannelSpec: {
+            /** Additive */
+            additive?: boolean | null;
             /**
              * Datatype
              * @enum {string}
              */
             dataType: "number" | "integer" | "boolean" | "string";
+            /** Isrunning */
+            isRunning?: boolean | null;
             /** Key */
             key: string;
+            /** Kind */
+            kind?: ("state" | "measurement") | null;
+            /** Label */
+            label?: string | null;
+            /** Outof */
+            outOf?: string | null;
+            /** Period */
+            period?: ("hour" | "day") | null;
+            /** Quantity */
+            quantity?: ("energy" | "power") | null;
+            /** Resets */
+            resets?: ("daily" | "monthly") | null;
+            /** Runningtotal */
+            runningTotal?: boolean | null;
+            /** Statewords */
+            stateWords?: [
+                string,
+                string
+            ] | null;
             /** Unit */
             unit?: string | null;
         };
@@ -1264,6 +1311,7 @@ export interface components {
             gatewayId?: string | null;
             /** Name */
             name: string;
+            plan?: components["schemas"]["PlanPoint"] | null;
             /**
              * Zoneid
              * Format: uuid
@@ -1300,6 +1348,7 @@ export interface components {
             inService: boolean;
             /** Name */
             name: string;
+            plan: components["schemas"]["PlanPoint"] | null;
             /**
              * Updatedat
              * Format: date-time
@@ -1370,10 +1419,19 @@ export interface components {
             decoder: string;
             /** Description */
             description?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /**
+             * Lead
+             * @default []
+             */
+            lead: string[];
             /** Name */
             name: string;
             /** Reportingintervalseconds */
             reportingIntervalSeconds?: number | null;
+            /** Service */
+            service?: string | null;
             /** Staleafterseconds */
             staleAfterSeconds?: number | null;
         };
@@ -1399,10 +1457,16 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Kind */
+            kind: string | null;
+            /** Lead */
+            lead: string[];
             /** Name */
             name: string;
             /** Reportingintervalseconds */
             reportingIntervalSeconds: number | null;
+            /** Service */
+            service: string | null;
             /** Staleafterseconds */
             staleAfterSeconds: number | null;
             /**
@@ -1423,23 +1487,30 @@ export interface components {
             decoder?: string | null;
             /** Description */
             description?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Lead */
+            lead?: string[] | null;
             /** Name */
             name?: string | null;
             /** Reportingintervalseconds */
             reportingIntervalSeconds?: number | null;
+            /** Service */
+            service?: string | null;
             /** Staleafterseconds */
             staleAfterSeconds?: number | null;
         };
         /**
          * DeviceUpdate
-         * @description Only the name, the zone and the in-service flag can change; a type, gateway, or external
-         *     id field is a 422.
+         * @description Only the name, the zone, the in-service flag and the plan point can change; a type,
+         *     gateway, or external id field is a 422.
          */
         DeviceUpdate: {
             /** Inservice */
             inService?: boolean | null;
             /** Name */
             name?: string | null;
+            plan?: components["schemas"]["PlanPoint"] | null;
             /** Zoneid */
             zoneId?: string | null;
         };
@@ -1526,6 +1597,7 @@ export interface components {
             kind: "physical" | "vendor_cloud";
             /** Name */
             name: string;
+            plan?: components["schemas"]["PlanPoint"] | null;
             /** Transport */
             transport?: ("broker" | "vendor_api") | null;
         };
@@ -1554,6 +1626,7 @@ export interface components {
             kind: "physical" | "vendor_cloud" | "self_reporting";
             /** Name */
             name: string;
+            plan: components["schemas"]["PlanPoint"] | null;
             pull: components["schemas"]["PullMarkers"] | null;
             /**
              * Siteid
@@ -1575,6 +1648,7 @@ export interface components {
         GatewayUpdate: {
             /** Name */
             name?: string | null;
+            plan?: components["schemas"]["PlanPoint"] | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1711,9 +1785,13 @@ export interface components {
             kind: "user" | "service";
             /** Platformadmin */
             platformAdmin: boolean;
+            /** Role */
+            role: string | null;
             /** Scopes */
             scopes: string[];
             tenant: components["schemas"]["TenantRef"] | null;
+            /** Tenants */
+            tenants: components["schemas"]["TenantMembership"][];
         };
         /** MemberCreate */
         MemberCreate: {
@@ -1902,6 +1980,31 @@ export interface components {
             max?: number | null;
             /** Min */
             min?: number | null;
+        };
+        /** PlanPoint */
+        PlanPoint: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /** PlanRect */
+        PlanRect: {
+            /** Height */
+            height: number;
+            /** Width */
+            width: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /** PlanSize */
+        PlanSize: {
+            /** Height */
+            height: number;
+            /** Width */
+            width: number;
         };
         /** ProfileCreate */
         ProfileCreate: {
@@ -2183,6 +2286,7 @@ export interface components {
         SiteCreate: {
             /** Name */
             name: string;
+            plan?: components["schemas"]["PlanSize"] | null;
             /** Slug */
             slug: string;
             /** Timezone */
@@ -2202,6 +2306,7 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            plan: components["schemas"]["PlanSize"] | null;
             /** Slug */
             slug: string;
             /** Timezone */
@@ -2245,6 +2350,7 @@ export interface components {
         SiteUpdate: {
             /** Name */
             name?: string | null;
+            plan?: components["schemas"]["PlanSize"] | null;
             /** Timezone */
             timezone?: string | null;
         };
@@ -2299,10 +2405,29 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** SwitchRequest */
+        SwitchRequest: {
+            /** Tenant */
+            tenant: string;
+        };
         /** TenantCreate */
         TenantCreate: {
             /** Name */
             name: string;
+            /** Slug */
+            slug: string;
+        };
+        /** TenantMembership */
+        TenantMembership: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Role */
+            role: string;
             /** Slug */
             slug: string;
         };
@@ -2433,6 +2558,7 @@ export interface components {
             description?: string | null;
             /** Name */
             name: string;
+            plan?: components["schemas"]["PlanRect"] | null;
         };
         /** ZoneOut */
         ZoneOut: {
@@ -2450,6 +2576,7 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            plan: components["schemas"]["PlanRect"] | null;
             /**
              * Siteid
              * Format: uuid
@@ -2467,6 +2594,7 @@ export interface components {
             description?: string | null;
             /** Name */
             name?: string | null;
+            plan?: components["schemas"]["PlanRect"] | null;
         };
         /** _Capabilities */
         _Capabilities: {
@@ -2814,6 +2942,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeResponse"];
+                };
+            };
+        };
+    };
+    switch_api_v1_auth_switch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

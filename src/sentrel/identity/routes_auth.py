@@ -8,11 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.db.deps import SystemDb
-from sentrel.errors import BadRequest, Forbidden, Unauthenticated
+from sentrel.errors import BadRequest, Conflict, Forbidden, Unauthenticated
 from sentrel.identity.deps import CurrentPrincipal
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import dummy_hash, normalize_email, verify_password
-from sentrel.identity.tokens import issue_access_token
+from sentrel.identity.tokens import decode_access_token, issue_access_token
 from sentrel.schemas import CamelModel, StorableText
 from sentrel.settings import Settings
 from sentrel.tenancy.models import Tenant
@@ -171,15 +171,25 @@ async def switch(
     body: SwitchRequest, principal: CurrentPrincipal, request: Request, db: SystemDb
 ) -> LoginResponse:
     """A user moves between their tenants without signing in again. A tenant they do not
-    belong to, or one deleted, is the same 401 as a wrong password: it reveals nothing."""
+    belong to, or one deleted, is the same 401 as a wrong password: it reveals nothing.
+
+    The new token keeps the presented token's expiry, so a switch never extends a session;
+    switching to the tenant the token is already for is refused."""
     if principal.kind != "user":
         raise Forbidden("Only a signed-in user can switch tenants")
     settings: Settings = request.app.state.settings
     match = [m for m in await _memberships(db, principal.id) if m.slug == body.tenant]
     if not match:
         raise Unauthenticated()
+    if match[0].id == principal.tenant_id:
+        raise Conflict("same_tenant", "The token is already for this tenant")
+    # The principal came from this bearer token (a user's), so it decodes.
+    presented = request.headers["authorization"].split(" ", 1)[1].strip()
     token, expires_in = issue_access_token(
-        user_id=principal.id, tenant_id=match[0].id, settings=settings
+        user_id=principal.id,
+        tenant_id=match[0].id,
+        settings=settings,
+        expires_at=decode_access_token(presented, settings).expires_at,
     )
     return LoginResponse(
         access_token=token,

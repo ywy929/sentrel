@@ -43,6 +43,7 @@ All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON i
 | --- | --- | --- |
 | POST | `/auth/login` | none (unauthenticated) |
 | GET | `/auth/me` | any credential |
+| POST | `/auth/switch` | a signed-in user (not a service key) |
 | POST, GET | `/tenants` | `tenants:manage` |
 | GET, PATCH, DELETE | `/tenants/{id}` | `tenants:manage` |
 | POST, GET | `/members` | `members:manage` |
@@ -56,7 +57,9 @@ All under `/api/v1`. Send `Authorization: Bearer <token or service key>`; JSON i
 
 - **No server-side sign-out.** There is no refresh token and no revocation list: an access token
   stays valid until it expires (`SENTREL_ACCESS_TOKEN_MINUTES`, 60 by default). The role is
-  read on every request, not from the token, so a role change applies at once.
+  read on every request, not from the token, so a role change applies at once. Switching
+  tenant (`/auth/switch`) issues a token for another of the user's tenants with the same
+  expiry as the one presented, so it never extends a session.
 - **No password change or reset.** A password is set once: by `sentrel admin create-user`, by
   `POST /members` when it creates the user, or by the seed.
 - **No single sign-on.** Email and password, or a service key; no OAuth or SAML.

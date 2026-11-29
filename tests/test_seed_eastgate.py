@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.conftest import CliRunner
 
 PASSWORD = "seed-password-for-tests"
-EASTGATE_DEVICES = 270
+EASTGATE_DEVICES = 270  # on Eastgate's own broker gateways
+EASTGATE_VENDOR_DEVICES = {"pb-eastgate-1", "pb-eastgate-2", "pb-eastgate-3"}
 
 
 async def _one(conn: AsyncConnection, sql: str, **params: object) -> int:
@@ -45,12 +46,64 @@ async def test_the_seed_creates_eastgate(
     assert tenant == "northwind-cold"
     assert await _one(owner_conn, "select count(*) from zones where site_id = :s", s=site) == 12
     physical = "select count(*) from gateways where site_id = :s and kind = 'physical'"
-    assert await _one(owner_conn, physical, s=site) == 4
+    assert await _one(owner_conn, physical, s=site) == 3
     devices = (
         "select count(*) from devices d join zones z on z.id = d.zone_id "
         "where z.site_id = :s and d.deleted_at is null"
     )
-    assert await _one(owner_conn, devices, s=site) == EASTGATE_DEVICES
+    assert await _one(owner_conn, devices, s=site) == EASTGATE_DEVICES + len(
+        EASTGATE_VENDOR_DEVICES
+    )
+
+
+async def test_eastgate_has_a_vendor_cloud_gateway_beside_quaysides(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Four gateways, one of them a vendor cloud that can be made to fail; the first site keeps
+    # its own vendor gateway and devices on the same integration.
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    for _ in range(2):  # and a second run changes nothing
+        assert (await cli_runner.invoke(["seed", "--eastgate"])).exit_code == 0
+    rows = (
+        await owner_conn.execute(
+            text(
+                "select s.slug, g.plan is not null as placed, "
+                "array_agg(d.external_id order by d.external_id) "
+                "from gateways g join sites s on s.id = g.site_id "
+                "join vendor_integrations i on i.id = g.integration_id "
+                "join tenants t on t.id = g.tenant_id "
+                "left join devices d on d.gateway_id = g.id and d.deleted_at is null "
+                "where g.kind = 'vendor_cloud' and i.vendor = 'polarbase' "
+                "and t.slug = 'northwind-cold' "
+                "and g.deleted_at is null group by s.slug, g.plan"
+            )
+        )
+    ).all()
+    by_site = {slug: (placed, set(ids)) for slug, placed, ids in rows}
+    assert by_site["eastgate"] == (True, EASTGATE_VENDOR_DEVICES)
+    others = [ids for slug, (_, ids) in by_site.items() if slug != "eastgate"]
+    assert others == [{"pb-fridge-1", "pb-room-1", "pb-room-2"}]
+    site = await _site_id(owner_conn)
+    assert (
+        await _one(
+            owner_conn,
+            "select count(*) from gateways where site_id = :s and deleted_at is null "
+            "and kind in ('physical', 'vendor_cloud')",
+            s=site,
+        )
+        == 4
+    )
+
+
+def test_the_fake_vendor_cloud_serves_eastgates_devices_only_with_eastgate() -> None:
+    from sentrel.seed import fakevendor_configs
+
+    def served(eastgate: bool) -> set[str]:
+        configs = fakevendor_configs({"polarbase": "s", "chillnet": "s"}, eastgate=eastgate)
+        return {d.vendor_id for d in configs["polarbase"].devices}
+
+    assert EASTGATE_VENDOR_DEVICES <= served(True)
+    assert not EASTGATE_VENDOR_DEVICES & served(False)
 
 
 async def test_a_second_seed_run_changes_nothing(

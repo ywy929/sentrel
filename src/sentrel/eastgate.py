@@ -1,12 +1,14 @@
 """Eastgate Distribution Centre: an opt-in demo site at the scale an operations console needs.
 
 ``sentrel seed --eastgate`` adds it to the first demo tenant: a warehouse with a 120 x 80 m
-plan, twelve zones laid out as rooms (four freezers, five chillers, three docks), four physical
-gateways and 270 devices. Freezers and chillers have a controller, probes, two door sensors and
-a compressor meter; freezers also have a zone meter that sums the room; docks have probes and
-doors; six zones have a camera. A few probes have no plan point and a few are out of service, as
-a real fleet does. It also declares, on the tenant's device types, how a console should show
-them (labels, lead readings, the running marker, energy and power).
+plan, twelve zones laid out as rooms (four freezers, five chillers, three docks), three
+physical gateways (one per row of rooms) and 270 devices behind them; the seed adds a fourth,
+a vendor cloud gateway on the polarbase demo integration, with three more devices. Freezers
+and chillers have a controller, probes, two door sensors and a compressor meter; freezers also
+have a zone meter that sums the room; docks have probes and doors; six zones have a camera. A
+few probes have no plan point and a few are out of service, as a real fleet does. It also
+declares, on the tenant's device types, how a console should show them (labels, lead
+readings, the running marker, energy and power).
 
 Like the rest of the seed it is idempotent: what exists is found, never updated, except that a
 type which declares nothing gets the declarations below.
@@ -166,8 +168,17 @@ def _zones() -> list[ZoneSpec]:
 
 
 ZONES = _zones()
-GATEWAY_LETTERS = "abcd"
-GATEWAY_POINTS = [(30.0, 27.0), (90.0, 27.0), (30.0, 53.0), (90.0, 53.0)]
+GATEWAY_LETTERS = "abc"
+# One gateway per row of four rooms, on the corridor below it.
+GATEWAY_POINTS = [(60.0, 27.0), (60.0, 53.0), (60.0, 79.0)]
+# The vendor cloud's devices, by vendor id: (kind, zone code). Its gateway sits by the office.
+VENDOR = "polarbase"
+VENDOR_DEVICES = [
+    ("pb-eastgate-1", "fridge", "f1"),
+    ("pb-eastgate-2", "room", "c1"),
+    ("pb-eastgate-3", "room", "d1"),
+]
+VENDOR_GATEWAY_POINT = {"x": 118.0, "y": 79.0}
 # Probes taken out of service by "operators", by (zone code, probe number).
 OUT_OF_SERVICE = {("c3", 19), ("c3", 20), ("d3", 10), ("f4", 22)}
 
@@ -295,8 +306,10 @@ async def seed_eastgate(
     summary: Summary,
     tenant: Tenant,
     base_types: dict[str, list[dict[str, object]]],
-) -> None:
-    """Add Eastgate to ``tenant`` (the first demo tenant), with the console's declarations."""
+) -> tuple[Site, dict[str, Zone]]:
+    """Add Eastgate to ``tenant`` (the first demo tenant), with the console's declarations.
+
+    Returns the site and its zones by code, for the vendor lane the seed adds beside it."""
     types = {
         name: await _type(session, summary, tenant, name, channels)
         for name, channels in {**base_types, **NEW_TYPES}.items()
@@ -340,6 +353,7 @@ async def seed_eastgate(
             summary.created["gateways"] += 1
         gateways.append(gateway)
 
+    by_code: dict[str, Zone] = {}
     for index, spec in enumerate(ZONES):
         rect = zone_rect(index)
         zone = (
@@ -356,7 +370,8 @@ async def seed_eastgate(
             session.add(zone)
             await session.flush()
             summary.created["zones"] += 1
-        gateway = gateways[index // 3]
+        by_code[spec.code] = zone
+        gateway = gateways[index // 4]
         prefix = f"{SLUG}-{spec.code}"
         x, y = rect["x"], rect["y"]
         if spec.controller:
@@ -426,3 +441,4 @@ async def seed_eastgate(
                 None,
                 {"x": x + 14.0, "y": y + 23.5},
             )
+    return site, by_code

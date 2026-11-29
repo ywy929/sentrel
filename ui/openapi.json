@@ -5318,7 +5318,7 @@
     },
     "/api/v1/auth/switch": {
       "post": {
-        "description": "A user moves between their tenants without signing in again. A tenant they do not\nbelong to, or one deleted, is the same 401 as a wrong password: it reveals nothing.",
+        "description": "A user moves between their tenants without signing in again. A tenant they do not\nbelong to, or one deleted, is the same 401 as a wrong password: it reveals nothing.\n\nThe new token keeps the presented token's expiry, so a switch never extends a session;\nswitching to the tenant the token is already for is refused.",
         "operationId": "switch_api_v1_auth_switch_post",
         "requestBody": {
           "content": {

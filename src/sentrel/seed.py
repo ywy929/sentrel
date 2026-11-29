@@ -60,6 +60,9 @@ from sentrel.control.models import ControlProfile, SiteWriteLockEvent, ZoneSched
 from sentrel.control.spec import Commands
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
+from sentrel.eastgate import VENDOR as EASTGATE_VENDOR
+from sentrel.eastgate import VENDOR_DEVICES as EASTGATE_VENDOR_DEVICES
+from sentrel.eastgate import VENDOR_GATEWAY_POINT as EASTGATE_VENDOR_POINT
 from sentrel.eastgate import seed_eastgate
 from sentrel.fakevendors.data import FakeConfig, FakeDevice
 from sentrel.hierarchy.models import Site, Zone
@@ -214,12 +217,19 @@ DEFAULT_VENDOR_BASE_URL = "http://localhost:{port}"
 _VENDOR_PULL_INTERVAL_S = 60
 
 
-def fakevendor_configs(secrets: dict[str, str]) -> dict[str, FakeConfig]:
-    """The fake cloud configs for ``VENDOR_DEMO``, by vendor slug, with the given secrets."""
+def fakevendor_configs(secrets: dict[str, str], *, eastgate: bool = False) -> dict[str, FakeConfig]:
+    """The fake cloud configs for ``VENDOR_DEMO``, by vendor slug, with the given secrets; with
+    ``eastgate``, the polarbase cloud also serves Eastgate's vendor devices."""
+    extra: dict[str, list[tuple[str, str]]] = (
+        {EASTGATE_VENDOR: [(v, k) for v, k, _ in EASTGATE_VENDOR_DEVICES]} if eastgate else {}
+    )
     return {
         slug: FakeConfig(
             secret=secrets[slug],
-            devices=[FakeDevice(vendor_id=v, kind=k) for v, k in devices],
+            devices=[
+                FakeDevice(vendor_id=v, kind=k)
+                for v, k in [*devices, *extra.get(slug, [])]
+            ],
         )
         for slug, (_, _, devices) in VENDOR_DEMO.items()
     }
@@ -377,9 +387,15 @@ async def _get_or_create_gateway(
 
 
 async def _get_or_create_vendor_gateway(
-    session: AsyncSession, summary: SeedSummary, site: Site, vendor: str, base_url_template: str
+    session: AsyncSession,
+    summary: SeedSummary,
+    site: Site,
+    vendor: str,
+    base_url_template: str,
+    plan: dict[str, float] | None = None,
 ) -> Gateway:
-    """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``.
+    """The tenant's integration for ``vendor`` and its ``vendor_cloud`` gateway in ``site``
+    (one integration may serve gateways in several sites).
 
     The demo integration is found by vendor and demo credential ref, not by name, so one an
     operator renamed is still reused rather than duplicated. One still on the default base URL
@@ -422,6 +438,7 @@ async def _get_or_create_vendor_gateway(
             select(Gateway).where(
                 Gateway.tenant_id == site.tenant_id,
                 Gateway.integration_id == integration.id,
+                Gateway.site_id == site.id,
                 Gateway.deleted_at.is_(None),
             )
         )
@@ -434,6 +451,7 @@ async def _get_or_create_vendor_gateway(
             transport="vendor_api",
             name=f"{name} gateway",
             integration_id=integration.id,
+            plan=plan,
         )
         session.add(gateway)
         await session.flush()
@@ -640,7 +658,27 @@ async def seed_demo(
         }
 
         if eastgate and tenant_number == 0:
-            await seed_eastgate(session, summary, tenant, DEVICE_TYPES)
+            eastgate_site, eastgate_zones = await seed_eastgate(
+                session, summary, tenant, DEVICE_TYPES
+            )
+            eastgate_gateway = await _get_or_create_vendor_gateway(
+                session,
+                summary,
+                eastgate_site,
+                EASTGATE_VENDOR,
+                vendor_base_url,
+                plan=dict(EASTGATE_VENDOR_POINT),
+            )
+            for vendor_id, kind, zone_code in EASTGATE_VENDOR_DEVICES:
+                await _ensure_device(
+                    session,
+                    summary,
+                    eastgate_zones[zone_code],
+                    types[_VENDOR_TYPES[kind]],
+                    vendor_id,
+                    f"{EASTGATE_VENDOR.capitalize()} {vendor_id}",
+                    eastgate_gateway,
+                )
 
         for site_number, (site_slug, site_name, timezone, zone_names) in enumerate(sites):
             site_zones: list[Zone] = []

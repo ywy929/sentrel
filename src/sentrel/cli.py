@@ -203,7 +203,7 @@ async def _seed(
     )
 
 
-def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
+def _write_fakevendor_configs(directory: Path, show_secrets: bool, eastgate: bool = False) -> None:
     """Write ``<vendor>.json`` per fake cloud into ``directory`` and print the ``export`` lines
     the server needs, ready to paste into a shell. A secret set in this process's environment
     (``SENTREL_VENDOR_SECRET_<ref>``, what the server resolves) wins; otherwise one already in a
@@ -220,7 +220,7 @@ def _write_fakevendor_configs(directory: Path, show_secrets: bool) -> None:
         except (OSError, ValidationError):
             kept[slug] = secrets.token_urlsafe(32)
     lines: list[str] = []
-    for slug, config in fakevendor_configs(kept).items():
+    for slug, config in fakevendor_configs(kept, eastgate=eastgate).items():
         _write_private(directory / f"{slug}.json", config.model_dump_json(indent=2) + "\n")
         path = shlex.quote(str(directory / f"{slug}.json"))
         value = shlex.quote(config.secret) if show_secrets else f"$(jq -r .secret {path})"
@@ -363,7 +363,7 @@ def seed(
     elif mcp_key is not None:
         typer.echo(_KEY_NOT_SHOWN.format(what="MCP key", env=settings.env))
     if fakevendor_config_dir is not None:
-        _write_fakevendor_configs(fakevendor_config_dir, show_secrets)
+        _write_fakevendor_configs(fakevendor_config_dir, show_secrets, eastgate)
 
 
 @app.command("scheduler")
