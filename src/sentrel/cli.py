@@ -366,6 +366,27 @@ def seed(
         _write_fakevendor_configs(fakevendor_config_dir, show_secrets, eastgate)
 
 
+@app.command("backfill")
+def backfill(
+    eastgate: Annotated[
+        bool, typer.Option("--eastgate", help="Backfill Eastgate's probes and meters.")
+    ] = False,
+    days: Annotated[int, typer.Option(min=1, max=400, help="Days of hourly history.")] = 400,
+) -> None:
+    """Write hourly history for Eastgate's probes and meters; rows that exist are kept."""
+    from sentrel.backfill import NotSeeded, backfill_eastgate
+
+    if not eastgate:
+        raise _fail("say what to backfill: --eastgate")
+    settings = Settings()
+    configure_logging(settings)
+    try:
+        written = asyncio.run(backfill_eastgate(days))
+    except NotSeeded as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(f"Backfilled {written} readings over {days} days.")
+
+
 @app.command("scheduler")
 def scheduler(
     once: Annotated[bool, typer.Option(help="Run each job once and exit.")] = False,
