@@ -21,7 +21,7 @@ dependencies = [
     "aiomqtt>=2.5.1",
     "boto3>=1.44.9",
     "google-cloud-storage>=3.17.1",
-    "mcp>=1.30.0,<2",
+    "mcp>=1.30.0,<3",
     "google-genai>=2.34.0,<3",
     "anyio>=4.16.0,<5",
 ]
