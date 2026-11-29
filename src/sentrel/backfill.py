@@ -20,7 +20,13 @@ from sentrel import eastgate
 from sentrel.db.session import system_session
 from sentrel.devices.models import Channel, Device
 from sentrel.hierarchy.models import Site, Zone
-from sentrel.simulator import ENERGY_KEY, POWER_KEY, energy_at
+from sentrel.simulator import (
+    ENERGY_KEY,
+    POWER_KEY,
+    energy_at,
+    mean_load_kw,
+    number_base,
+)
 from sentrel.telemetry.models import TelemetryRow
 from sentrel.telemetry.partitions import ensure_months, month_of, next_month
 
@@ -28,8 +34,6 @@ MAX_DAYS = 400
 BATCH_HOURS = 24
 INSERT_ROWS = 2000  # rows per statement, well inside Postgres's bind-parameter limit
 TEMPERATURE_KEY = "air.temperature"
-ROOM_BASES = {"Freezer": -20.0, "Chiller": 3.0, "Dock": 8.0}
-MEAN_POWER_W = 1500.0  # 12 minutes in 20 at 2.4 kW, the rest at 150 W
 
 # (tenant id, device id, external id, channel keys to backfill, zone name)
 BackfillDevice = tuple[UUID, UUID, str, Sequence[str], str]
@@ -44,14 +48,14 @@ def _jitter(*parts: object) -> float:
     return (zlib.crc32("|".join(map(str, parts)).encode("utf-8")) % 2000) / 1000 - 1
 
 
-def _value(external_id: str, key: str, zone: str, at: datetime) -> float:
+def _value(external_id: str, key: str, zone: str, at: datetime) -> float:  # noqa: ARG001
     if key == ENERGY_KEY:
         return round(energy_at(external_id, at), 2)
-    if key == POWER_KEY:
-        return round(MEAN_POWER_W + 100 * _jitter(external_id, at), 1)
-    base = next((v for prefix, v in ROOM_BASES.items() if zone.startswith(prefix)), 5.0)
-    daily = 0.6 * math.sin(2 * math.pi * at.hour / 24)
-    return round(base + daily + 0.2 * _jitter(external_id, at), 2)
+    if key == POWER_KEY:  # the hour's mean: the meter's own mean load
+        return round(mean_load_kw(external_id) * 1000 + 50 * _jitter(external_id, at), 1)
+    # The live simulator's model: the key's base, a little daily swing, inside its spread.
+    daily = 0.15 * math.sin(2 * math.pi * at.hour / 24)
+    return round(number_base(key) + daily + 0.1 * _jitter(external_id, at), 2)
 
 
 def hourly_rows(

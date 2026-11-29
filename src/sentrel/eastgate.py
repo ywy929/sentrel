@@ -472,7 +472,9 @@ INCIDENTS: tuple[tuple[str, str, int, int, int], ...] = (
     ("probe-silent", "probe", 240, 240, 0),
     ("gateway-silent", "gateway", 60, 20, 40),
     ("room-warming", "zone", 180, 45, 20),
-    ("defrost-off-schedule", "controller", 120, 20, 70),
+    # Daily at 10:00 and 22:00 UTC: outside the 06:00 and 18:00 local windows in GMT and BST.
+    ("defrost-off-schedule", "controller", 1440, 20, 600),
+    ("defrost-off-schedule", "controller", 1440, 20, 1320),
     ("door-flood", "site", 90, 10, 5),
 )
 

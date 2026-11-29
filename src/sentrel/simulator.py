@@ -109,6 +109,7 @@ MAX_DEFROST_MINUTES = 240
 # Eastgate's meters: power follows a compressor that runs 12 minutes in 20, and the energy
 # total is a closed-form function of time, so it only grows and the backfill meets it exactly.
 POWER_KEY = "power"
+RUNNING_KEY = "compressor.running"
 ENERGY_KEY = "energy.total"
 RUNNING_W = 2400.0
 IDLE_W = 150.0
@@ -177,11 +178,23 @@ def compressor_running(external_id: str, at: datetime) -> bool:
     return (minute + _crc(external_id) % period) % period < on
 
 
+def mean_load_kw(external_id: str) -> float:
+    """A meter's own mean load, 0.6 to 1.4 kW."""
+    return 0.6 + (_crc(external_id) % 100) / 100 * 0.8
+
+
+def load_scale(external_id: str) -> float:
+    """How a meter's compressor compares with the reference duty's mean (12 minutes in 20 at
+    2.4 kW, the rest at 150 W: 1.5 kW), so its power averages what its energy grows by."""
+    on, period = DUTY_MINUTES
+    reference_kw = (on * RUNNING_W + (period - on) * IDLE_W) / period / 1000
+    return mean_load_kw(external_id) / reference_kw
+
+
 def energy_at(external_id: str, at: datetime) -> float:
-    """A meter's running total in kWh at ``at``: its own mean load (0.6 to 1.4 kW) times the
-    hours since the anchor. Live readings and the backfill both read it, so they agree."""
-    mean_kw = 0.6 + (_crc(external_id) % 100) / 100 * 0.8
-    return mean_kw * max(0.0, (at - ENERGY_ANCHOR).total_seconds()) / 3600
+    """A meter's running total in kWh at ``at``: its mean load times the hours since the anchor.
+    Live readings and the backfill both read it, so they agree."""
+    return mean_load_kw(external_id) * max(0.0, (at - ENERGY_ANCHOR).total_seconds()) / 3600
 
 
 def number_base(key: str) -> float:
@@ -234,12 +247,16 @@ def device_readings(
         elif c.key == POWER_KEY and c.data_type == "number":
             running = compressor_running(device.external_id, at)
             spread = 50.0 if running else 10.0
-            base = RUNNING_W if running else IDLE_W
+            base = (RUNNING_W if running else IDLE_W) * load_scale(device.external_id)
             readings[c.key] = round(base + rng.uniform(-spread, spread), 1)
+        elif c.key == RUNNING_KEY and c.data_type == "boolean":
+            readings[c.key] = compressor_running(device.external_id, at)
         elif c.key == ENERGY_KEY and c.data_type == "number":
             readings[c.key] = round(energy_at(device.external_id, at), 2)
         elif isinstance(until, int | float) and not isinstance(until, bool):
             readings[c.key] = at.timestamp() < until
+        elif c.key == DEFROST_KEY and c.data_type == "boolean":
+            readings[c.key] = False  # no defrost unless a command (or an incident) starts one
         elif previous.get(HOLD_PREFIX + c.key) is True and isinstance(
             held, bool | int | float | str
         ):

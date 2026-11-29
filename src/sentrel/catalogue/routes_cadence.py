@@ -61,6 +61,8 @@ _GAPS = text(
     WITH times AS (
         SELECT DISTINCT device_id, ts FROM telemetry
         WHERE device_id = ANY(:ids) AND ts >= :since
+          -- received as it happened: a backfill or a late batch says nothing about cadence
+          AND received_at - ts < interval '1 hour'
     ),
     gaps AS (
         SELECT extract(epoch FROM ts - lag(ts) OVER (PARTITION BY device_id ORDER BY ts)) AS gap

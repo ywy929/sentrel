@@ -665,6 +665,9 @@ async def seed_demo(
             eastgate_site, eastgate_zones = await seed_eastgate(
                 session, summary, tenant, DEVICE_TYPES
             )
+            # Armed, like the first demo site: its freezers' defrost schedule must send.
+            if admin is not None:
+                await _arm_site(session, summary, eastgate_site, admin)
             eastgate_gateway = await _get_or_create_vendor_gateway(
                 session,
                 summary,

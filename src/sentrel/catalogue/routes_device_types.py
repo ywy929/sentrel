@@ -310,21 +310,26 @@ async def update_device_type(
     if "service" in body.model_fields_set:
         device_type.service = body.service
     device_type.lead = lead
+    recorded = []
     for field, was, now in (
         ("reportingIntervalSeconds", device_type.reporting_interval_seconds, interval),
         ("staleAfterSeconds", device_type.stale_after_seconds, stale_after),
     ):
-        record(
-            db,
-            principal,
-            entity="device_type",
-            entity_id=device_type.id,
-            site_id=None,
-            field=field,
-            before=was,
-            after=now,
-            note=body.note,
+        recorded.append(
+            record(
+                db,
+                principal,
+                entity="device_type",
+                entity_id=device_type.id,
+                site_id=None,
+                field=field,
+                before=was,
+                after=now,
+                note=body.note,
+            )
         )
+    if body.note and not any(recorded):
+        raise _unprocessable("the patch changes nothing the note could explain", "note")
     device_type.reporting_interval_seconds = interval
     device_type.stale_after_seconds = stale_after
     await _flush(db)

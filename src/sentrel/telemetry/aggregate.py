@@ -27,6 +27,15 @@ Fn = Literal["avg", "sum", "growth"]
 
 MAX_SPAN = timedelta(days=92)
 MAX_BUCKETS = 1000
+# Devices times buckets in one answer; beyond it the caller narrows the range or the devices.
+MAX_POINTS = 50_000
+STATEMENT_TIMEOUT = "15s"
+
+
+class TooLarge(Exception):
+    """An answer of more than ``MAX_POINTS`` points."""
+
+
 NUMERIC = ("number", "integer")
 
 
@@ -98,7 +107,7 @@ _GROWTH = text(
     SELECT device_id, date_trunc(:unit, ts, :tz) AS start,
            sum(CASE WHEN prev IS NULL THEN 0
                     WHEN val_num >= prev THEN val_num - prev
-                    ELSE val_num END) AS value,
+                    ELSE greatest(val_num, 0) END) AS value,
            count(*) AS count
     FROM steps
     WHERE ts >= :start
@@ -140,6 +149,10 @@ async def aggregate(
     ids = list((await db.execute(devices)).scalars())
     if not ids:
         return Aggregate(bucket=bucket, fn=fn, timezone=site.timezone, series=[])
+    width = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
+    if len(ids) * ((end - start) / width) > MAX_POINTS:
+        raise TooLarge
+    await db.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
 
     query = _GROWTH if fn == "growth" else text(_PLAIN.text.format(fn=fn))
     query = query.bindparams(bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))

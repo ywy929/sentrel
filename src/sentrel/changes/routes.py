@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy import select
 
 from sentrel.changes.models import Change, ChannelFlag
@@ -16,7 +16,7 @@ from sentrel.errors import NotFound, ValidationFailed
 from sentrel.identity.deps import TenantDb, require
 from sentrel.identity.principal import Principal
 from sentrel.pagination import PageQuery, paginate
-from sentrel.schemas import CamelModel, Note, Page
+from sentrel.schemas import CamelModel, Note, Page, StorableText
 
 router = APIRouter(tags=["changes"])
 
@@ -99,7 +99,11 @@ async def list_changes(
     summary="Report one of a device's channels as faulty or uncalibrated, or change that flag",
 )
 async def put_flag(
-    device_id: UUID, channel_key: str, body: FlagSet, principal: WriteHierarchy, db: TenantDb
+    device_id: UUID,
+    channel_key: Annotated[StorableText, Path()],
+    body: FlagSet,
+    principal: WriteHierarchy,
+    db: TenantDb,
 ) -> FlagOut:
     device = await load_device(db, device_id, lock="update")
     has_channel = await db.scalar(
@@ -140,7 +144,10 @@ async def put_flag(
     summary="Clear the flag on one of a device's channels",
 )
 async def delete_flag(
-    device_id: UUID, channel_key: str, principal: WriteHierarchy, db: TenantDb
+    device_id: UUID,
+    channel_key: Annotated[StorableText, Path()],
+    principal: WriteHierarchy,
+    db: TenantDb,
 ) -> Response:
     device = await load_device(db, device_id, lock="update")
     flag = await db.get(ChannelFlag, (device.tenant_id, device.id, channel_key))

@@ -23,7 +23,7 @@ from sentrel.devices.cascade import soft_delete_devices
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import EXTERNAL_ID_PATTERN, Channel, Device, Gateway
 from sentrel.devices.routes_gateways import load_gateway
-from sentrel.errors import BadRequest, Conflict, NotFound
+from sentrel.errors import BadRequest, Conflict, NotFound, body_error
 from sentrel.hierarchy.models import Site, Zone
 from sentrel.hierarchy.plan import PlanPoint, stored
 from sentrel.hierarchy.routes_sites import load_site
@@ -356,7 +356,7 @@ async def update_device(
         "inService": device.in_service,
         "plan": device.plan,
     }
-    for field, was in before.items():
+    recorded = [
         record(
             db,
             principal,
@@ -368,6 +368,10 @@ async def update_device(
             after=after[field],
             note=body.note,
         )
+        for field, was in before.items()
+    ]
+    if body.note and not any(recorded):
+        raise body_error("note", "the patch changes nothing the note could explain")
     await db.flush()
     if leaving_service:
         # Last, after every row lock (device, then its gateway): the alarm lock comes after

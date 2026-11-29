@@ -82,10 +82,11 @@ def test_power_follows_the_compressor() -> None:
         at = NOW + timedelta(minutes=minute)
         power = device_readings(meter, {}, random.Random(minute), now=at)["power"]
         assert isinstance(power, float)
+        # Each meter's compressor has its own size: running is several times idle, whatever it is.
         if compressor_running("eastgate-f1-cm", at):
-            assert 2300 <= power <= 2500
+            assert power > 900
         else:
-            assert 100 <= power <= 200
+            assert power < 200
     assert any(compressor_running("eastgate-f1-cm", NOW + timedelta(minutes=m)) for m in range(60))
     assert not all(
         compressor_running("eastgate-f1-cm", NOW + timedelta(minutes=m)) for m in range(60)
