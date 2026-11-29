@@ -227,3 +227,32 @@ async def test_eastgates_freezers_defrost_on_a_schedule(
             ("06:00", "start_defrost"),
             ("18:00", "start_defrost"),
         ]
+
+
+async def test_eastgates_door_sensors_raise_an_alarm_when_a_door_opens(
+    cli_runner: CliRunner, owner_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The door flood opens Eastgate's door sensors; without a rule it raised nothing, and the
+    flood rule had nothing to count."""
+    monkeypatch.setenv("SENTREL_SEED_PASSWORD", PASSWORD)
+    assert (await cli_runner.invoke(["seed", "--eastgate"])).exit_code == 0
+    rules = (
+        await owner_conn.execute(
+            text(
+                "select dt.alarm_rules from device_types dt join tenants t on t.id = dt.tenant_id "
+                "where t.slug = 'northwind-cold' and dt.name = 'Door sensor'"
+            )
+        )
+    ).scalar_one()
+    assert [(r["key"], r["condition"]) for r in rules] == [("door_open", "door.open == true")]
+    # A second seed leaves them as they are.
+    assert (await cli_runner.invoke(["seed", "--eastgate"])).exit_code == 0
+    again = (
+        await owner_conn.execute(
+            text(
+                "select dt.alarm_rules from device_types dt join tenants t on t.id = dt.tenant_id "
+                "where t.slug = 'northwind-cold' and dt.name = 'Door sensor'"
+            )
+        )
+    ).scalar_one()
+    assert again == rules

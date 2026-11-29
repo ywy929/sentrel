@@ -45,6 +45,8 @@ has its own tests, including one per permission refusal.
 - `sentrel backfill --eastgate --days N` writes Eastgate's history to meet the live simulator.
 - Simulator incidents on a schedule and on demand: a silent probe, a silent gateway, a warming
   room, a defrost off schedule and a door flood; a fast-reporting kind and a nonsense probe.
+  Eastgate's doors stay shut unless an incident opens them, and its door sensors raise an
+  alarm when one does.
 
 ## 0.10.0 (2026-11-22)
 

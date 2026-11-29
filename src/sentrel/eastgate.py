@@ -22,17 +22,24 @@ from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.catalogue.models import DeviceType
 from sentrel.catalogue.spec import ChannelSpec
 from sentrel.devices.channels import create_channels
 from sentrel.devices.models import Device, Gateway
 from sentrel.hierarchy.models import Site, Zone
+from sentrel.scenarios import DOOR_KEY
 from sentrel.tenancy.models import Tenant
 
 SLUG = "eastgate"
 NAME = "Eastgate Distribution Centre"
 TIMEZONE = "Europe/London"
 PLAN = {"width": 120.0, "height": 80.0}
+
+# Alarm rules for Eastgate's new types, set when a type has none (an operator's rules stay).
+NEW_TYPE_ALARMS: dict[str, list[dict[str, str]]] = {
+    "Door sensor": [{"key": "door_open", "condition": "door.open == true", "severity": "warning"}],
+}
 
 NEW_TYPES: dict[str, list[dict[str, object]]] = {
     "Door sensor": [{"key": "door.open", "dataType": "boolean"}],
@@ -250,6 +257,17 @@ async def _type(
             device_type.kind, device_type.service, device_type.lead = kind, service, lead
             device_type.channels = merged
             await session.flush()
+    rules = NEW_TYPE_ALARMS.get(name)
+    if rules is not None and not device_type.alarm_rules:
+        try:
+            validate_rules(
+                [AlarmRuleSpec.model_validate(r) for r in rules],
+                [ChannelSpec.model_validate(c) for c in device_type.channels],
+            )
+        except ValueError:
+            return device_type  # an operator changed the channels; their type, their call
+        device_type.alarm_rules = [dict(r) for r in rules]
+        await session.flush()
     return device_type
 
 
@@ -480,8 +498,9 @@ INCIDENTS: tuple[tuple[str, str, int, int, int], ...] = (
 
 
 def simulate(entries: list[dict[str, object]]) -> None:
-    """Add Eastgate's cadence, quiet cameras, the nonsense probe and the flood order to its
-    devices' simulator entries (each with ``externalId``); other devices are left alone."""
+    """Add Eastgate's cadence, quiet cameras, shut doors, the nonsense probe and the flood order
+    to its devices' simulator entries (each with ``externalId``); other devices are left
+    alone."""
     doors: list[dict[str, object]] = []
     for entry in entries:
         external_id = str(entry["externalId"])
@@ -491,8 +510,13 @@ def simulate(entries: list[dict[str, object]]) -> None:
             entry["quiet"] = True
             continue
         entry["everySeconds"] = PROBE_SECONDS if "-rs-" in external_id else OTHER_SECONDS
+        # Doors stay shut unless an incident (a door left open, a flood) opens them: a door
+        # flipping at random on every probe raised about 260 alarms an hour, so the flood rule
+        # fired all day and the incidents could not be told from the noise.
+        fixed: dict[str, object] = {DOOR_KEY: False}
         if external_id == NONSENSE_PROBE:
-            entry["fixed"] = {"air.temperature": -200.0}
+            fixed["air.temperature"] = -200.0
+        entry["fixed"] = fixed
         if "-door-" in external_id:
             doors.append(entry)
     for order, entry in enumerate(sorted(doors, key=lambda e: str(e["externalId"]))[:FLOOD_DOORS]):

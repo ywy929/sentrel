@@ -190,6 +190,40 @@ def test_a_door_flood_opens_twelve_doors_inside_five_minutes() -> None:
     assert apply_effects(late, {"door.open": False}, fx)["door.open"] is False
 
 
+def test_eastgates_doors_stay_shut_unless_an_incident_opens_them() -> None:
+    """A door flipping at random on 240 devices raised about 260 alarms an hour: the flood rule
+    fired all day and the incidents could not be told from the noise."""
+    from sentrel import eastgate as eastgate_module
+
+    site = str(uuid.uuid4())
+    entries: list[dict[str, object]] = [
+        {"externalId": "eastgate-f1-rs-01"},
+        {"externalId": "eastgate-f1-door-1"},
+        {"externalId": "eastgate-f1-rs-07"},
+    ]
+    eastgate_module.simulate(entries)
+    door = [
+        {"key": "door.open", "dataType": "boolean"},
+        {"key": "air.temperature", "dataType": "number"},
+    ]
+    probe = _device(**entries[0], siteId=site, channels=door)
+    sensor = _device(**entries[1], siteId=site, channels=door)
+    nonsense = _device(**entries[2], siteId=site, channels=door)
+    rng = random.Random(7)
+    state: dict[str, object] = {}
+    for _ in range(500):
+        for d in (probe, sensor):
+            assert device_readings(d, state, rng, now=NOW)["door.open"] is False
+    assert device_readings(nonsense, {}, rng, now=NOW)["air.temperature"] == -200.0
+    held = effects([_run("door-left-open", "eastgate-f1-rs-01", 10)], NOW, tick_s=5.0)
+    shut = device_readings(probe, {}, rng, now=NOW)
+    assert apply_effects(probe, shut, held)["door.open"] is True
+    flood = effects([_run("door-flood", site, 10)], NOW + timedelta(minutes=6), tick_s=5.0)
+    assert (
+        apply_effects(sensor, device_readings(sensor, {}, rng, now=NOW), flood)["door.open"] is True
+    )
+
+
 # ---- Eastgate's config -----------------------------------------------------------------------
 
 
@@ -212,7 +246,9 @@ async def test_eastgates_simulator_config_holds_its_cadence_cameras_and_incident
     assert probes and all(d["everySeconds"] == 30 for d in probes)
     cameras = [d for d in eastgate if d["externalId"].endswith("-cam")]
     assert cameras and all(d["quiet"] is True for d in cameras)
-    assert [d["externalId"] for d in eastgate if d.get("fixed")] == ["eastgate-f1-rs-07"]
+    temperature = [d["externalId"] for d in eastgate if "air.temperature" in d.get("fixed", {})]
+    assert temperature == ["eastgate-f1-rs-07"]
+    assert all(d["fixed"]["door.open"] is False for d in eastgate if "fixed" in d)
     assert sum(1 for d in eastgate if d.get("floodOrder") is not None) == 12
     # The forwarder pushes one message at a time: Eastgate stays well inside what it can take.
     per_second = sum(1 / d["everySeconds"] for d in eastgate if not d.get("quiet"))
@@ -229,5 +265,5 @@ async def test_eastgates_simulator_config_holds_its_cadence_cameras_and_incident
         s["name"] == "gateway-silent" and (s["everyMinutes"], s["durationMinutes"]) == (60, 20)
         for s in config["scenarios"]
     )
-    assert by_id["eastgate-f1-rs-07"]["fixed"] == {"air.temperature": -200.0}
+    assert by_id["eastgate-f1-rs-07"]["fixed"] == {"door.open": False, "air.temperature": -200.0}
     assert all(d.get("siteId") for d in eastgate)
