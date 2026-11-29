@@ -3,7 +3,7 @@
 import json
 import random
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -167,6 +167,7 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
     gateway_id = uuid.uuid4()
     device_id = uuid.uuid4()
     zone_id = uuid.uuid4()
+    site_id = uuid.uuid4()
     doc = {
         "brokerUrl": "mqtt://localhost:1883",
         "gateways": [
@@ -182,6 +183,11 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                         "deviceId": str(device_id),
                         "snapshotEvery": 3,
                         "zoneId": str(zone_id),
+                        "everySeconds": 30,
+                        "quiet": False,
+                        "fixed": {"air.temperature": -200.0},
+                        "siteId": str(site_id),
+                        "floodOrder": None,
                     }
                 ],
             }
@@ -212,6 +218,9 @@ def test_simulator_config_round_trips(tmp_path: Path) -> None:
                     device_id=device_id,
                     snapshot_every=3,
                     zone_id=zone_id,
+                    every_seconds=30,
+                    fixed={"air.temperature": -200.0},
+                    site_id=site_id,
                 )
             ],
         )
@@ -271,17 +280,24 @@ def test_apply_command_setpoint_defrost_and_garbage() -> None:
     assert state == before
 
 
-def test_defrost_is_true_for_one_uplink_then_resumes_and_setpoint_stays_held() -> None:
+def test_defrost_lasts_its_minutes_then_resumes_and_setpoint_stays_held() -> None:
+    # A defrost holds for its minutes (30 by default), so a schedule's expected defrost can be
+    # compared with what the controller measures; it used to last one uplink.
     rng = random.Random(4)
+    now = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
     state: dict[str, bool | int | float | str] = {}
-    apply_command(MIXED, state, _command("start_defrost"))
-    apply_command(MIXED, state, _command("set_setpoint", value=-19.5))
-    readings = device_readings(MIXED, state, rng)
+    apply_command(MIXED, state, _command("start_defrost"), now=now)
+    apply_command(MIXED, state, _command("set_setpoint", value=-19.5), now=now)
+    readings = device_readings(MIXED, state, rng, now=now)
     assert readings["defrost.active"] is True
     after = _next_state(state, readings)
-    assert after["defrost.active"] is False
+    assert (
+        device_readings(MIXED, after, rng, now=now + timedelta(minutes=29))["defrost.active"]
+        is True
+    )
+    later = device_readings(MIXED, after, rng, now=now + timedelta(minutes=31))
+    assert later["defrost.active"] is False
     assert after["control.setpoint"] == -19.5 and after["hold:control.setpoint"] is True
-    assert device_readings(MIXED, after, rng)["defrost.active"] is False
 
 
 DEVICE_ID = uuid.UUID("11111111-1111-4111-8111-111111111111")

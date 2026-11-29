@@ -14,6 +14,7 @@ Like the rest of the seed it is idempotent: what exists is found, never updated,
 type which declares nothing gets the declarations below.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -442,3 +443,69 @@ async def seed_eastgate(
                 {"x": x + 14.0, "y": y + 23.5},
             )
     return site, by_code
+
+
+# ---- the simulator -------------------------------------------------------------------------
+# Probes report every 30 s (the live chart's fast kind), everything else every minute, cameras
+# never: Eastgate stays inside what the forwarder's one-at-a-time pushes can take.
+PROBE_SECONDS = 30
+OTHER_SECONDS = 60
+NONSENSE_PROBE = f"{SLUG}-f1-rs-07"  # reads -200 C until an operator flags it
+SILENT_PROBE = f"{SLUG}-c2-rs-05"
+OFF_SCHEDULE_CONTROLLER = f"{SLUG}-f2-rc"
+WARMING_ZONE = "Freezer 3"
+SILENT_GATEWAY = f"gw-{SLUG}-c"
+FLOOD_DOORS = 12
+# (name, target kind, every, duration, offset) minutes; the incidents of §15.5.
+INCIDENTS: tuple[tuple[str, str, int, int, int], ...] = (
+    ("probe-silent", "probe", 240, 240, 0),
+    ("gateway-silent", "gateway", 60, 20, 40),
+    ("room-warming", "zone", 180, 45, 20),
+    ("defrost-off-schedule", "controller", 120, 20, 70),
+    ("door-flood", "site", 90, 10, 5),
+)
+
+
+def simulate(entries: list[dict[str, object]]) -> None:
+    """Add Eastgate's cadence, quiet cameras, the nonsense probe and the flood order to its
+    devices' simulator entries (each with ``externalId``); other devices are left alone."""
+    doors: list[dict[str, object]] = []
+    for entry in entries:
+        external_id = str(entry["externalId"])
+        if not external_id.startswith(f"{SLUG}-"):
+            continue
+        if external_id.endswith("-cam"):
+            entry["quiet"] = True
+            continue
+        entry["everySeconds"] = PROBE_SECONDS if "-rs-" in external_id else OTHER_SECONDS
+        if external_id == NONSENSE_PROBE:
+            entry["fixed"] = {"air.temperature": -200.0}
+        if "-door-" in external_id:
+            doors.append(entry)
+    for order, entry in enumerate(sorted(doors, key=lambda e: str(e["externalId"]))[:FLOOD_DOORS]):
+        entry["floodOrder"] = order
+
+
+def incidents(
+    site_id: object, zone_ids: Mapping[str, object], gateway_ids: Mapping[str, object]
+) -> list[dict[str, object]]:
+    """Eastgate's incident schedule for the simulator, given its site, zones by name and
+    gateways by hardware id; an incident whose target an operator removed is left out."""
+    targets: dict[str, object | None] = {
+        "probe": SILENT_PROBE,
+        "gateway": gateway_ids.get(SILENT_GATEWAY),
+        "zone": zone_ids.get(WARMING_ZONE),
+        "controller": OFF_SCHEDULE_CONTROLLER,
+        "site": site_id,
+    }
+    return [
+        {
+            "name": name,
+            "target": str(targets[kind]),
+            "everyMinutes": every,
+            "durationMinutes": duration,
+            "offsetMinutes": offset,
+        }
+        for name, kind, every, duration, offset in INCIDENTS
+        if targets[kind] is not None
+    ]

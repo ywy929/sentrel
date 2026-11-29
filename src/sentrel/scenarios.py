@@ -1,12 +1,16 @@
 """Scenario mode for the MQTT simulator: incidents on a schedule and on demand.
 
-A run is ``(name, target, started_at, ends_at)``. Three scenarios exist:
+A run is ``(name, target, started_at, ends_at)``. These scenarios exist:
 
 - ``room-warming`` (target: a zone id): ``air.temperature`` of the zone's devices reads its walk
   plus 1.0 C per whole minute since the start, capped at +8 C;
 - ``door-left-open`` (target: a device external id): ``door.open`` reads ``true``;
 - ``gateway-silent`` (target: a gateway id): the gateway publishes nothing. Silence wins over
   every other effect on that gateway's devices.
+- ``probe-silent`` (target: a device external id): that one device publishes nothing;
+- ``defrost-off-schedule`` (target: a controller's external id): ``defrost.active`` reads true;
+- ``door-flood`` (target: a site id): the site's doors with a ``floodOrder`` open one after
+  another, ``FLOOD_STEP_S`` apart, so twelve open inside five minutes.
 
 ``effects`` turns the active runs into what one tick does; the simulator applies it to what it
 publishes and never to its walk state, so readings return to the walk when a run ends.
@@ -23,8 +27,8 @@ import logging
 import math
 import secrets
 import socket
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, get_args
 from uuid import UUID
@@ -43,7 +47,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("sentrel.simulator")
 
-ScenarioName = Literal["room-warming", "door-left-open", "gateway-silent"]
+ScenarioName = Literal[
+    "room-warming",
+    "door-left-open",
+    "gateway-silent",
+    "probe-silent",
+    "defrost-off-schedule",
+    "door-flood",
+]
 NAMES: tuple[ScenarioName, ...] = get_args(ScenarioName)
 
 WARM_STEP_C = 1.0  # per minute
@@ -52,6 +63,8 @@ MIN_RUN_MINUTES = 1
 MAX_RUN_MINUTES = 240
 TEMPERATURE_KEY = "air.temperature"
 DOOR_KEY = "door.open"
+DEFROST_KEY = "defrost.active"
+FLOOD_STEP_S = 25.0
 DEFAULT_TICK_S = 60.0
 DEFAULT_CONTROL_HOST = "127.0.0.1"
 DEFAULT_CONTROL_PORT = 8765
@@ -95,6 +108,9 @@ class Effects:
     warm_zones: dict[str, float]  # zone id -> degrees C added to air.temperature
     held_doors: set[str]  # device external ids whose door.open reads true
     silent_gateways: set[str]  # gateway ids that publish nothing
+    silent_devices: frozenset[str] = frozenset()  # device external ids that publish nothing
+    defrosting: frozenset[str] = frozenset()  # controller external ids reading defrost.active
+    floods: Mapping[str, float] = field(default_factory=dict)  # site id -> seconds since start
 
 
 NO_EFFECTS = Effects(warm_zones={}, held_doors=set(), silent_gateways=set())
@@ -113,17 +129,34 @@ def effects(runs: Iterable[ScenarioRun], now: datetime, tick_s: float = DEFAULT_
     warm: dict[str, float] = {}
     doors: set[str] = set()
     silent: set[str] = set()
+    quiet: set[str] = set()
+    defrosting: set[str] = set()
+    floods: dict[str, float] = {}
     for run in runs:
         if not run.active_at(now):
             continue
+        elapsed = (now - run.started_at).total_seconds()
         if run.name == "room-warming":
-            delta = warming((now - run.started_at).total_seconds(), tick_s)
+            delta = warming(elapsed, tick_s)
             warm[run.target] = max(delta, warm.get(run.target, 0.0))
         elif run.name == "door-left-open":
             doors.add(run.target)
-        else:
+        elif run.name == "gateway-silent":
             silent.add(run.target)
-    return Effects(warm_zones=warm, held_doors=doors, silent_gateways=silent)
+        elif run.name == "probe-silent":
+            quiet.add(run.target)
+        elif run.name == "defrost-off-schedule":
+            defrosting.add(run.target)
+        else:
+            floods[run.target] = max(elapsed, floods.get(run.target, 0.0))
+    return Effects(
+        warm_zones=warm,
+        held_doors=doors,
+        silent_gateways=silent,
+        silent_devices=frozenset(quiet),
+        defrosting=frozenset(defrosting),
+        floods=floods,
+    )
 
 
 def _uuid_target(target: str, kind: str, known: set[UUID]) -> str:
@@ -150,6 +183,20 @@ def check_target(config: "SimulatorConfig", name: str, target: str) -> str:
         return target
     if name == "gateway-silent":
         return _uuid_target(target, "gateway", {g.gateway_id for g in config.gateways})
+    if name == "probe-silent":
+        if not any(d.external_id == target for d in devices):
+            raise ScenarioError(f"no simulated device {target}")
+        return target
+    if name == "defrost-off-schedule":
+        if not any(
+            d.external_id == target and any(c.key == DEFROST_KEY for c in d.channels)
+            for d in devices
+        ):
+            raise ScenarioError(f"no simulated controller {target}")
+        return target
+    if name == "door-flood":
+        sites = {d.site_id for d in devices if d.site_id is not None and d.flood_order is not None}
+        return _uuid_target(target, "site with flood doors", sites)
     raise ScenarioError(f"unknown scenario {name}; use one of {', '.join(NAMES)}")
 
 

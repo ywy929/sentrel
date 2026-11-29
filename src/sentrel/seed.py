@@ -52,6 +52,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentrel import eastgate
 from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.broker.credentials import issue_secret
 from sentrel.catalogue.models import DeviceType
@@ -226,10 +227,7 @@ def fakevendor_configs(secrets: dict[str, str], *, eastgate: bool = False) -> di
     return {
         slug: FakeConfig(
             secret=secrets[slug],
-            devices=[
-                FakeDevice(vendor_id=v, kind=k)
-                for v, k in [*devices, *extra.get(slug, [])]
-            ],
+            devices=[FakeDevice(vendor_id=v, kind=k) for v, k in [*devices, *extra.get(slug, [])]],
         )
         for slug, (_, _, devices) in VENDOR_DEMO.items()
     }
@@ -828,8 +826,10 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
                 DeviceType.decoder,
                 DeviceType.channels,
                 DeviceType.name,
+                Zone.site_id,
             )
             .join(DeviceType, DeviceType.id == Device.device_type_id)
+            .join(Zone, Zone.id == Device.zone_id)
             .where(Device.gateway_id.in_([g.id for g in gateways]), Device.deleted_at.is_(None))
             .order_by(Device.external_id)
         )
@@ -838,7 +838,7 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
     door_device: tuple[object, object] | None = None  # (zone id, gateway id)
     _, first_sites = next(iter(DEMO.values()))
     door_external_id = f"{first_sites[0][0]}-1-rs"
-    for gateway_id, device_id, zone_id, external_id, decoder, channels, type_name in rows:
+    for gateway_id, device_id, zone_id, external_id, decoder, channels, type_name, site_id in rows:
         if external_id == door_external_id:
             door_device = (zone_id, gateway_id)
         entry: dict[str, object] = {
@@ -847,10 +847,12 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
             "externalId": external_id,
             "decoder": decoder,
             "channels": [{"key": c["key"], "dataType": c["dataType"]} for c in channels],
+            "siteId": str(site_id),
         }
         if type_name in SNAPSHOT_EVERY:
             entry["snapshotEvery"] = SNAPSHOT_EVERY[type_name]
         devices.setdefault(gateway_id, []).append(entry)
+    eastgate.simulate([entry for entries in devices.values() for entry in entries])
     issued_at = datetime.now(UTC)
     out: list[dict[str, object]] = []
     for gateway in gateways:
@@ -890,4 +892,30 @@ async def simulator_config(session: AsyncSession, broker_url: str) -> dict[str, 
                     "offsetMinutes": offset,
                 }
             )
+    schedule.extend(await _eastgate_incidents(session, tenant_ids, gateways))
     return {"brokerUrl": broker_url, "gateways": out, "scenarios": schedule}
+
+
+async def _eastgate_incidents(
+    session: AsyncSession, tenant_ids: Sequence[object], gateways: Sequence[Gateway]
+) -> list[dict[str, object]]:
+    """Eastgate's incident schedule, when Eastgate was seeded."""
+    site = (
+        await session.scalars(
+            select(Site).where(
+                Site.tenant_id.in_(tenant_ids),
+                Site.slug == eastgate.SLUG,
+                Site.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if site is None:
+        return []
+    zones = {
+        z.name: z.id
+        for z in await session.scalars(
+            select(Zone).where(Zone.site_id == site.id, Zone.deleted_at.is_(None))
+        )
+    }
+    by_hardware = {g.hardware_id: g.id for g in gateways if g.hardware_id is not None}
+    return eastgate.incidents(site.id, zones, by_hardware)

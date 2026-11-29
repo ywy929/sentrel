@@ -51,6 +51,7 @@ from sentrel.brokerurl import client_kwargs
 from sentrel.catalogue.spec import DataType
 from sentrel.scenarios import (
     DOOR_KEY,
+    FLOOD_STEP_S,
     NO_EFFECTS,
     TEMPERATURE_KEY,
     ControlEndpoint,
@@ -100,6 +101,19 @@ DEFROST_KEY = "defrost.active"
 # a held channel is not random-walked; a one-shot channel reads False again after one uplink.
 HOLD_PREFIX = "hold:"
 ONESHOT_PREFIX = "oneshot:"
+# A channel true until an epoch second (a defrost lasts its minutes).
+UNTIL_PREFIX = "until:"
+DEFROST_MINUTES = 30
+MAX_DEFROST_MINUTES = 240
+
+# Eastgate's meters: power follows a compressor that runs 12 minutes in 20, and the energy
+# total is a closed-form function of time, so it only grows and the backfill meets it exactly.
+POWER_KEY = "power"
+ENERGY_KEY = "energy.total"
+RUNNING_W = 2400.0
+IDLE_W = 150.0
+DUTY_MINUTES = (12, 20)
+ENERGY_ANCHOR = datetime(2025, 1, 1, tzinfo=UTC)
 
 
 class SimChannel(CamelModel):
@@ -114,6 +128,14 @@ class SimDevice(CamelModel):
     device_id: UUID | None = None  # the API's id, needed to mint a snapshot upload
     snapshot_every: int | None = Field(default=None, ge=1)  # ticks between snapshots
     zone_id: UUID | None = None  # the zone a room-warming run targets
+    # Seconds between uplinks; without one the device publishes every tick.
+    every_seconds: int | None = Field(default=None, ge=1)
+    # Reports nothing by design (a camera): never publishes.
+    quiet: bool = False
+    # Readings published as they are, whatever the walk does (a probe reading nonsense).
+    fixed: dict[str, bool | int | float | str] = {}
+    site_id: UUID | None = None  # the site a door-flood run targets
+    flood_order: int | None = Field(default=None, ge=0)  # this door's place in a flood
 
 
 class SimGateway(CamelModel):
@@ -131,6 +153,35 @@ class SimulatorConfig(CamelModel):
     @classmethod
     def load(cls, path: Path) -> "SimulatorConfig":
         return cls.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _crc(text: str) -> int:
+    return zlib.crc32(text.encode("utf-8"))
+
+
+def publishes(device: SimDevice, tick: int, interval_s: float, fx: Effects) -> bool:
+    """Whether the device sends an uplink on this tick: never when quiet or silenced; else once
+    every ``every_seconds``, its phase taken from its external id so a fleet spreads out."""
+    if device.quiet or device.external_id in fx.silent_devices:
+        return False
+    if device.every_seconds is None:
+        return True
+    every = max(1, round(device.every_seconds / interval_s))
+    return (tick + _crc(device.external_id) % every) % every == 0
+
+
+def compressor_running(external_id: str, at: datetime) -> bool:
+    """A compressor runs 12 minutes in every 20, each meter at its own phase."""
+    on, period = DUTY_MINUTES
+    minute = int(at.timestamp() // 60)
+    return (minute + _crc(external_id) % period) % period < on
+
+
+def energy_at(external_id: str, at: datetime) -> float:
+    """A meter's running total in kWh at ``at``: its own mean load (0.6 to 1.4 kW) times the
+    hours since the anchor. Live readings and the backfill both read it, so they agree."""
+    mean_kw = 0.6 + (_crc(external_id) % 100) / 100 * 0.8
+    return mean_kw * max(0.0, (at - ENERGY_ANCHOR).total_seconds()) / 3600
 
 
 def number_base(key: str) -> float:
@@ -164,15 +215,34 @@ def device_readings(
     rng: random.Random,
     *,
     excursion: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Value]:
     """One value per channel of the device, each continuing from ``previous``.
 
-    With ``excursion``, ``air.temperature`` (if the device has it) is ``EXCURSION_TEMPERATURE``.
+    A fixed reading is published as it is; ``power`` follows the compressor and
+    ``energy.total`` is the meter's running total at ``now``; a channel set until a time reads
+    true until then. With ``excursion``, ``air.temperature`` (if the device has it) is
+    ``EXCURSION_TEMPERATURE``.
     """
+    at = now if now is not None else datetime.now(UTC)
     readings: dict[str, Value] = {}
     for c in device.channels:
         held = previous.get(c.key)
-        if previous.get(HOLD_PREFIX + c.key) is True and isinstance(held, bool | int | float | str):
+        until = previous.get(UNTIL_PREFIX + c.key)
+        if c.key in device.fixed:
+            readings[c.key] = device.fixed[c.key]
+        elif c.key == POWER_KEY and c.data_type == "number":
+            running = compressor_running(device.external_id, at)
+            spread = 50.0 if running else 10.0
+            base = RUNNING_W if running else IDLE_W
+            readings[c.key] = round(base + rng.uniform(-spread, spread), 1)
+        elif c.key == ENERGY_KEY and c.data_type == "number":
+            readings[c.key] = round(energy_at(device.external_id, at), 2)
+        elif isinstance(until, int | float) and not isinstance(until, bool):
+            readings[c.key] = at.timestamp() < until
+        elif previous.get(HOLD_PREFIX + c.key) is True and isinstance(
+            held, bool | int | float | str
+        ):
             readings[c.key] = held
         else:
             readings[c.key] = generate_value(c.data_type, c.key, held, rng)
@@ -181,8 +251,12 @@ def device_readings(
     return readings
 
 
-def apply_command(device: SimDevice, state: dict[str, Value], payload: bytes) -> bool:
-    """Apply a downlink command to the device's ``state``; ``False`` if it was ignored."""
+def apply_command(
+    device: SimDevice, state: dict[str, Value], payload: bytes, now: datetime | None = None
+) -> bool:
+    """Apply a downlink command to the device's ``state``; ``False`` if it was ignored.
+
+    ``start_defrost`` holds ``defrost.active`` true for ``params.minutes`` (30 by default)."""
     try:
         command = json.loads(payload)
     except (ValueError, RecursionError):
@@ -200,8 +274,17 @@ def apply_command(device: SimDevice, state: dict[str, Value], payload: bytes) ->
         state[HOLD_PREFIX + SETPOINT_KEY] = True
         return True
     if name == "start_defrost" and DEFROST_KEY in channels:
+        params = command.get("params")
+        minutes = params.get("minutes") if isinstance(params, dict) else None
+        if (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int)
+            or not (1 <= minutes <= MAX_DEFROST_MINUTES)
+        ):
+            minutes = DEFROST_MINUTES
+        at = now if now is not None else datetime.now(UTC)
         state[DEFROST_KEY] = True
-        state[ONESHOT_PREFIX + DEFROST_KEY] = True
+        state[UNTIL_PREFIX + DEFROST_KEY] = at.timestamp() + minutes * 60
         return True
     logger.warning("ignoring unsupported downlink command %r", name)
     return False
@@ -211,7 +294,7 @@ def _next_state(previous: Mapping[str, Value], readings: dict[str, Value]) -> di
     """The state after an uplink: the readings, the holds kept, the one-shots spent."""
     state = dict(readings)
     for key, flag in previous.items():
-        if key.startswith(HOLD_PREFIX):
+        if key.startswith((HOLD_PREFIX, UNTIL_PREFIX)):
             state[key] = flag
         elif key.startswith(ONESHOT_PREFIX):
             state[key.removeprefix(ONESHOT_PREFIX)] = False
@@ -228,6 +311,16 @@ def apply_effects(
     if delta and isinstance(temperature, int | float) and not isinstance(temperature, bool):
         published[TEMPERATURE_KEY] = round(temperature + delta, 2)
     if device.external_id in fx.held_doors and DOOR_KEY in published:
+        published[DOOR_KEY] = True
+    if device.external_id in fx.defrosting and DEFROST_KEY in published:
+        published[DEFROST_KEY] = True
+    flood = fx.floods.get(str(device.site_id)) if device.site_id is not None else None
+    if (
+        flood is not None
+        and device.flood_order is not None
+        and DOOR_KEY in published
+        and flood >= device.flood_order * FLOOD_STEP_S
+    ):
         published[DOOR_KEY] = True
     return published
 
@@ -304,6 +397,7 @@ async def _tick(
     api: httpx.AsyncClient | None = None,
     service_key: str | None = None,
     effects: Effects | None = None,
+    interval_s: float = 60.0,
 ) -> int:
     fx = effects if effects is not None else NO_EFFECTS
     sent = 0
@@ -312,6 +406,8 @@ async def _tick(
             continue  # silence wins: nothing from the gateway or its devices
         client = clients[gateway.gateway_id]
         for device in gateway.devices:
+            if not publishes(device, tick, interval_s, fx):
+                continue
             key = (gateway.gateway_id, device.external_id)
             previous = state.get(key, {})
             readings = device_readings(
@@ -493,6 +589,7 @@ async def run(
                 api=api,
                 service_key=service_key,
                 effects=effects(book.active(now), now, tick_s=interval_s),
+                interval_s=interval_s,
             )
             logger.info("published %d uplinks from %d gateways", sent, len(clients))
             if once:

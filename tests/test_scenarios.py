@@ -278,7 +278,14 @@ def test_book_rejects_unknown_name_bad_target_bad_minutes() -> None:
                 )
             )
         )
-    assert set(NAMES) == {"room-warming", "door-left-open", "gateway-silent"}
+    assert set(NAMES) == {
+        "room-warming",
+        "door-left-open",
+        "gateway-silent",
+        "probe-silent",
+        "defrost-off-schedule",
+        "door-flood",
+    }
 
 
 # --- the control endpoint ----------------------------------------------------------------------
@@ -572,7 +579,11 @@ async def test_seed_writes_zone_ids_and_default_schedule(
     book = ScenarioBook(config)
     for minute in range(13):  # a tick a minute, as the simulator ticks
         book.start_due(at + timedelta(minutes=minute))
-    assert {run.name for run in book.active(at + timedelta(minutes=12))} == set(NAMES)
+    assert {run.name for run in book.active(at + timedelta(minutes=12))} == {
+        "room-warming",
+        "door-left-open",
+        "gateway-silent",
+    }
     # every target is one the config has (ScenarioBook above would have refused one it lacks)
     # Twenty minutes of gateway silence outlasts the room sensors' silence threshold.
     interval = (
