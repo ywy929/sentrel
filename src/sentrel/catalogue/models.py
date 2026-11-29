@@ -33,6 +33,7 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
         ),
         CheckConstraint("jsonb_typeof(alarm_rules) = 'array'", name="alarm_rules_array"),
         CheckConstraint("jsonb_typeof(commands) = 'array'", name="commands_array"),
+        CheckConstraint("jsonb_typeof(lead) = 'array'", name="lead_array"),
         UniqueConstraint("tenant_id", "id"),
         Index(
             "uq_device_types_tenant_id_name_live",
@@ -56,5 +57,10 @@ class DeviceType(IdMixin, TimestampMixin, SoftDeleteMixin, Base):
     commands: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
+    # Presentation: what kind of equipment, which service it belongs to, and up to three
+    # channel keys a console shows first.
+    kind: Mapped[str | None] = mapped_column(Text, default=None)
+    service: Mapped[str | None] = mapped_column(Text, default=None)
+    lead: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     reporting_interval_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
     stale_after_seconds: Mapped[int | None] = mapped_column(Integer, default=None)

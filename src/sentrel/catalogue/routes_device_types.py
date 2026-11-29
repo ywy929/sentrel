@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sentrel.alarms.rules import AlarmRuleSpec, validate_rules
 from sentrel.alarms.thresholds import evaluate_device
 from sentrel.catalogue.models import DeviceType
-from sentrel.catalogue.spec import Channels
+from sentrel.catalogue.spec import Channels, Label, Lead, check_lead
 from sentrel.control.spec import Commands
 from sentrel.devices.channels import resync_channels
 from sentrel.devices.models import Device
@@ -64,6 +64,9 @@ class DeviceTypeCreate(CamelModel):
     commands: Commands = []
     reporting_interval_seconds: Interval | None = None
     stale_after_seconds: StaleAfter | None = None
+    kind: Label | None = None
+    service: Label | None = None
+    lead: Lead = []
 
     _decoder = field_validator("decoder")(_known_decoder)
 
@@ -71,6 +74,7 @@ class DeviceTypeCreate(CamelModel):
     def _rules_and_silence(self) -> Self:
         validate_rules(self.alarm_rules, self.channels)
         _check_silence(self.reporting_interval_seconds, self.stale_after_seconds)
+        check_lead(self.lead, self.channels)
         return self
 
 
@@ -83,6 +87,9 @@ class DeviceTypeUpdate(CamelPatchModel):
     commands: Commands | None = None
     reporting_interval_seconds: Interval | None = None
     stale_after_seconds: StaleAfter | None = None
+    kind: Label | None = None
+    service: Label | None = None
+    lead: Lead | None = None
 
     @field_validator("decoder")
     @classmethod
@@ -93,7 +100,7 @@ class DeviceTypeUpdate(CamelPatchModel):
     def _not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field is required")
-        for field in ("name", "decoder", "channels", "alarm_rules", "commands"):
+        for field in ("name", "decoder", "channels", "alarm_rules", "commands", "lead"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -109,6 +116,9 @@ class DeviceTypeOut(CamelModel):
     commands: Commands
     reporting_interval_seconds: int | None
     stale_after_seconds: int | None
+    kind: str | None
+    service: str | None
+    lead: list[str]
     created_at: datetime
     updated_at: datetime
 
@@ -141,6 +151,9 @@ def _out(device_type: DeviceType) -> DeviceTypeOut:
         commands=_commands_adapter.validate_python(device_type.commands),
         reporting_interval_seconds=device_type.reporting_interval_seconds,
         stale_after_seconds=device_type.stale_after_seconds,
+        kind=device_type.kind,
+        service=device_type.service,
+        lead=list(device_type.lead or []),
         created_at=device_type.created_at,
         updated_at=device_type.updated_at,
     )
@@ -197,6 +210,9 @@ async def create_device_type(
         commands=_dump_commands(body.commands),
         reporting_interval_seconds=body.reporting_interval_seconds,
         stale_after_seconds=body.stale_after_seconds,
+        kind=body.kind,
+        service=body.service,
+        lead=list(body.lead),
     )
     db.add(device_type)
     await _flush(db)
@@ -235,10 +251,13 @@ async def update_device_type(
     # stored other), so a PATCH of either takes the lock too: two such PATCHes queue on the row
     # and the second checks what the first committed.
     rules_change = body.channels is not None or body.alarm_rules is not None
+    lead_change = body.channels is not None or body.lead is not None
     silence_change = bool(
         {"reporting_interval_seconds", "stale_after_seconds"} & body.model_fields_set
     )
-    lock: Literal["update"] | None = "update" if rules_change or silence_change else None
+    lock: Literal["update"] | None = (
+        "update" if rules_change or silence_change or lead_change else None
+    )
     device_type = await load_device_type(db, device_type_id, lock=lock)
     channels = body.channels or _channels_adapter.validate_python(device_type.channels)
     rules = (
@@ -251,6 +270,12 @@ async def update_device_type(
             validate_rules(rules, channels)
         except ValueError as exc:
             raise _unprocessable(str(exc), "alarmRules") from None
+    lead = body.lead if body.lead is not None else list(device_type.lead or [])
+    if lead_change:
+        try:
+            check_lead(lead, channels)
+        except ValueError as exc:
+            raise _unprocessable(str(exc), "lead") from None
     interval = (
         body.reporting_interval_seconds
         if "reporting_interval_seconds" in body.model_fields_set
@@ -277,6 +302,11 @@ async def update_device_type(
         device_type.alarm_rules = _dump_rules(body.alarm_rules)
     if body.commands is not None:
         device_type.commands = _dump_commands(body.commands)
+    if "kind" in body.model_fields_set:
+        device_type.kind = body.kind
+    if "service" in body.model_fields_set:
+        device_type.service = body.service
+    device_type.lead = lead
     device_type.reporting_interval_seconds = interval
     device_type.stale_after_seconds = stale_after
     await _flush(db)
