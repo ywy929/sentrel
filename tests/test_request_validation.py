@@ -68,6 +68,7 @@ BASELINES: dict[str, dict[str, Any]] = {
     "POST /alarms/{alarm_id}/unshelve": {"notes": "back"},
     "POST /assistant/ask": {"messages": [{"role": "user", "text": "hello"}]},
     "POST /auth/login": {"email": "someone@example.test", "password": "correct horse"},
+    "POST /auth/switch": {"tenant": "acme"},
     "POST /control-profiles": {
         "name": "Night",
         "deviceTypeId": _ID,

@@ -38,6 +38,8 @@ from tests.factories import (
 API = "/api/v1"
 LOGIN = f"{API}/auth/login"
 ME = f"{API}/auth/me"
+# Needs a credential and no scope, like /auth/me: it swaps a user's own token.
+SWITCH = f"{API}/auth/switch"
 
 # Every router mounted under /api/v1 must show up in the sweep.
 EXPECTED_PREFIXES = (
@@ -111,7 +113,7 @@ async def test_every_api_route_declares_a_scope(app: ASGIApp) -> None:
     routes = _api_routes(app)
     assert routes, "no API routes found to check"
     for route in routes:
-        if route.path == ME:
+        if route.path in (ME, SWITCH):
             continue
         scopes = [getattr(dep.call, "__sentrel_scope__", None) for dep in _walk(route.dependant)]
         assert any(scopes), f"{sorted(route.methods or ())} {route.path} declares no scope"
@@ -461,7 +463,7 @@ async def test_tenant_a_admin_sees_no_trace_of_tenant_b(client: httpx.AsyncClien
 
 # Non-GET routes a viewer may call: they need only read scopes. Asking the assistant is a POST
 # that reads (its tools hold the caller's read scopes); it writes nothing but its rate counter.
-VIEWER_MAY_POST = {("POST", f"{API}/assistant/ask")}
+VIEWER_MAY_POST = {("POST", f"{API}/assistant/ask"), ("POST", SWITCH)}
 
 
 def _declared_scopes(route: RouteContext) -> set[str]:

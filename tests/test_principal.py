@@ -68,6 +68,8 @@ async def test_me_for_viewer(client: httpx.AsyncClient) -> None:
         "tenant": {"id": str(acme.id), "slug": "acme"},
         "scopes": ["alarms:read", "hierarchy:read", "telemetry:read"],
         "platformAdmin": False,
+        "role": "viewer",
+        "tenants": [{"id": str(acme.id), "slug": "acme", "name": acme.name, "role": "viewer"}],
     }
 
 

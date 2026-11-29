@@ -516,6 +516,17 @@
       },
       "ChannelSpec": {
         "properties": {
+          "additive": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Additive"
+          },
           "dataType": {
             "enum": [
               "number",
@@ -526,10 +537,142 @@
             "title": "Datatype",
             "type": "string"
           },
+          "isRunning": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isrunning"
+          },
           "key": {
             "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31})?$",
             "title": "Key",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "state",
+                  "measurement"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "outOf": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outof"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hour",
+                  "day"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "energy",
+                  "power"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity"
+          },
+          "resets": {
+            "anyOf": [
+              {
+                "enum": [
+                  "daily",
+                  "monthly"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets"
+          },
+          "runningTotal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runningtotal"
+          },
+          "stateWords": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maxLength": 20,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 20,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statewords"
           },
           "unit": {
             "anyOf": [
@@ -811,6 +954,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "zoneId": {
             "format": "uuid",
             "title": "Zoneid",
@@ -867,6 +1020,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "format": "date-time",
             "title": "Updatedat",
@@ -886,6 +1049,7 @@
           "externalId",
           "name",
           "inService",
+          "plan",
           "channels",
           "createdAt",
           "updatedAt"
@@ -1052,6 +1216,29 @@
             ],
             "title": "Description"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "lead": {
+            "default": [],
+            "items": {
+              "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31})?$",
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Lead",
+            "type": "array"
+          },
           "name": {
             "maxLength": 80,
             "minLength": 1,
@@ -1070,6 +1257,19 @@
               }
             ],
             "title": "Reportingintervalseconds"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
           },
           "staleAfterSeconds": {
             "anyOf": [
@@ -1143,6 +1343,24 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "lead": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lead",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1157,6 +1375,17 @@
               }
             ],
             "title": "Reportingintervalseconds"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
           },
           "staleAfterSeconds": {
             "anyOf": [
@@ -1185,6 +1414,9 @@
           "commands",
           "reportingIntervalSeconds",
           "staleAfterSeconds",
+          "kind",
+          "service",
+          "lead",
           "createdAt",
           "updatedAt"
         ],
@@ -1262,6 +1494,35 @@
             ],
             "title": "Description"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "lead": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31})?$",
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lead"
+          },
           "name": {
             "anyOf": [
               {
@@ -1288,6 +1549,19 @@
             ],
             "title": "Reportingintervalseconds"
           },
+          "service": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
           "staleAfterSeconds": {
             "anyOf": [
               {
@@ -1307,7 +1581,7 @@
       },
       "DeviceUpdate": {
         "additionalProperties": false,
-        "description": "Only the name, the zone and the in-service flag can change; a type, gateway, or external\nid field is a 422.",
+        "description": "Only the name, the zone, the in-service flag and the plan point can change; a type,\ngateway, or external id field is a 422.",
         "properties": {
           "inService": {
             "anyOf": [
@@ -1332,6 +1606,16 @@
               }
             ],
             "title": "Name"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "zoneId": {
             "anyOf": [
@@ -1525,6 +1809,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "transport": {
             "anyOf": [
               {
@@ -1608,6 +1902,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pull": {
             "anyOf": [
               {
@@ -1647,6 +1951,7 @@
           "brokerCredentialsIssuedAt",
           "integrationId",
           "pull",
+          "plan",
           "createdAt",
           "updatedAt"
         ],
@@ -1668,6 +1973,16 @@
               }
             ],
             "title": "Name"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "GatewayUpdate",
@@ -2053,6 +2368,17 @@
             "title": "Platformadmin",
             "type": "boolean"
           },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
           "scopes": {
             "items": {
               "type": "string"
@@ -2069,6 +2395,13 @@
                 "type": "null"
               }
             ]
+          },
+          "tenants": {
+            "items": {
+              "$ref": "#/components/schemas/TenantMembership"
+            },
+            "title": "Tenants",
+            "type": "array"
           }
         },
         "required": [
@@ -2076,7 +2409,9 @@
           "id",
           "tenant",
           "scopes",
-          "platformAdmin"
+          "platformAdmin",
+          "role",
+          "tenants"
         ],
         "title": "MeResponse",
         "type": "object"
@@ -2699,6 +3034,86 @@
           "dataType"
         ],
         "title": "ParamSpec",
+        "type": "object"
+      },
+      "PlanPoint": {
+        "properties": {
+          "x": {
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "PlanPoint",
+        "type": "object"
+      },
+      "PlanRect": {
+        "properties": {
+          "height": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 10000.0,
+            "title": "Height",
+            "type": "number"
+          },
+          "width": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 10000.0,
+            "title": "Width",
+            "type": "number"
+          },
+          "x": {
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "title": "PlanRect",
+        "type": "object"
+      },
+      "PlanSize": {
+        "properties": {
+          "height": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 10000.0,
+            "title": "Height",
+            "type": "number"
+          },
+          "width": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 10000.0,
+            "title": "Width",
+            "type": "number"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "PlanSize",
         "type": "object"
       },
       "ProfileCreate": {
@@ -3387,6 +3802,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "slug": {
             "maxLength": 40,
             "minLength": 3,
@@ -3423,6 +3848,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "slug": {
             "title": "Slug",
             "type": "string"
@@ -3447,6 +3882,7 @@
           "name",
           "timezone",
           "writeLocked",
+          "plan",
           "createdAt",
           "updatedAt"
         ],
@@ -3531,6 +3967,16 @@
               }
             ],
             "title": "Name"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "timezone": {
             "anyOf": [
@@ -3654,6 +4100,19 @@
         "title": "StepOut",
         "type": "object"
       },
+      "SwitchRequest": {
+        "properties": {
+          "tenant": {
+            "title": "Tenant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant"
+        ],
+        "title": "SwitchRequest",
+        "type": "object"
+      },
       "TenantCreate": {
         "properties": {
           "name": {
@@ -3675,6 +4134,35 @@
           "name"
         ],
         "title": "TenantCreate",
+        "type": "object"
+      },
+      "TenantMembership": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "role"
+        ],
+        "title": "TenantMembership",
         "type": "object"
       },
       "TenantOut": {
@@ -3993,6 +4481,16 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanRect"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4028,6 +4526,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanRect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "siteId": {
             "format": "uuid",
             "title": "Siteid",
@@ -4044,6 +4552,7 @@
           "siteId",
           "name",
           "description",
+          "plan",
           "createdAt",
           "updatedAt"
         ],
@@ -4077,6 +4586,16 @@
               }
             ],
             "title": "Name"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanRect"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "ZoneUpdate",
@@ -4792,6 +5311,48 @@
           }
         },
         "summary": "Show the calling principal: its kind, tenant and scopes",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/switch": {
+      "post": {
+        "description": "A user moves between their tenants without signing in again. A tenant they do not\nbelong to, or one deleted, is the same 401 as a wrong password: it reveals nothing.",
+        "operationId": "switch_api_v1_auth_switch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Issue a token for another tenant the caller belongs to",
         "tags": [
           "auth"
         ]
@@ -6451,7 +7012,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Rename a gateway",
+        "summary": "Rename or place a gateway",
         "tags": [
           "gateways"
         ]

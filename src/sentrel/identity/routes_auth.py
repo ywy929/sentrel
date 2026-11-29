@@ -5,9 +5,10 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentrel.db.deps import SystemDb
-from sentrel.errors import BadRequest, Unauthenticated
+from sentrel.errors import BadRequest, Forbidden, Unauthenticated
 from sentrel.identity.deps import CurrentPrincipal
 from sentrel.identity.models import Membership, User
 from sentrel.identity.passwords import dummy_hash, normalize_email, verify_password
@@ -93,12 +94,23 @@ async def login(body: LoginRequest, request: Request, db: SystemDb) -> LoginResp
     return LoginResponse(access_token=token, expires_in=expires_in, tenant=chosen)
 
 
+class TenantMembership(CamelModel):
+    id: UUID
+    slug: str
+    name: str
+    role: str
+
+
 class MeResponse(CamelModel):
     kind: Literal["user", "service"]
     id: UUID
     tenant: TenantRef | None
     scopes: list[str]
     platform_admin: bool
+    # The user's role in the token's tenant; null for a service key or a tenantless admin.
+    role: str | None
+    # Every live tenant the user belongs to, for a tenant switcher; empty for a service key.
+    tenants: list[TenantMembership]
 
 
 @router.get(
@@ -120,10 +132,57 @@ async def me(principal: CurrentPrincipal, db: SystemDb) -> MeResponse:
         if row is None:  # deleted between resolving the principal and now
             raise Unauthenticated()
         tenant = TenantRef(id=row.id, slug=row.slug)
+    tenants = await _memberships(db, principal.id) if principal.kind == "user" else []
+    role = next((m.role for m in tenants if tenant is not None and m.id == tenant.id), None)
     return MeResponse(
         kind=principal.kind,
         id=principal.id,
         tenant=tenant,
         scopes=sorted(principal.scopes),
         platform_admin=principal.platform_admin,
+        role=role,
+        tenants=tenants,
+    )
+
+
+async def _memberships(db: AsyncSession, user_id: UUID) -> list[TenantMembership]:
+    rows = (
+        await db.execute(
+            select(Tenant.id, Tenant.slug, Tenant.name, Membership.role)
+            .join(Membership, Membership.tenant_id == Tenant.id)
+            .where(Membership.user_id == user_id, Tenant.deleted_at.is_(None))
+            .order_by(Tenant.slug)
+        )
+    ).all()
+    return [TenantMembership(id=r.id, slug=r.slug, name=r.name, role=r.role) for r in rows]
+
+
+class SwitchRequest(CamelModel):
+    tenant: StorableText
+
+
+@router.post(
+    "/switch",
+    response_model=LoginResponse,
+    response_model_by_alias=True,
+    summary="Issue a token for another tenant the caller belongs to",
+)
+async def switch(
+    body: SwitchRequest, principal: CurrentPrincipal, request: Request, db: SystemDb
+) -> LoginResponse:
+    """A user moves between their tenants without signing in again. A tenant they do not
+    belong to, or one deleted, is the same 401 as a wrong password: it reveals nothing."""
+    if principal.kind != "user":
+        raise Forbidden("Only a signed-in user can switch tenants")
+    settings: Settings = request.app.state.settings
+    match = [m for m in await _memberships(db, principal.id) if m.slug == body.tenant]
+    if not match:
+        raise Unauthenticated()
+    token, expires_in = issue_access_token(
+        user_id=principal.id, tenant_id=match[0].id, settings=settings
+    )
+    return LoginResponse(
+        access_token=token,
+        expires_in=expires_in,
+        tenant=TenantRef(id=match[0].id, slug=match[0].slug),
     )

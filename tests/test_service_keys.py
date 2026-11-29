@@ -73,6 +73,8 @@ async def test_key_authenticates_with_its_scopes(client: httpx.AsyncClient) -> N
         "tenant": {"id": str(acme.id), "slug": "acme"},
         "scopes": ["hierarchy:read"],
         "platformAdmin": False,
+        "role": None,
+        "tenants": [],
     }
     # A key cannot manage keys: principals:manage is not a service scope.
     assert (await client.get(SP, headers=_bearer(created["key"]))).status_code == 403
