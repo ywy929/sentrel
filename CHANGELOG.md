@@ -4,6 +4,48 @@ sentrel follows [semantic versioning](https://semver.org/). Before 0.10.0 the ve
 0.1.0 while the platform was built; 0.10.0 is the first release and sums up that work, in the
 order it was built.
 
+## Unreleased: the `dashboard-api` branch
+
+Additions made for frostline, an operations console that is sentrel's first full client. Each
+has its own tests, including one per permission refusal.
+
+### Device catalogue
+
+- Presentation declarations on device types: per channel a label, unit, kind, state words,
+  period and reset, additive and running-total markers; per type a kind, a service and up to
+  three lead readings.
+- Plan coordinates in metres on sites, zones, gateways and devices.
+- A cadence read per device type, with a preview of how a proposed overdue threshold would
+  grade the type's devices; the site status read carries each device's interval, threshold
+  and its source.
+
+### Identity and tenancy
+
+- `/auth/me` lists the caller's tenants with their roles; `/auth/switch` moves a session to
+  another of them and keeps the presented token's expiry.
+
+### History
+
+- Aggregated history: one read per site of a channel per device per bucket (hour or day, cut
+  at the site's local boundaries) as an average, a sum or the growth of a running total; at
+  most 92 days and 50 000 points, with a statement timeout.
+- A change history for device status and notes, sensor flags, device edits and type threshold
+  changes, with who, from what, to what and a note; sensor flags (faulty or uncalibrated) per
+  channel.
+
+### Alarms
+
+- The alarm list filters by rule (`ruleKey`, repeatable), so a client can read one rule's
+  alarms without paging through the rest.
+
+### Demo
+
+- Eastgate Distribution Centre, opt-in (`SENTREL_SEED_EASTGATE`): 273 devices in 12 zones,
+  four gateways (one a vendor cloud), freezer defrost schedules.
+- `sentrel backfill --eastgate --days N` writes Eastgate's history to meet the live simulator.
+- Simulator incidents on a schedule and on demand: a silent probe, a silent gateway, a warming
+  room, a defrost off schedule and a door flood; a fast-reporting kind and a nonsense probe.
+
 ## 0.10.0 (2026-11-22)
 
 ### Identity and tenancy

@@ -173,6 +173,9 @@ async def test_list_filters(client: httpx.AsyncClient) -> None:
     assert await ids(severity=["critical", "minor"]) == [str(a2), str(a1)]
     assert await ids(kind="gateway_silence") == [str(g1)]
     assert await ids(kind="threshold") == [str(a3), str(a2), str(a1)]
+    # A rule, by its stored key: the report's temperature alarms without the doors'.
+    assert await ids(ruleKey=["threshold:a"]) == [str(a3), str(a1)]
+    assert await ids(ruleKey=["threshold:a", "threshold:b"]) == [str(a3), str(a2), str(a1)]
     assert await ids(deviceId=str(dev2.id)) == [str(a3)]
     assert await ids(gatewayId=str(e.gateway.id)) == [str(g1)]
     assert await ids(zoneId=str(e.zone_id)) == [str(a2), str(a1)]  # excludes gateway alarms

@@ -2874,6 +2874,7 @@ export interface operations {
                 status?: ("active" | "acknowledged" | "shelved" | "cleared")[] | null;
                 severity?: ("critical" | "major" | "minor" | "warning")[] | null;
                 kind?: ("threshold" | "silence" | "gateway_silence" | "feed_failure") | null;
+                ruleKey?: string[] | null;
                 deviceId?: string | null;
                 gatewayId?: string | null;
                 zoneId?: string | null;

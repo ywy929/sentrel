@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, StringConstraints
 from sqlalchemy import func, select
 
 from sentrel.alarms import reads, store
@@ -188,6 +188,10 @@ async def list_alarms(
     status: Annotated[list[Status] | None, Query()] = None,
     severity: Annotated[list[Severity] | None, Query()] = None,
     kind: Annotated[Kind | None, Query()] = None,
+    rule_key: Annotated[
+        list[Annotated[StorableText, StringConstraints(max_length=200)]] | None,
+        Query(alias="ruleKey", max_length=20),
+    ] = None,
     device_id: Annotated[UUID | None, Query(alias="deviceId")] = None,
     gateway_id: Annotated[UUID | None, Query(alias="gatewayId")] = None,
     zone_id: Annotated[UUID | None, Query(alias="zoneId")] = None,
@@ -201,6 +205,7 @@ async def list_alarms(
         statuses=status or OPEN_STATUSES,
         severities=severity,
         kind=kind,
+        rule_keys=rule_key,
         device_id=device_id,
         gateway_id=gateway_id,
         zone_id=zone_id,

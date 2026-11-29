@@ -70,6 +70,7 @@ class Filters:
     statuses: Sequence[str]
     severities: Sequence[str] | None = None
     kind: str | None = None
+    rule_keys: Sequence[str] | None = None
     device_id: UUID | None = None
     gateway_id: UUID | None = None
     zone_id: UUID | None = None
@@ -84,6 +85,8 @@ def _where(stmt: Any, f: Filters, after: tuple[datetime, UUID] | None) -> Any:
         stmt = stmt.where(Alarm.severity.in_(f.severities))
     if f.kind is not None:
         stmt = stmt.where(Alarm.kind == f.kind)
+    if f.rule_keys:
+        stmt = stmt.where(Alarm.rule_key.in_(f.rule_keys))
     if f.device_id is not None:
         stmt = stmt.where(Alarm.device_id == f.device_id)
     if f.gateway_id is not None:

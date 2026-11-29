@@ -5284,6 +5284,27 @@
           },
           {
             "in": "query",
+            "name": "ruleKey",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rulekey"
+            }
+          },
+          {
+            "in": "query",
             "name": "deviceId",
             "required": false,
             "schema": {
