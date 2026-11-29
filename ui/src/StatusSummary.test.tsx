@@ -18,6 +18,13 @@ const device = (i: number, liveness: Device["liveness"]): Device => ({
   secondsSinceLastReport: null,
   liveness,
   livenessReason: null,
+  typeId: "t",
+  plan: null,
+  flags: [],
+  intervalSeconds: 60,
+  thresholdSeconds: 180,
+  thresholdFrom: "interval",
+  consecutivePullFailures: null,
 });
 
 const alarm = (i: number, state: Alarm["state"]): Alarm => ({

@@ -66,6 +66,13 @@ const device = (
   secondsSinceLastReport: seconds,
   liveness,
   livenessReason,
+  typeId: `${SITE_SLUG}-type-${kind}`,
+  plan: null,
+  flags: [],
+  intervalSeconds: kind === "cam" ? null : 60,
+  thresholdSeconds: kind === "cam" ? null : 180,
+  thresholdFrom: kind === "cam" ? null : "interval",
+  consecutivePullFailures: null,
 });
 
 // The site's physical gateway went quiet about 1h 35m ago. The room sensors behind it are
