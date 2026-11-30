@@ -141,16 +141,40 @@ async def test_stdio_bad_key_exits_2(test_settings: Settings) -> None:
 
 async def test_stdio_nothing_but_protocol_on_stdout(test_settings: Settings) -> None:
     key, _ = await _seed()
-    messages = "".join(json.dumps(m) + "\n" for m in (INITIALIZE, INITIALIZED, LIST_TOOLS))
-    done = await asyncio.to_thread(
-        subprocess.run,
-        _command(),
-        env={**_env(test_settings), "SENTREL_MCP_SERVICE_KEY": key},
-        input=messages,
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_S,
+
+    def converse() -> tuple[int, list[str], str]:
+        # Like a real client, stdin stays open until both replies are in: closing it at once
+        # let a loaded server see end-of-input before it answered, and the test read one reply.
+        proc = subprocess.Popen(
+            _command(),
+            env={**_env(test_settings), "SENTREL_MCP_SERVICE_KEY": key},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            for m in (INITIALIZE, INITIALIZED, LIST_TOOLS):
+                proc.stdin.write(json.dumps(m) + "\n")
+            proc.stdin.flush()
+            got = [proc.stdout.readline(), proc.stdout.readline()]
+            proc.stdin.close()
+            proc.wait(timeout=TIMEOUT_S)
+            rest, err = proc.stdout.read(), proc.stderr.read() if proc.stderr else ""
+        except BaseException:
+            proc.kill()
+            raise
+        return (
+            proc.returncode,
+            [line.rstrip("\n") for line in got + rest.splitlines() if line.strip()],
+            err,
+        )
+
+    returncode, lines, stderr = await asyncio.wait_for(
+        asyncio.to_thread(converse), timeout=TIMEOUT_S * 2
     )
+    done = subprocess.CompletedProcess([], returncode, "\n".join(lines), stderr)
     assert done.returncode == 0
     lines = done.stdout.splitlines()
     assert len(lines) == 2  # the two replies, nothing else
