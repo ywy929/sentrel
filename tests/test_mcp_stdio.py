@@ -145,31 +145,29 @@ async def test_stdio_nothing_but_protocol_on_stdout(test_settings: Settings) -> 
     def converse() -> tuple[int, list[str], str]:
         # Like a real client, stdin stays open until both replies are in: closing it at once
         # let a loaded server see end-of-input before it answered, and the test read one reply.
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             _command(),
             env={**_env(test_settings), "SENTREL_MCP_SERVICE_KEY": key},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-        )
-        assert proc.stdin is not None and proc.stdout is not None
-        try:
-            for m in (INITIALIZE, INITIALIZED, LIST_TOOLS):
-                proc.stdin.write(json.dumps(m) + "\n")
-            proc.stdin.flush()
-            got = [proc.stdout.readline(), proc.stdout.readline()]
-            proc.stdin.close()
-            proc.wait(timeout=TIMEOUT_S)
-            rest, err = proc.stdout.read(), proc.stderr.read() if proc.stderr else ""
-        except BaseException:
-            proc.kill()
-            raise
-        return (
-            proc.returncode,
-            [line.rstrip("\n") for line in got + rest.splitlines() if line.strip()],
-            err,
-        )
+        ) as proc:  # closes the pipes on every path
+            assert proc.stdin is not None and proc.stdout is not None
+            assert proc.stderr is not None
+            try:
+                for m in (INITIALIZE, INITIALIZED, LIST_TOOLS):
+                    proc.stdin.write(json.dumps(m) + "\n")
+                proc.stdin.flush()
+                got = [proc.stdout.readline(), proc.stdout.readline()]
+                proc.stdin.close()
+                proc.wait(timeout=TIMEOUT_S)
+                rest, err = proc.stdout.read(), proc.stderr.read()
+            except BaseException:
+                proc.kill()
+                raise
+        lines = [line.rstrip("\n") for line in got + rest.splitlines() if line.strip()]
+        return proc.returncode, lines, err
 
     returncode, lines, stderr = await asyncio.wait_for(
         asyncio.to_thread(converse), timeout=TIMEOUT_S * 2
