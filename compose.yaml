@@ -215,7 +215,7 @@ services:
   # Optional local S3 for the blob store: `docker compose --profile s3 up -d minio`. Same image
   # (pinned by digest) as the MinIO test; see docs/walkthrough/blobs-and-events.md for the bucket.
   minio:
-    image: cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4
+    image: cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589
     profiles: ["s3"]
     command: server /data --console-address ":9001"
     environment:
